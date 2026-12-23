@@ -460,6 +460,10 @@ tasks.withType<Test>().configureEach {
     // Robolectric's InetAddress shadow reflects into java.net on JDK 17+; the
     // real SSLServerSocket handshake in VpnGuardsAndAuthTest needs this open.
     jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
+    // The suite instantiates many Robolectric sandboxes/resources; the default
+    // 512 MiB test JVM heap intermittently OOMs on CI even though every test
+    // passes in isolation.
+    maxHeapSize = "2g"
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }

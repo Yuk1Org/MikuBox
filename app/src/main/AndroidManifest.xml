@@ -165,6 +165,34 @@
             </intent-filter>
         </activity>
 
+        <!-- Exported relay for external .mikubackup/.mikutheme "Open with"
+             imports; forwards only the URI to non-exported MainActivity. -->
+        <activity
+            android:name=".service.FileImportActivity"
+            android:exported="true"
+            android:theme="@style/AppThemeDayNight.NoActionBar.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.mikutheme" />
+                <data android:pathPattern=".*\\.mikubackup" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/vnd.mikuray.theme+json" />
+                <data android:mimeType="application/vnd.mikuray.backup+json" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".service.MihomoImportActivity"
             android:excludeFromRecents="true"

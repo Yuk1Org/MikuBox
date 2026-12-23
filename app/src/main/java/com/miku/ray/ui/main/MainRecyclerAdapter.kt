@@ -36,7 +36,8 @@ import com.miku.ray.AppConfig
 
 class MainRecyclerAdapter(
     private val mainViewModel: MainViewModel,
-    private val adapterListener: MainAdapterListener?
+    private val adapterListener: MainAdapterListener?,
+    private val groupId: String? = null,
 ) : RecyclerView.Adapter<MainRecyclerAdapter.BaseViewHolder>(), ItemTouchHelperAdapter,
 FastScrollRecyclerView.SectionedAdapter {
     companion object {
@@ -690,10 +691,18 @@ FastScrollRecyclerView.SectionedAdapter {
     BaseViewHolder(itemFooterBinding.root)
 
     override fun onItemMove(fromPosition: Int, toPosition: Int): Boolean {
-        mainViewModel.swapServer(fromPosition, toPosition)
-        if (fromPosition < data.size && toPosition < data.size) {
-            Collections.swap(data, fromPosition, toPosition)
+        if (fromPosition !in data.indices || toPosition !in data.indices || fromPosition == toPosition) {
+            return false
         }
+        val effectiveGroupId = groupId ?: mainViewModel.subscriptionId
+        val accepted = mainViewModel.swapServer(
+            effectiveGroupId,
+            fromPosition,
+            toPosition,
+            data.map { it.guid },
+        )
+        if (!accepted) return false
+        Collections.swap(data, fromPosition, toPosition)
         if (isGridMode) {
             notifyDataSetChanged()
         } else {

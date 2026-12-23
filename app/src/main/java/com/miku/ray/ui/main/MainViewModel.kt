@@ -271,16 +271,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         notifyListChanged(-1)
     }
 
-    fun swapServer(fromPosition: Int, toPosition: Int) {
-        if (subscriptionId.isEmpty()) {
-            return
+    fun swapServer(fromPosition: Int, toPosition: Int): Boolean =
+        swapServer(subscriptionId, fromPosition, toPosition, serversCache.map { it.guid })
+
+    fun swapServer(
+        groupId: String,
+        fromPosition: Int,
+        toPosition: Int,
+        visibleGuids: List<String>,
+    ): Boolean {
+        if (groupId.isBlank() || fromPosition == toPosition) return false
+        if (keywordFilter.trim().isNotEmpty()) return false
+
+        val orderKey = "${AppConfig.PREF_SERVER_ORDER}_${groupId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }}"
+        if (MmkvManager.decodeSettingsInt(orderKey, 0) != 0) return false
+
+        val rawGuids = MmkvManager.decodeServerList(groupId)
+        if (fromPosition !in rawGuids.indices || toPosition !in rawGuids.indices) return false
+        if (MmkvManager.decodePinnedServers().any { it in rawGuids }) return false
+        val expectedVisible = buildServerCache(groupId).map { it.guid }
+        if (visibleGuids != rawGuids || expectedVisible != rawGuids) return false
+
+        Collections.swap(rawGuids, fromPosition, toPosition)
+        MmkvManager.encodeServerList(rawGuids, groupId)
+
+        val updated = buildServerCache(groupId)
+        groupCache[groupId] = updated
+        groupStates.computeIfAbsent(groupId) { MutableStateFlow(emptyList()) }.value = updated
+        if (subscriptionId == groupId) {
+            serverList = rawGuids
+            serversCache.clear()
+            serversCache.addAll(updated)
+            _serversState.value = updated
         }
-
-        Collections.swap(serverList, fromPosition, toPosition)
-        Collections.swap(serversCache, fromPosition, toPosition)
-        groupCache[subscriptionId] = serversCache.toList()
-
-        MmkvManager.encodeServerList(serverList, subscriptionId)
+        return true
     }
 
     @Synchronized
@@ -653,7 +677,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeInvalidServer(): Int {
         var count = 0
         if (subscriptionId.isEmpty() && keywordFilter.isEmpty()) {
-            count += MmkvManager.removeInvalidServer("")
+            val targets = MmkvManager.decodeAllServerList()
+            for (guid in targets) {
+                count += MmkvManager.removeInvalidServer(guid)
+            }
         } else {
             val serversCopy = serversCache.toList()
             for (item in serversCopy) {

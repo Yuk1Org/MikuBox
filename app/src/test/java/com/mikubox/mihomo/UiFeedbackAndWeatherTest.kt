@@ -1,6 +1,8 @@
 package com.mikubox.mihomo
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -22,6 +24,9 @@ import com.miku.ray.AppConfig
 import com.miku.ray.MikuSubscriptions
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.ui.bottomsheet.MoreMenuBottomSheet
+import com.miku.ray.ui.main.MainRecyclerAdapter
+import com.miku.ray.ui.main.MainViewModel
 import com.miku.ray.ui.main.GroupServerFragment
 import com.miku.ray.ui.main.MainActivity
 import com.miku.ray.ui.perappproxy.PerAppProxyActivity
@@ -45,6 +50,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -495,6 +501,75 @@ class UiFeedbackAndWeatherTest {
     }
 
     @Test
+    fun perAppProxyClipboardImportFailureLeavesChipUnchecked() {
+        val googlePkg = PackageInfo().apply {
+            packageName = "com.google.android.gm"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.google.android.gm"
+                nonLocalizedLabel = "Gmail"
+            }
+        }
+        Shadows.shadowOf(context.packageManager).installPackage(googlePkg)
+        val activity = Robolectric.buildActivity(PerAppProxyActivity::class.java).setup().get()
+        val recycler = activity.findViewById<RecyclerView>(R.id.recycler_view)
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            recycler.adapter != null && recycler.adapter!!.itemCount > 0
+        }
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("packages", "com.example.not.installed"))
+        val chipPerApp = activity.findViewById<Chip>(R.id.chip_per_app_proxy)
+        assertFalse(chipPerApp.isChecked)
+        val menu = MenuBuilder(activity)
+        val importItem = menu.add(0, R.id.import_proxy_app, 0, "import")
+
+        assertTrue(activity.onOptionsItemSelected(importItem))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(activity.getString(R.string.toast_failure), latestSnackbarMessage(activity))
+        assertFalse("Failed clipboard import must not enable per-app proxy", chipPerApp.isChecked)
+    }
+
+    @Test
+    fun perAppProxyClipboardImportMatchesExactPackageNameOnly() {
+        val prefixPkg = PackageInfo().apply {
+            packageName = "com.foo.bar"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.foo.bar"
+                nonLocalizedLabel = "Foo"
+            }
+        }
+        val longerPkg = PackageInfo().apply {
+            packageName = "com.foo.bar.extra"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.foo.bar.extra"
+                nonLocalizedLabel = "Foo Extra"
+            }
+        }
+        Shadows.shadowOf(context.packageManager).installPackage(prefixPkg)
+        Shadows.shadowOf(context.packageManager).installPackage(longerPkg)
+        val activity = Robolectric.buildActivity(PerAppProxyActivity::class.java).setup().get()
+        val recycler = activity.findViewById<RecyclerView>(R.id.recycler_view)
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            recycler.adapter != null && recycler.adapter!!.itemCount >= 3
+        }
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("packages", "false\ncom.foo.bar.extra"))
+        val menu = MenuBuilder(activity)
+        val importItem = menu.add(0, R.id.import_proxy_app, 0, "import")
+
+        assertTrue(activity.onOptionsItemSelected(importItem))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val loaded = (recycler.adapter as? com.miku.ray.ui.perappproxy.PerAppProxyAdapter)?.apps?.map { it.packageName }.orEmpty()
+        val selected = MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET).orEmpty()
+        assertTrue("Both packages must load: $loaded", "com.foo.bar" in loaded && "com.foo.bar.extra" in loaded)
+        assertTrue("Exact package must be selected: $selected", "com.foo.bar.extra" in selected)
+        assertFalse("Prefix package must not be selected by a longer package token: $selected", "com.foo.bar" in selected)
+    }
+
+    @Test
     fun mainActivityOnDestroyDismissesBothProgressDialogs() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = controller.get()
@@ -692,6 +767,141 @@ class UiFeedbackAndWeatherTest {
     }
 
     @Test
+    fun failedCustomBannerCharacterCopyPreservesExistingFile() {
+        val settingsActivity = Robolectric.buildActivity(
+            com.miku.ray.ui.preference.activity.SettingsActivity::class.java
+        ).setup().get()
+        val fragment = settingsActivity.supportFragmentManager
+            .findFragmentById(R.id.settings_container) as com.miku.ray.ui.preference.activity.SettingsActivity.SettingsFragment
+        val bannerDir = File(settingsActivity.filesDir, "banners").apply { mkdirs() }
+        bannerDir.listFiles()?.forEach { it.delete() }
+        val existing = File(bannerDir, "settings_character_old.image").apply {
+            writeBytes("old-character".toByteArray())
+        }
+        MmkvManager.encodeSettings(
+            AppConfig.PREF_CUSTOM_BANNER_SETTINGS_CHARACTER_URI,
+            Uri.fromFile(existing).toString(),
+        )
+        val missing = Uri.parse("file:///missing-${System.nanoTime()}.png")
+        val saveMethod = com.miku.ray.ui.preference.activity.SettingsActivity.SettingsFragment::class.java
+            .getDeclaredMethod("saveCustomBannerCharacter", Uri::class.java)
+            .apply { isAccessible = true }
+
+        val saved = runCatching { saveMethod.invoke(fragment, missing) as? String }.getOrNull()
+
+        assertTrue("Unreadable image must not report a saved URI", saved == null)
+        assertTrue("Previous custom character file must survive failed copy", existing.isFile)
+        assertEquals("old-character", existing.readText())
+    }
+
+    @Test
+    fun draggingAllServerTabDoesNotPretendToReorderWhenNoGroupIsSelected() {
+        seedDraggableProfiles(listOf("A" to "Alpha", "B" to "Beta"))
+        MmkvManager.encodeServerList(mutableListOf("A", "B"), "")
+        val viewModel = MainViewModel(context as Application).apply { subscriptionId = "" }
+        viewModel.reloadServerList(notify = false)
+        assertEquals("Test fixture must start with deterministic order", listOf("A", "B"), viewModel.serversCache.map { it.guid })
+
+        val adapter = MainRecyclerAdapter(viewModel, null)
+        adapter.setData(viewModel.serversCache.toMutableList())
+        val handled = adapter.onItemMove(0, 1)
+
+        assertFalse("Dragging must be rejected when the all-servers tab cannot persist an order", handled)
+        assertEquals("Rejected drag must not reorder the rendered rows", listOf("A", "B"), viewModel.serversCache.map { it.guid })
+        val order0 = readPrivateField(adapter, "data") as List<*>
+        assertEquals("Rejected drag must not reorder adapter data", listOf("A", "B"), order0.map { (it as com.miku.ray.dto.entities.ServersCache).guid })
+    }
+
+    @Test
+    fun draggingGroupInSortedOrFilteredStateDoesNotCorruptRawOrder() {
+        seedDraggableProfiles(listOf("Z" to "Zulu", "A" to "Alpha"))
+        MmkvManager.encodeServerList(mutableListOf("Z", "A"), "group-sorted")
+        MmkvManager.encodeSettings("${AppConfig.PREF_SERVER_ORDER}_group-sorted", 1)
+        val viewModel = MainViewModel(context as Application).apply { subscriptionId = "group-sorted" }
+        viewModel.reloadServerList(notify = false)
+        assertEquals(listOf("A", "Z"), viewModel.serversCache.map { it.guid })
+
+        val sortedAdapter = MainRecyclerAdapter(viewModel, null, "group-sorted")
+        sortedAdapter.setData(viewModel.serversCache.toMutableList())
+        assertFalse("Drag must not map a sorted row position onto raw storage", sortedAdapter.onItemMove(0, 1))
+        assertEquals(listOf("Z", "A"), MmkvManager.decodeServerList("group-sorted"))
+        assertEquals(listOf("A", "Z"), viewModel.serversCache.map { it.guid })
+
+        MmkvManager.encodeSettings("${AppConfig.PREF_SERVER_ORDER}_group-sorted", 0)
+        viewModel.keywordFilter = "example"
+        viewModel.reloadServerList(notify = false)
+        val filteredAdapter = MainRecyclerAdapter(viewModel, null, "group-sorted")
+        filteredAdapter.setData(viewModel.serversCache.toMutableList())
+        assertFalse("Drag must not reorder a filtered projection", filteredAdapter.onItemMove(0, 1))
+        assertEquals(listOf("Z", "A"), MmkvManager.decodeServerList("group-sorted"))
+    }
+
+    @Test
+    fun draggingOneGroupKeepsAnotherGroupCacheAndStorageIsolated() {
+        seedDraggableProfiles(listOf("A1" to "A1", "A2" to "A2", "B1" to "B1", "B2" to "B2"))
+        MmkvManager.encodeServerList(mutableListOf("A1", "A2"), "group-a")
+        MmkvManager.encodeServerList(mutableListOf("B1", "B2"), "group-b")
+        val viewModel = MainViewModel(context as Application).apply { subscriptionId = "group-b" }
+        viewModel.reloadServerList(notify = false)
+        val adapterA = MainRecyclerAdapter(viewModel, null, "group-a")
+        adapterA.setData(viewModel.serversForGroup("group-a").value.toMutableList())
+
+        assertTrue(adapterA.onItemMove(0, 1))
+
+        assertEquals(listOf("A2", "A1"), MmkvManager.decodeServerList("group-a"))
+        assertEquals(listOf("A2", "A1"), viewModel.serversForGroup("group-a").value.map { it.guid })
+        assertEquals(listOf("B1", "B2"), MmkvManager.decodeServerList("group-b"))
+        assertEquals(listOf("B1", "B2"), viewModel.serversCache.map { it.guid })
+    }
+
+    @Test
+    fun pinnedProfileInAnotherGroupDoesNotDisableCurrentGroupDrag() {
+        seedDraggableProfiles(listOf("A1" to "A1", "A2" to "A2", "B1" to "B1", "B2" to "B2"))
+        MmkvManager.encodeServerList(mutableListOf("A1", "A2"), "group-a")
+        MmkvManager.encodeServerList(mutableListOf("B1", "B2"), "group-b")
+        assertTrue(MmkvManager.togglePinnedServer("B2"))
+        val viewModel = MainViewModel(context as Application).apply { subscriptionId = "group-a" }
+        viewModel.reloadServerList(notify = false)
+        val adapter = MainRecyclerAdapter(viewModel, null, "group-a")
+        adapter.setData(viewModel.serversCache.toMutableList())
+
+        assertTrue("Pinning in another group must not freeze this group's order", adapter.onItemMove(0, 1))
+        assertEquals(listOf("A2", "A1"), MmkvManager.decodeServerList("group-a"))
+        assertEquals(listOf("B1", "B2"), MmkvManager.decodeServerList("group-b"))
+    }
+
+    @Test
+    fun draggingPinnedGroupIsRejectedWithoutChangingStorage() {
+        seedDraggableProfiles(listOf("A" to "A", "B" to "B"))
+        MmkvManager.encodeServerList(mutableListOf("A", "B"), "group-pinned")
+        assertTrue(MmkvManager.togglePinnedServer("B"))
+        val viewModel = MainViewModel(context as Application).apply { subscriptionId = "group-pinned" }
+        viewModel.reloadServerList(notify = false)
+        val adapter = MainRecyclerAdapter(viewModel, null, "group-pinned")
+        adapter.setData(viewModel.serversCache.toMutableList())
+
+        assertFalse("Pinned rows must not be dragged through raw indices", adapter.onItemMove(0, 1))
+        assertEquals(listOf("A", "B"), MmkvManager.decodeServerList("group-pinned"))
+        assertEquals(listOf("B", "A"), viewModel.serversCache.map { it.guid })
+    }
+
+    private fun seedDraggableProfiles(entries: List<Pair<String, String>>) {
+        entries.forEach { (guid, remarks) ->
+            MmkvManager.encodeServerConfig(
+                guid,
+                com.miku.ray.dto.entities.ProfileItem(
+                    remarks = remarks,
+                    configType = com.miku.ray.enums.EConfigType.SHADOWSOCKS,
+                    server = "${guid.lowercase()}.example",
+                    serverPort = "443",
+                    password = "x",
+                    method = "aes-128-gcm",
+                ),
+            )
+        }
+    }
+
+    @Test
     fun groupServerFragmentScrollToSelectedShowsNoServerSelected() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = controller.get()
@@ -705,6 +915,11 @@ class UiFeedbackAndWeatherTest {
         assertEquals(activity.getString(R.string.widget_no_server_selected), latestSnackbarMessage(activity))
         assertNotEquals(activity.getString(R.string.title_file_chooser), latestSnackbarMessage(activity))
         controller.pause().stop().destroy()
+    }
+
+    private fun readPrivateField(target: Any, name: String): Any? {
+        val field = target.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        return field.get(target)
     }
 
     private fun latestToastText(): String? {

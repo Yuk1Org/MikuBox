@@ -160,8 +160,7 @@ class PerAppProxyActivity : BaseActivity() {
             true
         }
         R.id.import_proxy_app -> {
-            importProxyApp()
-            allowPerAppProxy()
+            if (importProxyApp()) allowPerAppProxy()
             true
         }
         R.id.export_proxy_app -> {
@@ -243,15 +242,21 @@ class PerAppProxyActivity : BaseActivity() {
         }
     }
 
-    private fun importProxyApp() {
+    private fun importProxyApp(): Boolean {
         val content = Utils.getClipboard(applicationContext)
-        if (!content.isNullOrEmpty()) {
-            selectProxyApp(content, false)
+        val applied = !content.isNullOrEmpty() && selectProxyApp(content, false)
+        if (applied) {
             snackbarSuccess(
                 getString(R.string.menu_item_import_proxy_app),
                 title = getString(R.string.title_alerter_success)
             )
+        } else {
+            snackbarError(
+                getString(R.string.toast_failure),
+                title = getString(R.string.title_alerter_error)
+            )
         }
+        return applied
     }
 
     private fun exportProxyApp() {
@@ -283,6 +288,7 @@ class PerAppProxyActivity : BaseActivity() {
                 val shouldSelect = if (isBypassMode) !inList else inList
                 if (shouldSelect) app.packageName else null
             }
+            if (matchedPackages.isEmpty()) return false
 
             viewModel.clear()
             if (matchedPackages.isNotEmpty()) {
@@ -301,7 +307,9 @@ class PerAppProxyActivity : BaseActivity() {
             if (packageName == "com.google.android.webview") return false
             if (packageName.startsWith("com.google")) return true
         }
-        return proxyApps.contains(packageName)
+        return proxyApps.lineSequence()
+            .map { it.trim() }
+            .any { it == packageName }
     }
 
     private fun filterProxyApp(content: String): Boolean {

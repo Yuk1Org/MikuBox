@@ -49,34 +49,53 @@ object CustomFontManager {
     }
 
     fun saveFontFile(context: Context, uri: Uri, displayName: String?): File? {
-        return try {
-            val ext = displayName?.substringAfterLast('.', "")?.lowercase()
+        val ext = displayName?.substringAfterLast('.', "")?.lowercase()
             ?.takeIf { it in SUPPORTED_EXTENSIONS } ?: "ttf"
-
+        var staged: File? = null
+        var destination: File? = null
+        val moved = mutableListOf<Pair<File, File>>()
+        return try {
             val dir = File(context.filesDir, FONT_DIR).apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
-
-            val destFile = File(dir, "font.$ext")
+            staged = File(dir, ".font_pick_${System.nanoTime()}.$ext")
             context.contentResolver.openInputStream(uri)?.use { input ->
-                destFile.outputStream().use { output -> input.copyTo(output) }
+                staged.outputStream().use { output -> input.copyTo(output) }
             } ?: return null
-
             val typeface = try {
-                Typeface.createFromFile(destFile)
-            } catch (e: Exception) {
+                if (!isValidFontFile(staged)) null else Typeface.createFromFile(staged)
+            } catch (_: Exception) {
                 null
             }
             if (typeface == null || typeface == Typeface.DEFAULT) {
-                destFile.delete()
+                staged.delete()
                 return null
             }
 
-            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, displayName ?: destFile.name)
+            dir.listFiles()
+                ?.filter { it.isFile && it != staged && !it.name.startsWith(".") }
+                ?.forEachIndexed { index, old ->
+                    val backup = File(dir, ".font_pick_backup_${System.nanoTime()}_$index")
+                    check(old.renameTo(backup)) { "Unable to move existing font" }
+                    moved += old to backup
+                }
 
+            val destFile = File(dir, "font.$ext")
+            check(staged.renameTo(destFile)) { "Unable to install selected font" }
+            destination = destFile
+            moved.forEach { it.second.delete() }
+
+            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, displayName ?: destFile.name)
             cachedTypeface = typeface
             cachedPath = destFile.absolutePath
             destFile
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+            destination?.delete()
+            moved.asReversed().forEach { (old, backup) ->
+                if (backup.exists()) {
+                    old.delete()
+                    backup.renameTo(old)
+                }
+            }
+            staged?.delete()
             null
         }
     }

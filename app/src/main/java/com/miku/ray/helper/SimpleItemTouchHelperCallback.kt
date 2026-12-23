@@ -31,12 +31,12 @@ class SimpleItemTouchHelperCallback(private val mAdapter: ItemTouchHelperAdapter
         source: RecyclerView.ViewHolder,
         target: RecyclerView.ViewHolder
     ): Boolean {
-        return if (source.itemViewType != target.itemViewType) {
-            false
-        } else {
-            mAdapter.onItemMove(source.bindingAdapterPosition, target.bindingAdapterPosition)
-            true
-        }
+        val fromPosition = source.bindingAdapterPosition
+        val toPosition = target.bindingAdapterPosition
+        return source.itemViewType == target.itemViewType &&
+            fromPosition != RecyclerView.NO_POSITION &&
+            toPosition != RecyclerView.NO_POSITION &&
+            mAdapter.onItemMove(fromPosition, toPosition)
     }
 
     override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {

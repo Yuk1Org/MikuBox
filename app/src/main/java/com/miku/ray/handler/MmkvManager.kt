@@ -689,32 +689,12 @@ object MmkvManager {
     }
 
     fun removeInvalidServer(guid: String): Int {
-        var count = 0
-        if (guid.isNotEmpty()) {
-            if (isServerPinned(guid)) {
-                return 0
-            }
-            decodeServerAffiliationInfo(guid)?.let { aff ->
-                if (aff.testDelayMillis < 0L) {
-                    removeServer(guid)
-                    count++
-                }
-            }
-        } else {
-            val pinnedServers = decodePinnedServers()
-            serverAffStorage.allKeys()?.forEach { key ->
-                if (pinnedServers.contains(key)) {
-                    return@forEach
-                }
-                decodeServerAffiliationInfo(key)?.let { aff ->
-                    if (aff.testDelayMillis < 0L) {
-                        removeServer(key)
-                        count++
-                    }
-                }
-            }
-        }
-        return count
+        if (guid.isEmpty()) return 0
+        if (isServerPinned(guid)) return 0
+        val invalid = decodeServerAffiliationInfo(guid)?.testDelayMillis?.let { it < 0L } == true
+        if (!invalid) return 0
+        removeServer(guid)
+        return 1
     }
 
     fun encodeServerRaw(guid: String, config: String) {

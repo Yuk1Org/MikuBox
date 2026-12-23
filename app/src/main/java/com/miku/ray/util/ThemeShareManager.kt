@@ -208,6 +208,7 @@ object ThemeShareManager {
                     settingsSnapshot = settingsSnapshot,
                 )
                 applyImportedTheme(context)
+                MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_RAW_CACHED, "")
                 committed.previousFiles.forEach { it.delete() }
             } catch (e: Exception) {
                 restoreSettings(settingsSnapshot)
@@ -315,7 +316,9 @@ object ThemeShareManager {
         AppConfig.PREF_PARTICLES_RADIUS_MAX -> AppConfig.PARTICLES_RADIUS_MAX_DEFAULT
         AppConfig.PREF_PARTICLES_RADIUS_MIN -> AppConfig.PARTICLES_RADIUS_MIN_DEFAULT
         AppConfig.PREF_PARTICLES_DENSITY -> AppConfig.PARTICLES_DENSITY_DEFAULT
-        AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LON -> AppConfig.PARTICLES_SPEED_FACTOR_DEFAULT
+        AppConfig.PREF_PARTICLES_SPEED_FACTOR -> AppConfig.PARTICLES_SPEED_FACTOR_DEFAULT
+        AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LAT -> 0f
+        AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LON -> 0f
         AppConfig.PREF_BLUR_BOTTOM_RADIUS -> AppConfig.DEFAULT_BLUR_BOTTOM_RADIUS
         AppConfig.PREF_BANNER_CHARACTER_WIDTH -> AppConfig.BANNER_CHARACTER_WIDTH_DEFAULT
         AppConfig.PREF_BANNER_CHARACTER_HEIGHT -> AppConfig.BANNER_CHARACTER_HEIGHT_DEFAULT

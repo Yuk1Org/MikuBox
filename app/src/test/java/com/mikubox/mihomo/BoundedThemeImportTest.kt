@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Base64
 import com.miku.ray.AppConfig
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.util.CustomFontManager
 import com.miku.ray.util.ThemeShareManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,6 +23,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
 
@@ -296,6 +298,90 @@ class BoundedThemeImportTest {
             MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI).orEmpty(),
         )
         assertTrue(font.exists())
+    }
+
+    @Test
+    fun themeOmittedFloatSettingsUseRealDefaultsAndInvalidateWeatherCache() {
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_SPEED_FACTOR, 2.5f)
+        MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LAT, 31.25f)
+        MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LON, 121.5f)
+        MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_RAW_CACHED, "Shenzhen")
+        val document = JSONObject().apply {
+            put("format", "mikuray-ui-theme")
+            put("version", 1)
+            put("settings", JSONObject())
+            put("assets", JSONArray())
+        }
+        val uri = registerTheme("/defaults.mikutheme", document.toString().toByteArray(Charsets.UTF_8))
+
+        val result = ThemeShareManager.importFrom(context, uri)
+
+        assertTrue("Theme with empty settings should import, got $result", result is ThemeShareManager.ImportResult.Success)
+        assertEquals(
+            "Particle speed must reset to its real default",
+            AppConfig.PARTICLES_SPEED_FACTOR_DEFAULT,
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_SPEED_FACTOR, -1f),
+            0.0001f,
+        )
+        assertEquals(
+            "Latitude must reset to zero when omitted",
+            0f,
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LAT, -1f),
+            0.0001f,
+        )
+        assertEquals(
+            "Longitude must reset to zero when omitted",
+            0f,
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_LON, -1f),
+            0.0001f,
+        )
+        assertEquals(
+            "Weather coordinate cache must be invalidated by theme import",
+            "",
+            MmkvManager.decodeSettingsString(AppConfig.PREF_WEATHER_CUSTOM_LOCATION_RAW_CACHED).orEmpty(),
+        )
+    }
+
+    @Test
+    fun pickingInvalidCustomFontPreservesExistingFontAndPreferences() {
+        val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
+        fontDir.listFiles()?.forEach { it.delete() }
+        val existing = File(fontDir, "font.ttf").apply { writeBytes("existing-font".toByteArray()) }
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, "Existing Font")
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, true)
+        val invalidUri = themeTestUri("/unreadable-font.ttf")
+        Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(invalidUri) {
+            throw IOException("font provider denied access")
+        }
+
+        val saved = CustomFontManager.saveFontFile(context, invalidUri, "Broken Font.ttf")
+
+        assertTrue("Invalid font picker selection must be rejected", saved == null)
+        assertTrue("Existing font file must survive a failed selection", existing.isFile)
+        assertEquals("existing-font", existing.readText())
+        assertEquals("Existing Font", MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME))
+        assertTrue(MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false))
+    }
+
+    @Test
+    fun pickingValidCustomFontReplacesExistingFontAndUpdatesPreference() {
+        val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
+        fontDir.listFiles()?.forEach { it.delete() }
+        val existing = File(fontDir, "font.ttf").apply { writeBytes("old-font".toByteArray()) }
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, "Old Font")
+        val realFont = File("src/main/res/font/robotoregular.ttf").readBytes()
+        val validUri = themeTestUri("/valid-font.ttf")
+        Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(validUri) {
+            realFont.inputStream()
+        }
+
+        val saved = CustomFontManager.saveFontFile(context, validUri, "New Font.ttf")
+
+        assertTrue("Valid font picker selection must be installed", saved?.isFile == true)
+        assertEquals("font.ttf", saved!!.name)
+        assertTrue("Installed font must contain selected bytes", saved.readBytes().contentEquals(realFont))
+        assertTrue("Old font content must be replaced", existing.readBytes().contentEquals(realFont))
+        assertEquals("New Font.ttf", MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME))
     }
 
     @Test

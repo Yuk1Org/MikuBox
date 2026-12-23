@@ -269,6 +269,7 @@ class UserAssetActivity : HelperBaseActivity(), AssetMenuBottomSheet.OnAssetMenu
             val asset = viewModel.uiState.value.assets.getOrNull(position)?.takeIf { it.guid == guid }
             ?: viewModel.uiState.value.assets.find { it.guid == guid }
             ?: return
+            if (asset.assetUrl.locked == true) return
             val safeName = UserAssetViewModel.sanitizeAssetFileName(asset.assetUrl.remarks)
             val file = safeName?.let { File(extDir, it) }?.takeIf { candidate ->
                 runCatching { candidate.canonicalFile.parentFile == extDir.canonicalFile }.getOrDefault(false)

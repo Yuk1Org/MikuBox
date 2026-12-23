@@ -605,19 +605,35 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
         }
 
         private fun saveCustomBannerCharacter(uri: Uri): String? {
+            var staged: File? = null
             return try {
                 val directory = File(requireContext().filesDir, "banners").apply { mkdirs() }
+                staged = File(directory, ".settings_character_${System.nanoTime()}.tmp")
+                requireContext().contentResolver.openInputStream(uri)?.use { input ->
+                    staged.outputStream().use { output -> input.copyTo(output) }
+                } ?: run {
+                    staged.delete()
+                    return null
+                }
+                val destination = File(directory, "settings_character_${System.nanoTime()}.image")
                 val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_BANNER_SETTINGS_CHARACTER_URI)
+                if (!staged.renameTo(destination)) {
+                    staged.copyTo(destination, overwrite = true)
+                    staged.delete()
+                }
                 oldUri?.let { old ->
                     val oldParsed = Uri.parse(old)
-                    if (oldParsed.scheme == "file") File(oldParsed.path.orEmpty()).delete()
+                    if (oldParsed.scheme == "file") {
+                        val oldFile = File(oldParsed.path.orEmpty()).canonicalFile
+                        val root = directory.canonicalFile
+                        if (oldFile.path.startsWith(root.path + File.separator) && oldFile != destination.canonicalFile) {
+                            oldFile.delete()
+                        }
+                    }
                 }
-                val destination = File(directory, "settings_character_${System.currentTimeMillis()}.image")
-                requireContext().contentResolver.openInputStream(uri)?.use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
-                } ?: return null
                 Uri.fromFile(destination).toString()
             } catch (_: Exception) {
+                staged?.delete()
                 null
             }
         }

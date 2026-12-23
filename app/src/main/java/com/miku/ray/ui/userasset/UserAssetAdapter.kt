@@ -47,6 +47,7 @@ class UserAssetAdapter(
             }
 
             layoutEdit.isVisible = item.assetUrl.locked != true && item.assetUrl.url != "file"
+            layoutRemove.isVisible = item.assetUrl.locked != true
 
             layoutEdit.setOnClickListener {
                 adapterListener?.onEdit(item.guid, position)

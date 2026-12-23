@@ -70,6 +70,26 @@ class NativeProfileLifecycleAuditTest {
     }
 
     @Test
+    fun unfilteredInvalidRemovalLeavesOrphanedAffiliationRecordUntouched() {
+        val active = createSyncedProfile("Active")
+        val archivedGuid = "archived-profile"
+        MmkvManager.encodeServerTestDelayMillis(active.id, -1L)
+        MmkvManager.encodeServerTestDelayMillis(archivedGuid, -1L)
+        viewModel.subscriptionId = ""
+        viewModel.keywordFilter = ""
+
+        val removed = viewModel.removeInvalidServer()
+
+        assertEquals(1, removed)
+        assertNull("Active invalid profile must be removed", MmkvManager.decodeServerConfig(active.id))
+        assertEquals(
+            "Orphaned affiliation outside the current list must remain untouched",
+            -1L,
+            MmkvManager.decodeServerAffiliationInfo(archivedGuid)?.testDelayMillis,
+        )
+    }
+
+    @Test
     fun unfilteredDeleteAllRemovesNativeProfilesAndKeepsPinnedProfiles() {
         val removable = createSyncedProfile("Removable")
         val pinned = createSyncedProfile("Pinned")

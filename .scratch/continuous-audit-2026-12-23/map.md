@@ -7,7 +7,7 @@
 
 ## Key Decisions-so-far
 
-- Accepted findings are split into vertical tickets `01`–`24`; each ticket must be claimed before work and closed with red→green evidence.
+- Accepted findings are split into vertical tickets `01`–`32`; each ticket must be claimed before work and closed with red→green evidence.
 - Profile operations use the canonical `MihomoProfileStore`; MMKV remains a list/mirror layer, not a second source of truth.
 - Traffic baselines reset at actual core/session boundaries, not before a debounced restart request.
 
@@ -40,3 +40,11 @@
 - [x] [22](issues/22-rawless-composite-profile-import.md)
 - [x] [23](issues/23-native-backup-known-key-types.md)
 - [x] [24](issues/24-live-route-switch-delay.md)
+- [x] [25](issues/25-theme-defaults-and-weather-cache.md)
+- [x] [26](issues/26-custom-font-picker-preserve-old-font.md)
+- [x] [27](issues/27-banner-character-preserve-old-file.md)
+- [x] [28](issues/28-per-app-import-failure.md)
+- [x] [29](issues/29-invalid-removal-scoped.md)
+- [x] [30](issues/30-per-app-exact-package-match.md)
+- [x] [31](issues/31-locked-user-asset-delete.md)
+- [x] [32](issues/32-drag-reorder-invalid-state.md)

@@ -16,6 +16,7 @@ import com.miku.ray.dto.entities.AssetUrlCache
 import com.miku.ray.dto.entities.AssetUrlItem
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.ui.userasset.UserAssetActivity
+import com.miku.ray.ui.userasset.UserAssetAdapter
 import com.miku.ray.ui.userasset.UserAssetUrlActivity
 import com.miku.ray.ui.userasset.UserAssetViewModel
 import com.miku.ray.util.Utils
@@ -41,6 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -409,6 +411,42 @@ class GeoAssetsTest {
         assertEquals("safe.dat", MmkvManager.decodeAsset("legacy-bad")?.remarks)
         assertArrayEquals("keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
         assertArrayEquals("keep-outside".toByteArray(Charsets.UTF_8), outsideFile.readBytes())
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun lockedBuiltInAssetCannotBeRemovedFromUserAssetScreen() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val geosite = File(assetDir, AppConfig.GEOSITE_DAT).apply {
+            writeBytes("builtin-geosite".toByteArray(Charsets.UTF_8))
+        }
+        val activity = Robolectric.buildActivity(UserAssetActivity::class.java).setup().get()
+        val refreshData = UserAssetActivity::class.java.getDeclaredMethod("refreshData").apply { isAccessible = true }
+        refreshData.invoke(activity)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val adapterField = UserAssetActivity::class.java.getDeclaredField("adapter").apply { isAccessible = true }
+        val adapter = adapterField.get(activity) as UserAssetAdapter
+        val adapterViewModelField = UserAssetAdapter::class.java.getDeclaredField("viewModel").apply { isAccessible = true }
+        val viewModel = adapterViewModelField.get(adapter) as UserAssetViewModel
+        val assets = readUiState(viewModel).first
+        val lockedIndex = assets.indexOfFirst { it.assetUrl.remarks == AppConfig.GEOSITE_DAT && it.assetUrl.locked == true }
+        assertTrue("Built-in geosite asset must be listed", lockedIndex >= 0)
+        val guid = assets[lockedIndex].guid
+        val listenerField = UserAssetAdapter::class.java.getDeclaredField("adapterListener").apply { isAccessible = true }
+        val listener = listenerField.get(adapter) as com.miku.ray.contracts.BaseAdapterListener
+        listener.onRemove(guid, lockedIndex)
+        val dialog = ShadowDialog.getLatestDialog()
+        if (dialog != null) {
+            dialog.findViewById<android.widget.Button>(android.R.id.button1)?.performClick()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        assertTrue("Built-in geo file must survive remove attempt", geosite.isFile)
+        assertTrue(
+            "Built-in geo bytes must not be replaced after a refused remove attempt",
+            geosite.readBytes().contentEquals("builtin-geosite".toByteArray(Charsets.UTF_8)),
+        )
+        assertNull("Refused remove must not show a success snackbar", ShadowToast.getTextOfLatestToast())
     }
 
     @Test

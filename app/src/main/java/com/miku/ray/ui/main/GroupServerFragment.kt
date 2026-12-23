@@ -76,7 +76,7 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
 
         hasLoadedData = false
-        adapter = MainRecyclerAdapter(mainViewModel, ActivityAdapterListener())
+        adapter = MainRecyclerAdapter(mainViewModel, ActivityAdapterListener(), subId)
         adapter.setGridMode(isDoubleColumnEnabled())
 
         binding.recyclerView.setHasFixedSize(false)

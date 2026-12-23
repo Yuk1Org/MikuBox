@@ -17,6 +17,8 @@ import (
 	"github.com/metacubex/mihomo/tunnel"
 )
 
+const tlsHTTPOKResponse = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
 func TestTLSVerificationControlsRealProxyHandshake(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
@@ -34,7 +36,7 @@ func TestTLSVerificationControlsRealProxyHandshake(t *testing.T) {
 		if _, err := http.ReadRequest(bufio.NewReader(rw)); err != nil {
 			return
 		}
-		fmt.Fprint(rw, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+		fmt.Fprint(rw, tlsHTTPOKResponse)
 		rw.Flush()
 	}))
 	defer server.Close()
@@ -185,7 +187,7 @@ func serveTLSHTTPOverSocks5(listener net.Listener) {
 			if _, err := http.ReadRequest(reader); err != nil {
 				return
 			}
-			fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+			fmt.Fprint(conn, tlsHTTPOKResponse)
 		}(conn)
 	}
 }

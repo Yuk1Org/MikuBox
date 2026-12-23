@@ -135,22 +135,30 @@ class TunPrefsAndAdapterTest {
         assertEquals(CoreOverrides.ON.toString(), icmpPref!!.value)
         assertEquals(ctx.getString(R.string.mihomo_enabled), icmpPref.summary?.toString())
 
-        val locales = listOf(
-            Locale.ENGLISH,
-            Locale.SIMPLIFIED_CHINESE,
-            Locale.forLanguageTag("in"),
-            Locale.forLanguageTag("ru"),
+        val expectedTranslations = mapOf(
+            Locale.ENGLISH to
+                ("Endpoint-independent NAT (TUN)" to "Disable ICMP forwarding (TUN)"),
+            Locale.SIMPLIFIED_CHINESE to
+                ("端点独立 NAT（TUN）" to "禁用 ICMP 转发（TUN）"),
+            Locale.forLanguageTag("in") to
+                ("NAT independen endpoint (TUN)" to "Nonaktifkan penerusan ICMP (TUN)"),
+            Locale.forLanguageTag("ru") to
+                ("NAT, независимый от конечной точки (TUN)" to "Отключить пересылку ICMP (TUN)"),
         )
-        for (locale in locales) {
+        for ((locale, expected) in expectedTranslations) {
             val localized = context.createConfigurationContext(
                 Configuration(context.resources.configuration).apply { setLocale(locale) },
             )
-            val natId = localized.resources.getIdentifier("mihomo_endpoint_independent_nat", "string", localized.packageName)
-            val icmpId = localized.resources.getIdentifier("mihomo_disable_icmp_forwarding", "string", localized.packageName)
-            assertTrue("Missing mihomo_endpoint_independent_nat string for $locale", natId != 0)
-            assertTrue("Missing mihomo_disable_icmp_forwarding string for $locale", icmpId != 0)
-            assertTrue(localized.getString(natId).isNotBlank())
-            assertTrue(localized.getString(icmpId).isNotBlank())
+            assertEquals(
+                "Missing/wrong mihomo_endpoint_independent_nat string for $locale",
+                expected.first,
+                localized.getString(R.string.mihomo_endpoint_independent_nat),
+            )
+            assertEquals(
+                "Missing/wrong mihomo_disable_icmp_forwarding string for $locale",
+                expected.second,
+                localized.getString(R.string.mihomo_disable_icmp_forwarding),
+            )
         }
     }
 

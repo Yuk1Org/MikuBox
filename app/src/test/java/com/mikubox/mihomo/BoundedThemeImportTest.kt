@@ -6,7 +6,6 @@ import android.net.Uri
 import com.miku.ray.AppConfig
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.util.ThemeShareManager
-import com.tencent.mmkv.MMKV
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -17,128 +16,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
-import org.robolectric.annotation.RealObject
-import org.robolectric.shadow.api.Shadow
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
 
-private const val MAX_THEME_BYTES = 50L * 1024L * 1024L
 private const val THEME_TEST_AUTHORITY = "com.mikubox.mihomo.test.bounded_theme"
-
-@Implements(MMKV::class)
-class BoundedThemeShadowMmkv {
-    @RealObject
-    lateinit var realObject: MMKV
-
-    private fun store(): MutableMap<String, Any?> {
-        val id = instanceIds[realObject] ?: DEFAULT_ID
-        return stores.getOrPut(id) { mutableMapOf() }
-    }
-
-    @Implementation
-    fun encode(key: String, value: String?): Boolean {
-        if (value == null) store().remove(key) else store()[key] = value
-        return true
-    }
-
-    @Implementation
-    fun encode(key: String, value: Boolean): Boolean {
-        store()[key] = value
-        return true
-    }
-
-    @Implementation
-    fun encode(key: String, value: Int): Boolean {
-        store()[key] = value
-        return true
-    }
-
-    @Implementation
-    fun encode(key: String, value: Long): Boolean {
-        store()[key] = value
-        return true
-    }
-
-    @Implementation
-    fun encode(key: String, value: Float): Boolean {
-        store()[key] = value
-        return true
-    }
-
-    @Implementation
-    fun encode(key: String, value: Set<String>?): Boolean {
-        if (value == null) store().remove(key) else store()[key] = value.toMutableSet()
-        return true
-    }
-
-    @Implementation
-    fun decodeString(key: String): String? = store()[key] as? String
-
-    @Implementation
-    fun decodeString(key: String, defaultValue: String?): String? =
-        (store()[key] as? String) ?: defaultValue
-
-    @Implementation
-    fun decodeBool(key: String): Boolean = (store()[key] as? Boolean) ?: false
-
-    @Implementation
-    fun decodeBool(key: String, defaultValue: Boolean): Boolean =
-        (store()[key] as? Boolean) ?: defaultValue
-
-    @Implementation
-    fun decodeInt(key: String): Int = (store()[key] as? Int) ?: 0
-
-    @Implementation
-    fun decodeInt(key: String, defaultValue: Int): Int = (store()[key] as? Int) ?: defaultValue
-
-    @Implementation
-    fun decodeLong(key: String): Long = (store()[key] as? Long) ?: 0L
-
-    @Implementation
-    fun decodeLong(key: String, defaultValue: Long): Long = (store()[key] as? Long) ?: defaultValue
-
-    @Implementation
-    fun decodeFloat(key: String): Float = (store()[key] as? Float) ?: 0f
-
-    @Implementation
-    fun decodeFloat(key: String, defaultValue: Float): Float = (store()[key] as? Float) ?: defaultValue
-
-    @Implementation
-    @Suppress("UNCHECKED_CAST")
-    fun decodeStringSet(key: String): Set<String>? = (store()[key] as? Set<String>)?.toMutableSet()
-
-    @Implementation
-    @Suppress("UNCHECKED_CAST")
-    fun decodeStringSet(key: String, defaultValue: Set<String>?): Set<String>? =
-        (store()[key] as? Set<String>)?.toMutableSet() ?: defaultValue
-
-    @Implementation
-    fun removeValueForKey(key: String) {
-        store().remove(key)
-    }
-
-    companion object {
-        private const val DEFAULT_ID = "DEFAULT"
-        private val stores = mutableMapOf<String, MutableMap<String, Any?>>()
-        private val instanceIds = java.util.WeakHashMap<MMKV, String>()
-
-        fun reset() {
-            stores.values.forEach { it.clear() }
-        }
-
-        @JvmStatic
-        @Implementation
-        fun mmkvWithID(mmapID: String, mode: Int): MMKV {
-            val instance = Shadow.newInstanceOf(MMKV::class.java)
-            instanceIds[instance] = mmapID
-            stores.getOrPut(mmapID) { mutableMapOf() }
-            return instance
-        }
-    }
-}
 
 private fun themeTestUri(path: String): Uri = Uri.parse("content://$THEME_TEST_AUTHORITY$path")
 
@@ -148,7 +30,7 @@ private fun themeTestUri(path: String): Uri = Uri.parse("content://$THEME_TEST_A
 @Config(
     sdk = [28],
     application = Application::class,
-    shadows = [BoundedThemeShadowMmkv::class],
+    shadows = [UiFeedbackShadowMmkv::class],
     instrumentedPackages = ["com.mikubox.mihomo.test.bounded_theme_sandbox"],
 )
 class BoundedThemeImportTest {
@@ -157,12 +39,12 @@ class BoundedThemeImportTest {
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
-        BoundedThemeShadowMmkv.reset()
+        UiFeedbackShadowMmkv.reset()
     }
 
     @After
     fun tearDown() {
-        BoundedThemeShadowMmkv.reset()
+        UiFeedbackShadowMmkv.reset()
     }
 
     private fun repeatingInputStream(
@@ -201,9 +83,9 @@ class BoundedThemeImportTest {
         Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
             repeatingInputStream(
                 chunk = chunk,
-                totalBytes = MAX_THEME_BYTES + 1024L * 1024L,
+                totalBytes = ThemeShareManager.MAX_THEME_FILE_BYTES + 1024L * 1024L,
                 readCounter = readCounter,
-                failPastBytes = MAX_THEME_BYTES + 1L,
+                failPastBytes = ThemeShareManager.MAX_THEME_FILE_BYTES + 1L,
             )
         }
 
@@ -214,7 +96,7 @@ class BoundedThemeImportTest {
         assertTrue("Expected size limit message, got $message", message.contains("size limit", ignoreCase = true))
         assertTrue(
             "Read too many bytes: ${readCounter.get()}",
-            readCounter.get() <= MAX_THEME_BYTES + 1L,
+            readCounter.get() <= ThemeShareManager.MAX_THEME_FILE_BYTES + 1L,
         )
     }
 

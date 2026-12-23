@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.os.Parcel
 import android.service.quicksettings.TileService
 import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import androidx.fragment.app.FragmentActivity
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
@@ -324,19 +323,6 @@ class NavigationAndSearchTest {
         bindingsClass.getDeclaredMethod("bindAdvanced").apply { isAccessible = true }.invoke(bindings)
     }
 
-    private fun parseManifestActivity(file: File, name: String): org.w3c.dom.Element? {
-        assertTrue("Manifest file must exist: ${file.path}", file.isFile)
-        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-        val doc = factory.newDocumentBuilder().parse(file)
-        val activities = doc.getElementsByTagName("activity")
-        for (i in 0 until activities.length) {
-            val element = activities.item(i) as org.w3c.dom.Element
-            if (element.getAttributeNS("http://schemas.android.com/apk/res/android", "name") == name) {
-                return element
-            }
-        }
-        return null
-    }
 
     private fun localizedContext(locale: Locale): Context {
         val config = Configuration(context.resources.configuration).apply {

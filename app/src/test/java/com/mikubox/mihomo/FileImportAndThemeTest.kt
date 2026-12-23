@@ -14,7 +14,6 @@ import com.miku.ray.ui.main.MainActivity
 import com.miku.ray.ui.backup.BackupManager
 import com.miku.ray.util.ThemeShareManager
 import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -38,7 +37,7 @@ import org.w3c.dom.Element
     shadows = [UiFeedbackShadowMmkv::class],
     instrumentedPackages = ["com.mikubox.mihomo.test.file_import_relay_sandbox"],
 )
-class FileImportRelayTest {
+class FileImportAndThemeTest {
     private lateinit var context: Context
 
     @Before
@@ -333,19 +332,4 @@ class FileImportRelayTest {
         return texts
     }
 
-    private fun parseManifestActivity(file: File, name: String): Element? {
-        assertTrue("Manifest file must exist: ${file.path}", file.isFile)
-        val doc = DocumentBuilderFactory.newInstance()
-            .apply { isNamespaceAware = true }
-            .newDocumentBuilder()
-            .parse(file)
-        val activities = doc.getElementsByTagName("activity")
-        for (i in 0 until activities.length) {
-            val element = activities.item(i) as Element
-            if (element.getAttributeNS("http://schemas.android.com/apk/res/android", "name") == name) {
-                return element
-            }
-        }
-        return null
-    }
 }

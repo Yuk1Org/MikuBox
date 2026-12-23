@@ -18,7 +18,7 @@ object ThemeShareManager {
 
     private const val FORMAT = "mikuray-ui-theme"
     private const val FORMAT_VERSION = 1
-    private const val MAX_THEME_FILE_BYTES = 50L * 1024L * 1024L
+    const val MAX_THEME_FILE_BYTES = 50L * 1024L * 1024L
     private const val MAX_ASSET_BYTES = 12L * 1024L * 1024L
 
     private data class AssetSpec(

@@ -136,7 +136,7 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         text("hosts", CoreOverrides.extra(ctx, "hosts"), { it.isBlank() || runCatching { org.json.JSONObject(it) }.isSuccess }) { CoreOverrides.setExtra(ctx, "hosts", it) }
         text("dns.nameserver-policy", CoreOverrides.extra(ctx, "dns.nameserver-policy"), { it.isBlank() || runCatching { org.json.JSONObject(it) }.isSuccess }) { CoreOverrides.setExtra(ctx, "dns.nameserver-policy", it) }
         text("dns.fallback-filter.ipcidr", DnsOverrides.fallbackIpCidr(ctx), { runCatching { VpnRoutes.parse(it) }.isSuccess }) { DnsOverrides.setFallbackIpCidr(ctx, it) }
-        choice("dns.fallback-filter.geoip", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.fallbackGeoIp(ctx).toString()) { DnsOverrides.setFallbackGeoIp(ctx, it.toInt()) }
+        triState("dns.fallback-filter.geoip", DnsOverrides.fallbackGeoIp(ctx)) { DnsOverrides.setFallbackGeoIp(ctx, it) }
         text("global-ua", CoreOverrides.extra(ctx, "global-ua"), { !it.contains('\n') && !it.contains('\r') }) { CoreOverrides.setExtra(ctx, "global-ua", it) }
         text("authentication", CoreOverrides.extra(ctx, "authentication"), { it.isBlank() || it.lines().filter(String::isNotBlank).all { ':' in it && it.substringBefore(':').isNotBlank() && it.substringAfter(':').isNotBlank() } }) { CoreOverrides.setExtra(ctx, "authentication", it) }
         fragment.findPreference<EditTextPreference>("authentication")?.summaryProvider = Preference.SummaryProvider<EditTextPreference> { if (it.text.isNullOrBlank()) getString(R.string.mihomo_follow_profile) else "••••••" }
@@ -153,7 +153,7 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         }
         text("dns.fake-ip-range", DnsOverrides.fakeIpRange(ctx), { true }) { DnsOverrides.setFakeIpRange(ctx, it) }
         text("dns.fake-ip-filter", DnsOverrides.fakeIpFilter(ctx), { true }) { DnsOverrides.setFakeIpFilter(ctx, it) }
-        choice("dns.ipv6", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.ipv6(ctx).toString()) { DnsOverrides.setIpv6(ctx, it.toInt()) }
+        triState("dns.ipv6", DnsOverrides.ipv6(ctx)) { DnsOverrides.setIpv6(ctx, it) }
         choice("mode", MihomoCoreSettings.ProxyMode.entries.map { it.name }, MihomoCoreSettings.ProxyMode.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, MihomoCoreSettings.mode(ctx).name) {
             MihomoCoreSettings.setMode(ctx, MihomoCoreSettings.ProxyMode.valueOf(it))
             com.mikubox.mihomo.service.VpnController.restart(ctx)
@@ -187,19 +187,19 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         toggle("allow-lan", MihomoCoreSettings.allowLan(ctx)) { MihomoCoreSettings.setAllowLan(ctx, it) }
         text("mixed-port", MihomoCoreSettings.mixedPort(ctx).toString(), { it.toIntOrNull() in 1..65535 }) { CoreOverrides.setMixedPort(ctx, it.toIntOrNull() ?: 0) }
         choice("log-level", MihomoCoreSettings.LogLevel.entries.map { it.name }, MihomoCoreSettings.LogLevel.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, MihomoCoreSettings.logLevel(ctx).name) { MihomoCoreSettings.setLogLevel(ctx, MihomoCoreSettings.LogLevel.valueOf(it)) }
-        choice("sniffer.enable", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.sniffing(ctx).toString()) { CoreOverrides.setSniffing(ctx, it.toInt()) }
-        choice("sniffer.override-destination", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.sniffOverrideDestination(ctx).toString()) { CoreOverrides.setSniffOverrideDestination(ctx, it.toInt()) }
+        triState("sniffer.enable", CoreOverrides.sniffing(ctx)) { CoreOverrides.setSniffing(ctx, it) }
+        triState("sniffer.override-destination", CoreOverrides.sniffOverrideDestination(ctx)) { CoreOverrides.setSniffOverrideDestination(ctx, it) }
         choice("dns.cache-algorithm", DnsOverrides.CacheAlgorithm.entries.map { it.name }, DnsOverrides.CacheAlgorithm.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, DnsOverrides.cacheAlgorithm(ctx).name) { DnsOverrides.setCacheAlgorithm(ctx, DnsOverrides.CacheAlgorithm.valueOf(it)) }
         text("dns.nameserver", DnsOverrides.nameserver(ctx), { true }) { DnsOverrides.setNameserver(ctx, it) }
         text("dns.default-nameserver", DnsOverrides.defaultNameserver(ctx), { true }) { DnsOverrides.setDefaultNameserver(ctx, it) }
         text("dns.proxy-server-nameserver", DnsOverrides.proxyServerNameserver(ctx), { true }) { DnsOverrides.setProxyServerNameserver(ctx, it) }
         text("dns.direct-nameserver", DnsOverrides.directNameserver(ctx), { true }) { DnsOverrides.setDirectNameserver(ctx, it) }
         text("dns.fallback", DnsOverrides.fallback(ctx), { true }) { DnsOverrides.setFallback(ctx, it) }
-        choice("dns.respect-rules", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.respectRules(ctx).toString()) { DnsOverrides.setRespectRules(ctx, it.toInt()) }
-        choice("dns.use-hosts", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.useHosts(ctx).toString()) { DnsOverrides.setUseHosts(ctx, it.toInt()) }
-        choice("dns.use-system-hosts", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.useSystemHosts(ctx).toString()) { DnsOverrides.setUseSystemHosts(ctx, it.toInt()) }
-        choice("dns.prefer-h3", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.preferH3(ctx).toString()) { DnsOverrides.setPreferH3(ctx, it.toInt()) }
-        choice("dns.direct-nameserver-follow-policy", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), DnsOverrides.directFollowPolicy(ctx).toString()) { DnsOverrides.setDirectFollowPolicy(ctx, it.toInt()) }
+        triState("dns.respect-rules", DnsOverrides.respectRules(ctx)) { DnsOverrides.setRespectRules(ctx, it) }
+        triState("dns.use-hosts", DnsOverrides.useHosts(ctx)) { DnsOverrides.setUseHosts(ctx, it) }
+        triState("dns.use-system-hosts", DnsOverrides.useSystemHosts(ctx)) { DnsOverrides.setUseSystemHosts(ctx, it) }
+        triState("dns.prefer-h3", DnsOverrides.preferH3(ctx)) { DnsOverrides.setPreferH3(ctx, it) }
+        triState("dns.direct-nameserver-follow-policy", DnsOverrides.directFollowPolicy(ctx)) { DnsOverrides.setDirectFollowPolicy(ctx, it) }
     }
 
     fun bindVpn() {
@@ -231,8 +231,8 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         }
         text("tun.udp-timeout", CoreOverrides.udpTimeout(ctx).takeIf { it > 0 }?.toString().orEmpty(), { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setUdpTimeout(ctx, it.toIntOrNull() ?: 0) }
         text("tun.icmp-timeout", CoreOverrides.icmpTimeout(ctx).takeIf { it > 0 }?.toString().orEmpty(), { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setIcmpTimeout(ctx, it.toIntOrNull() ?: 0) }
-        choice("tun.endpoint-independent-nat", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.endpointIndependentNat(ctx).toString()) { CoreOverrides.setEndpointIndependentNat(ctx, it.toInt()) }
-        choice("tun.disable-icmp-forwarding", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.disableIcmpForwarding(ctx).toString()) { CoreOverrides.setDisableIcmpForwarding(ctx, it.toInt()) }
+        triState("tun.endpoint-independent-nat", CoreOverrides.endpointIndependentNat(ctx)) { CoreOverrides.setEndpointIndependentNat(ctx, it) }
+        triState("tun.disable-icmp-forwarding", CoreOverrides.disableIcmpForwarding(ctx)) { CoreOverrides.setDisableIcmpForwarding(ctx, it) }
 
         toggle("ipv6", MihomoCoreSettings.ipv6(ctx)) { MihomoCoreSettings.setIpv6(ctx, it) }
         choice("tun.stack", MihomoCoreSettings.TunStack.entries.map { it.name }, MihomoCoreSettings.TunStack.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, MihomoCoreSettings.tunStack(ctx).name) { MihomoCoreSettings.setTunStack(ctx, MihomoCoreSettings.TunStack.valueOf(it)) }
@@ -262,10 +262,10 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         toggle("tcp-concurrent", MihomoCoreSettings.tcpConcurrent(ctx)) { MihomoCoreSettings.setTcpConcurrent(ctx, it) }
         choice("find-process-mode", CoreOverrides.FindProcess.entries.map { it.name }, listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_process_always), getString(R.string.mihomo_process_strict), getString(R.string.mihomo_disabled)), CoreOverrides.findProcess(ctx).name) { CoreOverrides.setFindProcess(ctx, CoreOverrides.FindProcess.valueOf(it)) }
         choice("geodata-loader", CoreOverrides.GeodataLoader.entries.map { it.name }, listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_geo_standard), getString(R.string.mihomo_geo_low_memory)), CoreOverrides.geodataLoader(ctx).name) { CoreOverrides.setGeodataLoader(ctx, CoreOverrides.GeodataLoader.valueOf(it)) }
-        choice("geodata-mode", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.geodataMode(ctx).toString()) { CoreOverrides.setGeodataMode(ctx, it.toInt()) }
+        triState("geodata-mode", CoreOverrides.geodataMode(ctx)) { CoreOverrides.setGeodataMode(ctx, it) }
         text("keep-alive-idle", CoreOverrides.keepAliveIdle(ctx).takeIf { it > 0 }?.toString().orEmpty(),
             { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setKeepAliveIdle(ctx, it.toIntOrNull() ?: 0) }
-        choice("disable-keep-alive", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.disableKeepAlive(ctx).toString()) { CoreOverrides.setDisableKeepAlive(ctx, it.toInt()) }
+        triState("disable-keep-alive", CoreOverrides.disableKeepAlive(ctx)) { CoreOverrides.setDisableKeepAlive(ctx, it) }
         text("keep-alive-interval", CoreOverrides.keepAliveInterval(ctx).takeIf { it > 0 }?.toString().orEmpty(), { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setKeepAliveInterval(ctx, it.toIntOrNull() ?: 0) }
         if (android.os.Build.VERSION.SDK_INT < 29) fragment.findPreference<Preference>("find-process-mode")?.apply {
             isEnabled = false
@@ -286,6 +286,19 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
             isChecked = value
             setOnPreferenceChangeListener { _, newValue -> save(newValue as Boolean); applyChange(key); true }
         }
+    }
+
+    private fun triState(key: String, current: Int, save: (Int) -> Unit) {
+        choice(
+            key,
+            listOf(CoreOverrides.UNSET.toString(), CoreOverrides.ON.toString(), CoreOverrides.OFF.toString()),
+            listOf(
+                getString(R.string.mihomo_follow_profile),
+                getString(R.string.mihomo_enabled),
+                getString(R.string.mihomo_disabled),
+            ),
+            current.toString(),
+        ) { save(it.toInt()) }
     }
 
     private fun choice(key: String, values: List<String>, labels: List<String>, current: String, save: (String) -> Unit) {

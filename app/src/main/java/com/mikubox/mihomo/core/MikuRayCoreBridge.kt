@@ -4,6 +4,7 @@ import com.miku.ray.MikuCoreBridge
 import com.mikubox.mihomo.profile.MihomoProfileStore
 import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
 import com.mikubox.mihomo.service.VpnController
+import org.json.JSONArray
 
 /**
  * MikuBox's side of the bridge the vendored MikuRay layer talks to.
@@ -173,7 +174,7 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
     }
 
     /**
-     * `tag,direction,bytes` lines for leaf proxies and built-in outbounds only.
+     * Traffic delta payload for leaf proxies and built-in outbounds only.
      * The core's chain sampler folds each connection into every group along the
      * chain as well as the leaf node; dropping group entries keeps MikuRay's
      * traffic loop from multiplying totals and speeds by chain depth.
@@ -221,11 +222,26 @@ internal fun resolveTrafficGroupNames(
 
 internal fun filterLeafTrafficStats(rawStats: String, groupNames: Set<String>): String {
     if (rawStats.isBlank() || groupNames.isEmpty()) return rawStats
+    val trimmed = rawStats.trimStart()
+    if (trimmed.startsWith("[")) {
+        val parsed = runCatching { JSONArray(trimmed) }.getOrNull()
+        if (parsed != null) {
+            val filtered = JSONArray()
+            for (index in 0 until parsed.length()) {
+                val entry = parsed.optJSONObject(index) ?: continue
+                if (entry.isNull("tag") || entry.isNull("direction")) continue
+                if (entry.optString("tag") !in groupNames) filtered.put(entry)
+            }
+            return if (filtered.length() == 0) "" else filtered.toString()
+        }
+    }
     return buildString {
         rawStats.lineSequence()
             .filter { it.isNotBlank() }
             .forEach { line ->
-                val tag = line.substringBefore(',').trim()
+                val lastComma = line.lastIndexOf(',')
+                val secondLastComma = if (lastComma > 0) line.lastIndexOf(',', lastComma - 1) else -1
+                val tag = if (secondLastComma > 0) line.substring(0, secondLastComma).trim() else line.substringBefore(',').trim()
                 if (tag !in groupNames) appendLine(line)
             }
     }

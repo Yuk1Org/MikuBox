@@ -22,8 +22,7 @@ import com.miku.ray.handler.MmkvManager
 import com.miku.ray.ui.base.HelperBaseActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -55,6 +54,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     private var sortByDelay = false
     private var query = ""
 
+    private var pickJob: Job? = null
     private var probeJob: Job? = null
 
     /** This screen's own probe results, keyed by member name; empty when none ran. */
@@ -83,6 +83,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     }
 
     override fun onDestroy() {
+        pickJob?.cancel()
         probeJob?.cancel()
         super.onDestroy()
     }
@@ -127,6 +128,8 @@ class ProxyGroupsActivity : HelperBaseActivity() {
                 val index = (selected.tag as? Int) ?: return
                 if (index == current) return
                 current = index
+                pickJob?.cancel()
+                probeJob?.cancel()
                 probes.clear()
                 renderMembers()
                 invalidateOptionsMenu()
@@ -156,7 +159,12 @@ class ProxyGroupsActivity : HelperBaseActivity() {
             )
         }
         if (sortByDelay) {
-            rows.sortBy { row -> row.probed?.takeIf { it >= 0 } ?: row.delay.takeIf { it >= 0 } ?: Int.MAX_VALUE }
+            rows.sortWith(
+                compareBy<ProxyMemberAdapter.Member>(
+                    { !it.automatic },
+                    { row -> row.probed?.takeIf { it >= 0 } ?: row.delay.takeIf { it >= 0 } ?: Int.MAX_VALUE },
+                ),
+            )
         }
         adapter.submit(
             rows,
@@ -254,17 +262,30 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     private fun pick(name: String) {
         val group = groups.getOrNull(current) ?: return
-        if (impl?.selectGroupMember(group.name, name, profileId) != true) {
-            snackbarError(R.string.mihomo_mode_failed, title = getString(R.string.title_alerter_error))
-            return
-        }
-        // Re-read instead of patching: live, the core is the truth about the
-        // selection (an automatic group may have re-chosen while we asked).
-        lifecycleScope.launch {
-            val fresh = withContext(Dispatchers.IO) { runCatching { impl?.groups(profileId) }.getOrNull() }
-                ?.firstOrNull { it.name == group.name }
-            if (fresh != null) groups = groups.toMutableList().also { it[current] = fresh }
-            renderMembers()
+        val impl = impl ?: return
+        val groupName = group.name
+        val previous = pickJob
+        previous?.cancel()
+        pickJob = lifecycleScope.launch {
+            previous?.join()
+            val selected = withContext(Dispatchers.IO) {
+                runCatching { impl.selectGroupMember(groupName, name, profileId) }.getOrDefault(false)
+            }
+            if (!selected) {
+                if (!isFinishing && !isDestroyed) {
+                    snackbarError(R.string.mihomo_mode_failed, title = getString(R.string.title_alerter_error))
+                }
+                return@launch
+            }
+            // Re-read instead of patching: live, the core is the truth about the
+            // selection (an automatic group may have re-chosen while we asked).
+            val fresh = withContext(Dispatchers.IO) { runCatching { impl.groups(profileId) }.getOrNull() }
+                ?.firstOrNull { it.name == groupName }
+            if (fresh != null) {
+                val index = groups.indexOfFirst { it.name == groupName }
+                if (index >= 0) groups = groups.toMutableList().also { it[index] = fresh }
+            }
+            if (groups.getOrNull(current)?.name == groupName) renderMembers()
         }
     }
 
@@ -273,20 +294,25 @@ class ProxyGroupsActivity : HelperBaseActivity() {
         val group = groups.getOrNull(current) ?: return
         val impl = impl ?: return
         if (probeJob?.isActive == true) return
+        val groupName = group.name
         val targets = group.members.map { it.name }
         targets.forEach { probes[it] = ProxyMemberAdapter.TESTING }
         renderMembers()
         probeJob = lifecycleScope.launch {
             val gate = Semaphore(PROBE_CONCURRENCY)
-            try {
-                targets.map { name ->
-                    async(Dispatchers.IO) { gate.withPermit { name to impl.delay(name) } }
-                }.awaitAll().forEach { (name, delay) ->
-                    probes[name] = delay
-                    adapter.updateProbe(name, delay)
+            coroutineScope {
+                targets.forEach { name ->
+                    launch {
+                        val delay = withContext(Dispatchers.IO) {
+                            gate.withPermit {
+                                runCatching { impl.delay(name) }.getOrDefault(-1)
+                            }
+                        }
+                        if (groups.getOrNull(current)?.name != groupName) return@launch
+                        probes[name] = delay
+                        renderMembers()
+                    }
                 }
-            } finally {
-                if (sortByDelay) renderMembers()
             }
         }
     }
@@ -295,12 +321,14 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     private fun probe(name: String) {
         val impl = impl ?: return
         if (name.isBlank()) return
+        val groupName = groups.getOrNull(current)?.name ?: return
         probes[name] = ProxyMemberAdapter.TESTING
-        adapter.updateProbe(name, ProxyMemberAdapter.TESTING)
+        renderMembers()
         lifecycleScope.launch {
             val delay = withContext(Dispatchers.IO) { runCatching { impl.delay(name) }.getOrDefault(-1) }
+            if (groups.getOrNull(current)?.name != groupName) return@launch
             probes[name] = delay
-            adapter.updateProbe(name, delay)
+            renderMembers()
         }
     }
 

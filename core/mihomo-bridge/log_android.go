@@ -88,5 +88,9 @@ func setStderrFile(path string) {
 	if err != nil {
 		return
 	}
-	unix.Dup2(int(file.Fd()), 2)
+	fd := int(file.Fd())
+	_ = unix.Dup2(fd, 2)
+	if fd != 2 {
+		_ = file.Close()
+	}
 }

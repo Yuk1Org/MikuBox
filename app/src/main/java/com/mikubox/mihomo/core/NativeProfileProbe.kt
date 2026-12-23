@@ -3,7 +3,7 @@ package com.mikubox.mihomo.core
 import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.net.Network
 import android.os.Process
 import com.miku.ray.MikuDiagnostics
 import com.miku.ray.handler.SettingsManager
@@ -66,15 +66,17 @@ object NativeProfileProbe : MikuDiagnostics.Impl {
         return Yaml().dump(raw) to target
     }
 
+    internal fun selectProbeNetwork(cm: ConnectivityManager): Network? {
+        val candidates = cm.allNetworks.mapNotNull { network ->
+            cm.getNetworkCapabilities(network)?.let { network to it }
+        }
+        return chooseUnderlyingNetwork(candidates, cm.activeNetwork, null)
+    }
+
     private fun <T> probe(config: String, operation: (Int, String) -> T): T = lock.withLock {
         check(isProbeProcess(context)) { "Profile probes require an isolated process" }
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val network = cm.allNetworks.firstOrNull { network ->
-            cm.getNetworkCapabilities(network)?.let {
-                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            } == true
-        } ?: error("No underlying network")
+        val network = selectProbeNetwork(cm) ?: error("No underlying network")
         check(cm.bindProcessToNetwork(network)) { "Cannot bind test network" }
         MihomoCore.updateSystemDns(cm.getLinkProperties(network)?.dnsServers.orEmpty().mapNotNull { it.hostAddress })
         val port = ServerSocket(0).use { it.localPort }

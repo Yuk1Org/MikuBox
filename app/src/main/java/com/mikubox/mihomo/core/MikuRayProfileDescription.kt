@@ -1,6 +1,9 @@
 package com.mikubox.mihomo.core
 
 import com.miku.ray.enums.EConfigType
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 
 /**
  * What a profile's configuration says about itself, in the terms MikuRay's rows
@@ -45,78 +48,38 @@ object MikuRayProfileDescription {
      * or one this app has no protocol for.
      */
     fun singleNode(config: String): Node? {
-        val proxies = parseProxies(config)
+        val root = runCatching {
+            Yaml(SafeConstructor(LoaderOptions())).load<Any>(config) as? Map<*, *>
+        }.getOrNull() ?: return null
+        val proxies = root["proxies"] as? List<*> ?: return null
         if (proxies.size != 1) return null
-        val proxy = proxies.single()
-        val type = proxy["type"].orEmpty()
-        val server = proxy["server"].orEmpty()
+        val proxy = proxies.single() as? Map<*, *> ?: return null
+        val type = (proxy["type"] as? String)?.trim().orEmpty()
+        val server = scalarString(proxy["server"])
         if (type.isBlank() || server.isBlank()) return null
+        val network = (proxy["network"] as? String)?.trim()?.takeIf { it.isNotBlank() && it != "tcp" }
+        val security = if (scalarBoolean(proxy["tls"])) "tls" else null
+        val insecure = scalarBoolean(proxy["skip-cert-verify"])
         val node = Node(
             type = type,
             server = server,
-            port = proxy["port"].orEmpty(),
-            network = proxy["network"]?.takeIf { it.isNotBlank() && it != "tcp" },
-            security = proxy["tls"]?.let { if (it.toBoolean()) "tls" else null },
-            insecure = proxy["skip-cert-verify"].toBoolean(),
+            port = scalarString(proxy["port"]),
+            network = network,
+            security = security,
+            insecure = insecure,
         )
         return node.takeIf { it.configType != EConfigType.CUSTOM || it.type.equals("custom", true) }
     }
 
-    /**
-     * Reads the `proxies:` block into one map per entry.
-     *
-     * A line scan is enough for the same reason it is enough for rules: these are
-     * ordinary Clash configurations, where a proxy is a `- name: …` item with one
-     * `key: value` per line, or a single `- {…}` flow mapping. Anything the scan
-     * cannot make sense of yields no entry, which leaves the profile described as
-     * the custom configuration it then is.
-     */
-    private fun parseProxies(config: String): List<Map<String, String>> {
-        val lines = config.lineSequence().toList()
-        val start = lines.indexOfFirst { it.trimStart().startsWith("proxies:") }
-        if (start < 0) return emptyList()
-
-        val entries = mutableListOf<Map<String, String>>()
-        var current: MutableMap<String, String>? = null
-        for (index in start + 1 until lines.size) {
-            val line = lines[index]
-            if (line.isBlank()) continue
-            val trimmed = line.trim()
-            // A key at column zero ends the block.
-            if (!line.first().isWhitespace()) break
-            if (trimmed.startsWith("#")) continue
-
-            if (trimmed.startsWith("- ")) {
-                current?.let { entries += it }
-                val rest = trimmed.removePrefix("- ").trim()
-                current = if (rest.startsWith("{")) {
-                    // Flow mapping: the whole entry on one line.
-                    entries += flowEntry(rest)
-                    null
-                } else {
-                    mutableMapOf<String, String>().also { it += keyValue(rest) }
-                }
-            } else {
-                current?.let { it += keyValue(trimmed) }
-            }
-        }
-        current?.let { entries += it }
-        return entries.filter { it.isNotEmpty() }
+    private fun scalarString(value: Any?): String = when (value) {
+        is String -> value.trim()
+        is Number -> value.toString()
+        else -> ""
     }
 
-    private fun flowEntry(text: String): Map<String, String> {
-        val body = text.removePrefix("{").removeSuffix("}")
-        return body.split(',')
-            .mapNotNull { part -> keyValue(part.trim()).entries.firstOrNull() }
-            .associate { it.key to it.value }
-    }
-
-    private fun keyValue(text: String): Map<String, String> {
-        val separator = text.indexOf(':')
-        if (separator <= 0) return emptyMap()
-        val key = text.substring(0, separator).trim()
-        val value = text.substring(separator + 1).trim().trim('"', '\'')
-        if (key.isEmpty()) return emptyMap()
-        return mapOf(key to value)
+    private fun scalarBoolean(value: Any?): Boolean = when (value) {
+        is Boolean -> value
+        is String -> value.trim().equals("true", ignoreCase = true)
+        else -> false
     }
 }

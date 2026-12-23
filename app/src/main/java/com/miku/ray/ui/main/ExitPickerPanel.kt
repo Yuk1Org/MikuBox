@@ -62,6 +62,7 @@ class ExitPickerPanel(
 
     private var category = Category.ALL
     private var region = ""
+    private var filtering = false
     private val rows = mutableListOf<Row>()
 
     private val search = EditText(context)
@@ -136,6 +137,9 @@ class ExitPickerPanel(
 
     /** Rebuilds rows and the region pills from the current filters. */
     private fun refilter() {
+        if (filtering) return
+        filtering = true
+        try {
         val text = search.text?.toString()?.trim()?.lowercase().orEmpty()
         val matches = state.options.filter { text.isEmpty() || it.name.lowercase().contains(text) }
         val wantedGroups = category != Category.NODES
@@ -146,8 +150,11 @@ class ExitPickerPanel(
         val counted = LinkedHashMap<String, Int>()
         matches.forEach { exit ->
             val code = ExitRegion.resolve(exit.name, measured)
-            if (code.isNotEmpty()) counted[code] = (counted[code] ?: 0) + 1
+            if (code.isNotEmpty() && ((wantedGroups && exit.group) || (wantedNodes && !exit.group))) {
+                counted[code] = (counted[code] ?: 0) + 1
+            }
         }
+        if (region.isNotEmpty() && region !in counted) region = ""
 
         rows.clear()
         var shown = 0
@@ -172,6 +179,9 @@ class ExitPickerPanel(
         empty.visibility = if (shown == 0) VISIBLE else GONE
         list.visibility = if (shown == 0) GONE else VISIBLE
         rebuildRegionPills(counted)
+        } finally {
+            filtering = false
+        }
     }
 
     /** Region pills reflect what the search + category filters currently list. */
@@ -179,7 +189,7 @@ class ExitPickerPanel(
         regionRow.removeAllViews()
         if (counted.size < 2) {
             regionScroll.visibility = GONE
-            if (region.isNotEmpty()) { region = ""; refilter() }
+            region = ""
             return
         }
         regionScroll.visibility = VISIBLE

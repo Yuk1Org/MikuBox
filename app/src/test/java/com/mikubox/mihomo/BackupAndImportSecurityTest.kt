@@ -452,6 +452,39 @@ class BackupAndImportSecurityTest {
     }
 
     @Test
+    fun backupRestoreRejectsOversizedFontBeforeMutatingState() {
+        val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
+        fontDir.listFiles()?.forEach { it.delete() }
+        val validBytes = File("src/main/res/font/robotoregular.ttf").readBytes()
+        val oldFont = File(fontDir, "font.ttf").apply { writeBytes(validBytes) }
+        val oversized = validBytes + ByteArray(16 * 1024 * 1024 + 1 - validBytes.size)
+        ShadowMmkv.restoreReturnCount = 1L
+        ShadowMmkv.persistedBooleans[AppConfig.PREF_APP_FONT_USE_CUSTOM] = true
+        ShadowMmkv.persistedSettings[AppConfig.PREF_APP_FONT_CUSTOM_NAME] = "Old Font"
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("files", JSONArray()
+                .put(JSONObject()
+                    .put("path", "dummy.mmkv")
+                    .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP)))
+                .put(JSONObject()
+                    .put("path", "fonts/font.ttf")
+                    .put("base64", Base64.encodeToString(oversized, Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "oversized-font.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Oversized backup font must fail import, got $result", result is BackupManager.ImportResult.Error)
+        assertEquals("MMKV must not be mutated for an invalid font", 0, ShadowMmkv.restoreCalls)
+        assertTrue("Existing valid font must survive failed restore", oldFont.exists())
+        assertTrue("Existing font bytes must remain intact", oldFont.readBytes().contentEquals(validBytes))
+    }
+
+    @Test
     fun backupRestoreReplacesCustomFontWithValidBackupFont() {
         val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
         fontDir.listFiles()?.forEach { it.delete() }

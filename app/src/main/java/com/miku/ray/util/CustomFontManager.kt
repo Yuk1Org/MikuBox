@@ -130,7 +130,7 @@ object CustomFontManager {
     }
 
     fun restoreFontFile(context: Context, srcFile: File, displayName: String?): File? {
-        if (!srcFile.isFile) return null
+        if (!srcFile.isFile || srcFile.length() > ManagedAssetFiles.MAX_FONT_BYTES) return null
         val ext = srcFile.extension.lowercase()
         if (ext !in SUPPORTED_EXTENSIONS) return null
 

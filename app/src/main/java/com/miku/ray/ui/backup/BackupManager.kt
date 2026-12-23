@@ -243,7 +243,10 @@ object BackupManager {
             val fontsDir = File(restoreDir, "fonts")
             val invalidFont = fontsDir.takeIf { it.exists() }
                 ?.listFiles()
-                ?.firstOrNull { it.isFile && !CustomFontManager.isValidFontFile(it) }
+                ?.firstOrNull { it.isFile && (
+                    it.length() > ManagedAssetFiles.MAX_FONT_BYTES ||
+                        !CustomFontManager.isValidFontFile(it)
+                ) }
             if (invalidFont != null) {
                 return ImportResult.Error("The backup contains an invalid custom font.")
             }

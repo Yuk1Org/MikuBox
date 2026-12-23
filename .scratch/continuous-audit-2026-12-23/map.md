@@ -59,3 +59,4 @@
 - [x] [41](issues/41-subscription-main-thread-io.md)
 - [x] [42](issues/42-subedit-group-selection-race.md)
 - [x] [43](issues/43-per-app-filtered-import.md)
+- [x] [44](issues/44-backup-font-size-limit.md)

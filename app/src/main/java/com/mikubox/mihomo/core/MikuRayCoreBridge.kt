@@ -121,8 +121,12 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
                 .get()
                 .header("Connection", "close")
             if (credentials != null) {
-                val basic = okhttp3.Credentials.basic(credentials.first, credentials.second)
-                requestBuilder.header("Proxy-Authorization", basic)
+                val basic = okhttp3.Credentials.basic(credentials.first, credentials.second, Charsets.UTF_8)
+                // Only send preemptive Proxy-Authorization on plain http://; on https://
+                // OkHttp forwards request headers inside the TLS tunnel to the origin.
+                if (testUrl.trimStart().startsWith("http://", ignoreCase = true)) {
+                    requestBuilder.header("Proxy-Authorization", basic)
+                }
                 builder.proxyAuthenticator { _, response ->
                     if (response.request.header("Proxy-Authorization") != null) {
                         null
@@ -143,12 +147,15 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
                 }
 
                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                    response.use { res ->
-                        if (res.code in 200..399) {
-                            result.set((android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L))
+                    try {
+                        response.use { res ->
+                            if (res.code in 200..399) {
+                                result.set((android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L))
+                            }
                         }
+                    } finally {
+                        latch.countDown()
                     }
-                    latch.countDown()
                 }
             })
             try {

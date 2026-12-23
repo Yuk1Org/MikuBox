@@ -21,7 +21,6 @@ import com.mikubox.mihomo.core.MihomoCore
 import com.mikubox.mihomo.service.VpnController
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.MalformedURLException
 import java.net.Proxy
@@ -179,11 +178,19 @@ object MihomoSubscriptionUpdater {
         return names
     }
 
+    private val subscriptionClient = okhttp3.OkHttpClient()
+
     /**
-     * HttpURLConnection does not follow redirects that switch between http and https,
-     * which many subscription providers rely on. Follow them manually.
+     * OkHttp follows cross-scheme redirects automatically when enabled, which
+     * bypasses [resolveRedirectTarget]; disable it and follow redirects manually.
      */
-    private fun fetch(context: Context, initialUrl: String, throughProxy: Boolean = false, maxRedirects: Int = 5): String {
+    internal fun fetch(
+        context: Context,
+        initialUrl: String,
+        throughProxy: Boolean = false,
+        maxRedirects: Int = 5,
+        baseClient: okhttp3.OkHttpClient = subscriptionClient,
+    ): String {
         var target = URL(initialUrl)
         validateSubscriptionScheme(target)
         // Through the tunnel: the core's mixed port is what the update is sent to
@@ -197,30 +204,49 @@ object MihomoSubscriptionUpdater {
         } else {
             Proxy.NO_PROXY
         }
-        val proxyAuth = if (throughProxy) {
+        val basicAuth = if (throughProxy) {
             CoreOverrides.proxyCredentials(context)
                 ?.takeIf { (user, pass) -> user.isNotEmpty() || pass.isNotEmpty() }
-                ?.let { (user, pass) -> okhttp3.Credentials.basic(user, pass) }
+                ?.let { (user, pass) -> okhttp3.Credentials.basic(user, pass, Charsets.UTF_8) }
         } else {
             null
         }
-        repeat(maxRedirects + 1) {
-            validateSubscriptionScheme(target)
-            val opened = target.openConnection(proxy)
-            val connection = (opened as? HttpURLConnection
-                ?: error("Unsupported subscription protocol: ${target.protocol}")).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", subscriptionUserAgent(context))
-                if (proxyAuth != null) {
-                    setRequestProperty("Proxy-Authorization", proxyAuth)
+        val client = baseClient.newBuilder()
+            .connectTimeout(15_000, TimeUnit.MILLISECONDS)
+            .readTimeout(30_000, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .proxy(proxy)
+            .apply {
+                if (basicAuth != null) {
+                    proxyAuthenticator { _, response ->
+                        if (response.request.header("Proxy-Authorization") != null) {
+                            null
+                        } else {
+                            response.request.newBuilder()
+                                .header("Proxy-Authorization", basicAuth)
+                                .build()
+                        }
+                    }
                 }
             }
-            try {
-                val code = connection.responseCode
+            .build()
+        repeat(maxRedirects + 1) {
+            validateSubscriptionScheme(target)
+            val requestBuilder = okhttp3.Request.Builder()
+                .url(target)
+                .get()
+                .header("User-Agent", subscriptionUserAgent(context))
+            // Only send preemptive Proxy-Authorization on plain http:// hops; on
+            // https:// OkHttp would forward Request headers inside the TLS tunnel
+            // to the origin server, so HTTPS relies solely on proxyAuthenticator.
+            if (basicAuth != null && target.protocol.equals("http", ignoreCase = true)) {
+                requestBuilder.header("Proxy-Authorization", basicAuth)
+            }
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                val code = response.code
                 if (code in 300..399) {
-                    val location = connection.getHeaderField("Location")
+                    val location = response.header("Location")
                         ?: error(context.getString(R.string.error_subscription_http, code))
                     target = resolveRedirectTarget(target, location)
                     return@repeat
@@ -229,14 +255,13 @@ object MihomoSubscriptionUpdater {
                     context.getString(R.string.error_subscription_http, code)
                 }
                 val sizeLimitError = "Subscription exceeds size limit (${MAX_SUBSCRIPTION_BYTES / (1024 * 1024)} MiB)"
-                if (connection.contentLengthLong > MAX_SUBSCRIPTION_BYTES) {
+                val body = response.body ?: return ""
+                if (body.contentLength() > MAX_SUBSCRIPTION_BYTES) {
                     throw SizeLimitExceededException(sizeLimitError)
                 }
-                return connection.inputStream.use { input ->
+                return body.byteStream().use { input ->
                     readUtf8WithLimit(input, MAX_SUBSCRIPTION_BYTES, sizeLimitError)
                 }
-            } finally {
-                connection.disconnect()
             }
         }
         error(context.getString(R.string.error_subscription_http, 310))

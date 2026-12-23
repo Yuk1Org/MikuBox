@@ -51,17 +51,29 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketException
+import java.security.KeyStore
 import java.time.Duration
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import okhttp3.OkHttpClient
 
 @Implements(MMKV::class)
 class ShadowAuthMmkv {
@@ -264,6 +276,7 @@ class VpnGuardsAndAuthTest {
         responseCode: Int = 200,
     ): ProxyServerHandle {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val activeSockets = Collections.synchronizedList(mutableListOf<Socket>())
         val seenAuthHeaders = Collections.synchronizedList(mutableListOf<String?>())
         val statusCodes = Collections.synchronizedList(mutableListOf<Int>())
         val worker = Thread {
@@ -273,75 +286,265 @@ class VpnGuardsAndAuthTest {
                 } catch (_: SocketException) {
                     break
                 }
-                socket.use { sock ->
-                    sock.soTimeout = 5_000
-                    try {
-                        val reader = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
-                        val requestLine = reader.readLine() ?: return@use
-                        var authHeader: String? = null
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.isEmpty()) break
-                            if (line.startsWith("Proxy-Authorization:", ignoreCase = true)) {
-                                authHeader = line.substringAfter(':').trim()
+                activeSockets.add(socket)
+                try {
+                    socket.use { sock ->
+                        sock.soTimeout = 5_000
+                        try {
+                            val reader = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            val requestLine = reader.readLine() ?: return@use
+                            var authHeader: String? = null
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Proxy-Authorization:", ignoreCase = true)) {
+                                    authHeader = line.substringAfter(':').trim()
+                                }
                             }
+                            seenAuthHeaders.add(authHeader)
+                            val out = sock.getOutputStream()
+                            if (authHeader != expectedBasicToken) {
+                                statusCodes.add(407)
+                                val body = "Proxy auth required for $requestLine".toByteArray(Charsets.UTF_8)
+                                out.write(
+                                    (
+                                        "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                                            "Proxy-Authenticate: Basic realm=\"mikubox\"\r\n" +
+                                            "Content-Length: ${body.size}\r\n" +
+                                            "Connection: close\r\n\r\n"
+                                        ).toByteArray(Charsets.ISO_8859_1),
+                                )
+                                out.write(body)
+                            } else {
+                                statusCodes.add(responseCode)
+                                val body = responseBody.toByteArray(Charsets.UTF_8)
+                                out.write(
+                                    (
+                                        "HTTP/1.1 $responseCode OK\r\n" +
+                                            "Content-Type: text/plain; charset=utf-8\r\n" +
+                                            "Content-Length: ${body.size}\r\n" +
+                                            "Connection: close\r\n\r\n"
+                                        ).toByteArray(Charsets.ISO_8859_1),
+                                )
+                                out.write(body)
+                            }
+                            out.flush()
+                        } catch (_: IOException) {
+                            // ignore client disconnects
                         }
-                        seenAuthHeaders.add(authHeader)
-                        val out = sock.getOutputStream()
-                        if (authHeader != expectedBasicToken) {
-                            statusCodes.add(407)
-                            val body = "Proxy auth required for $requestLine".toByteArray(Charsets.UTF_8)
-                            out.write(
-                                (
-                                    "HTTP/1.1 407 Proxy Authentication Required\r\n" +
-                                        "Proxy-Authenticate: Basic realm=\"mikubox\"\r\n" +
-                                        "Content-Length: ${body.size}\r\n" +
-                                        "Connection: close\r\n\r\n"
-                                    ).toByteArray(Charsets.ISO_8859_1),
-                            )
-                            out.write(body)
-                        } else {
-                            statusCodes.add(responseCode)
-                            val body = responseBody.toByteArray(Charsets.UTF_8)
-                            out.write(
-                                (
-                                    "HTTP/1.1 $responseCode OK\r\n" +
-                                        "Content-Type: text/plain; charset=utf-8\r\n" +
-                                        "Content-Length: ${body.size}\r\n" +
-                                        "Connection: close\r\n\r\n"
-                                    ).toByteArray(Charsets.ISO_8859_1),
-                            )
-                            out.write(body)
-                        }
-                        out.flush()
-                    } catch (_: IOException) {
-                        // ignore client disconnects
                     }
+                } finally {
+                    activeSockets.remove(socket)
                 }
             }
         }.apply {
             isDaemon = true
             start()
         }
-        return ProxyServerHandle(server, worker, seenAuthHeaders, statusCodes)
+        return ProxyServerHandle(server, worker, activeSockets, seenAuthHeaders, statusCodes)
     }
 
     private class ProxyServerHandle(
         private val server: ServerSocket,
         private val worker: Thread,
+        private val activeSockets: MutableList<Socket>,
         val seenAuthHeaders: MutableList<String?>,
         val statusCodes: MutableList<Int>,
     ) : AutoCloseable {
         val port: Int get() = server.localPort
         override fun close() {
             server.close()
+            synchronized(activeSockets) {
+                activeSockets.forEach { runCatching { it.close() } }
+                activeSockets.clear()
+            }
             worker.join(2_000)
         }
     }
 
-    private fun startHangingProxyServer(holdMillis: Long = 20_000L): AutoCloseable {
+    private fun readHttpHeaderBlock(input: InputStream): List<String>? {
+        val buffer = ArrayList<Int>(256)
+        while (buffer.size < 16_384) {
+            val b = input.read()
+            if (b == -1) return null
+            buffer.add(b)
+            val n = buffer.size
+            if (n >= 4 &&
+                buffer[n - 4] == '\r'.code &&
+                buffer[n - 3] == '\n'.code &&
+                buffer[n - 2] == '\r'.code &&
+                buffer[n - 1] == '\n'.code
+            ) {
+                val text = String(buffer.toIntArray().map { it.toByte() }.toByteArray(), Charsets.ISO_8859_1)
+                return text.split("\r\n").filter { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    private fun pipeBytes(input: InputStream, output: OutputStream) {
+        try {
+            val buf = ByteArray(4096)
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                output.write(buf, 0, read)
+                output.flush()
+            }
+        } catch (_: IOException) {
+            // tunnel closed
+        }
+    }
+
+    private fun startConnectProxyServer(
+        expectedBasicToken: String,
+        tunnelTargetPort: Int? = null,
+    ): ConnectProxyHandle {
         val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        val sockets = Collections.synchronizedList(mutableListOf<java.net.Socket>())
+        val activeSockets = Collections.synchronizedList(mutableListOf<Socket>())
+        val seenConnectAuthHeaders = Collections.synchronizedList(mutableListOf<String?>())
+        val sawTlsClientHello = AtomicBoolean(false)
+        val workerThreads = Collections.synchronizedList(mutableListOf<Thread>())
+        val acceptThread = Thread {
+            while (!server.isClosed) {
+                val socket = try {
+                    server.accept()
+                } catch (_: SocketException) {
+                    break
+                }
+                activeSockets.add(socket)
+                val clientThread = Thread {
+                    try {
+                        socket.use { sock ->
+                            sock.soTimeout = 5_000
+                            val input = sock.getInputStream()
+                            val out = sock.getOutputStream()
+                            val lines = readHttpHeaderBlock(input) ?: return@use
+                            if (!lines.first().startsWith("CONNECT ", ignoreCase = true)) return@use
+                            val authHeader = lines.drop(1)
+                                .firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
+                                ?.substringAfter(':')
+                                ?.trim()
+                            seenConnectAuthHeaders.add(authHeader)
+                            if (authHeader != expectedBasicToken) {
+                                out.write(
+                                    (
+                                        "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                                            "Proxy-Authenticate: Basic realm=\"mikubox\"\r\n" +
+                                            "Content-Length: 0\r\n" +
+                                            "Connection: close\r\n\r\n"
+                                        ).toByteArray(Charsets.ISO_8859_1),
+                                )
+                                out.flush()
+                                return@use
+                            }
+                            out.write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                            out.flush()
+                            if (tunnelTargetPort == null) {
+                                if (input.read() == 0x16) {
+                                    sawTlsClientHello.set(true)
+                                }
+                                return@use
+                            }
+                            val upstream = Socket("127.0.0.1", tunnelTargetPort)
+                            activeSockets.add(upstream)
+                            try {
+                                upstream.use { target ->
+                                    val t1 = Thread { pipeBytes(input, target.getOutputStream()) }.apply {
+                                        isDaemon = true
+                                        start()
+                                    }
+                                    pipeBytes(target.getInputStream(), out)
+                                    t1.join(1_000)
+                                }
+                            } finally {
+                                activeSockets.remove(upstream)
+                            }
+                        }
+                    } catch (_: IOException) {
+                        // closed
+                    } finally {
+                        activeSockets.remove(socket)
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+                workerThreads.add(clientThread)
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        return ConnectProxyHandle(server, acceptThread, activeSockets, workerThreads, seenConnectAuthHeaders, sawTlsClientHello)
+    }
+
+    private class ConnectProxyHandle(
+        private val server: ServerSocket,
+        private val acceptThread: Thread,
+        private val activeSockets: MutableList<Socket>,
+        private val workerThreads: MutableList<Thread>,
+        val seenConnectAuthHeaders: MutableList<String?>,
+        val sawTlsClientHello: AtomicBoolean,
+    ) : AutoCloseable {
+        val port: Int get() = server.localPort
+        override fun close() {
+            server.close()
+            synchronized(activeSockets) {
+                activeSockets.forEach { runCatching { it.close() } }
+                activeSockets.clear()
+            }
+            acceptThread.join(2_000)
+            synchronized(workerThreads) {
+                workerThreads.forEach { it.join(1_000) }
+                workerThreads.clear()
+            }
+        }
+    }
+
+    private fun createSelfSignedTlsPair(): Pair<SSLContext, X509TrustManager> {
+        val keystoreFile = File.createTempFile("mikubox-test-tls-", ".p12", context.cacheDir)
+        keystoreFile.delete()
+        val password = "changeit".toCharArray()
+        val keytool = File(System.getProperty("java.home"), "bin/keytool").absolutePath
+        try {
+            val process = ProcessBuilder(
+                keytool,
+                "-genkeypair",
+                "-alias", "test",
+                "-keyalg", "RSA",
+                "-keysize", "2048",
+                "-storetype", "PKCS12",
+                "-keystore", keystoreFile.absolutePath,
+                "-storepass", String(password),
+                "-dname", "CN=127.0.0.1",
+                "-ext", "SAN=ip:127.0.0.1",
+                "-validity", "1",
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText()
+            check(process.waitFor() == 0) { "keytool failed: $output" }
+            val keyStore = KeyStore.getInstance("PKCS12")
+            keystoreFile.inputStream().use { keyStore.load(it, password) }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+                init(keyStore, password)
+            }
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(keyStore)
+            }
+            val trustManager = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(kmf.keyManagers, arrayOf(trustManager), null)
+            }
+            return sslContext to trustManager
+        } finally {
+            keystoreFile.delete()
+        }
+    }
+
+    private fun startHangingProxyServer(): HangingServer {
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val sockets = Collections.synchronizedList(mutableListOf<Socket>())
+        val release = CountDownLatch(1)
         val worker = Thread {
             while (!server.isClosed) {
                 val socket = try {
@@ -352,9 +555,11 @@ class VpnGuardsAndAuthTest {
                 sockets.add(socket)
                 Thread {
                     try {
-                        socket.use { Thread.sleep(holdMillis) }
+                        socket.use { release.await(20_000L, TimeUnit.MILLISECONDS) }
                     } catch (_: Exception) {
                         // closed by teardown or client cancel
+                    } finally {
+                        sockets.remove(socket)
                     }
                 }.apply {
                     isDaemon = true
@@ -365,16 +570,18 @@ class VpnGuardsAndAuthTest {
             isDaemon = true
             start()
         }
-        return object : HangingServer(server, worker, sockets) {}
+        return HangingServer(server, worker, sockets, release)
     }
 
-    private open class HangingServer(
+    private class HangingServer(
         private val server: ServerSocket,
         private val worker: Thread,
-        private val sockets: MutableList<java.net.Socket>,
+        private val sockets: MutableList<Socket>,
+        private val release: CountDownLatch,
     ) : AutoCloseable {
         val port: Int get() = server.localPort
         override fun close() {
+            release.countDown()
             server.close()
             synchronized(sockets) {
                 sockets.forEach { runCatching { it.close() } }
@@ -504,6 +711,49 @@ class VpnGuardsAndAuthTest {
     }
 
     @Test
+    fun vpnRequestActivityDoesNotClobberActiveTunnelConnectionStatus() {
+        setVpnServiceFlag("running", true)
+        ConnectionStatus.update(context, ConnectionStatus.Phase.CONNECTED)
+        ShadowMikuVpnServiceCompanion.overrideStart = { _, _ -> throw IllegalStateException("late failure") }
+
+        val activity = Robolectric.buildActivity(VpnRequestActivity::class.java).create().get()
+
+        assertEquals(
+            "Active tunnel CONNECTED status must not be clobbered on concurrent failure",
+            ConnectionStatus.Phase.CONNECTED,
+            ConnectionStatus.phase.value,
+        )
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test
+    fun dequeuedCancelledPendingRestartDoesNotFire() {
+        setVpnServiceFlag("running", true)
+        val expectedRestartAction = MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_RESTART)
+
+        VpnController.restart(context)
+        val field = VpnController::class.java.getDeclaredField("pendingRestart")
+        field.isAccessible = true
+        val dequeued = field.get(VpnController) as Runnable
+        VpnController.disconnect(context)
+        shadowOf(context).clearStartedServices()
+
+        // Simulate quick reconnect followed by an already-dequeued Runnable running.
+        setVpnServiceFlag("running", true)
+        dequeued.run()
+
+        val startedActions = mutableListOf<String?>()
+        while (true) {
+            val next = shadowOf(context).nextStartedService ?: break
+            startedActions.add(next.action)
+        }
+        assertFalse(
+            "Already-dequeued cancelled restart must not dispatch $expectedRestartAction; got $startedActions",
+            expectedRestartAction in startedActions,
+        )
+    }
+
+    @Test
     fun disconnectCancelsPendingRestartAcrossQuickReconnect() {
         setVpnServiceFlag("running", true)
         val expectedRestartAction = MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_RESTART)
@@ -595,9 +845,117 @@ class VpnGuardsAndAuthTest {
     }
 
     @Test
+    fun proxiedSubscriptionUpdateAuthenticatesHttpsConnectWithoutLeakingAuthToOrigin() {
+        val creds = "üser:p@ss:word"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        CoreOverrides.setExtra(context, "authentication", creds)
+        setVpnServiceFlag("running", true)
+        val yaml = "mode: rule\nrules:\n  - MATCH,DIRECT\n"
+        val (sslContext, trustManager) = createSelfSignedTlsPair()
+        val originServer = sslContext.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+        val originSawProxyAuth = AtomicBoolean(false)
+        val originHandled = CountDownLatch(1)
+        val originWorker = Thread {
+            try {
+                originServer.accept().use { sock ->
+                    val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
+                    if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
+                        originSawProxyAuth.set(true)
+                    }
+                    val body = yaml.toByteArray(Charsets.UTF_8)
+                    val out = sock.getOutputStream()
+                    out.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: text/plain; charset=utf-8\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).toByteArray(Charsets.ISO_8859_1),
+                    )
+                    out.write(body)
+                    out.flush()
+                    originHandled.countDown()
+                }
+            } catch (_: IOException) {
+                // teardown
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            startConnectProxyServer(expectedBasicToken = expectedToken, tunnelTargetPort = originServer.localPort).use { proxy ->
+                installProxySettings(proxy.port)
+                val tlsClient = OkHttpClient.Builder()
+                    .sslSocketFactory(sslContext.socketFactory, trustManager)
+                    .build()
+
+                val fetched = MihomoSubscriptionUpdater.fetch(
+                    context = context,
+                    initialUrl = "https://127.0.0.1:${originServer.localPort}/config.yaml",
+                    throughProxy = true,
+                    baseClient = tlsClient,
+                )
+
+                assertEquals(yaml, fetched)
+                assertTrue("Origin must have handled TLS request", originHandled.await(3, TimeUnit.SECONDS))
+                assertEquals(
+                    "Expected OkHttp proxyAuthenticator to send UTF-8 Basic auth on CONNECT",
+                    listOf(expectedToken),
+                    proxy.seenConnectAuthHeaders,
+                )
+                assertFalse("Proxy-Authorization must not leak to HTTPS origin server", originSawProxyAuth.get())
+            }
+        } finally {
+            originServer.close()
+            originWorker.join(2_000)
+        }
+    }
+
+    @Test
+    fun currentNodeDelayAuthenticatesHttpsConnectWithUtf8AndColonPassword() {
+        val creds = "üser:p@ss:word"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        CoreOverrides.setExtra(context, "authentication", creds)
+        setVpnServiceFlag("running", true)
+
+        startConnectProxyServer(expectedBasicToken = expectedToken).use { proxy ->
+            installProxySettings(proxy.port)
+
+            MikuRayCoreBridge.currentNodeDelay("https://probe.example.test/generate_204")
+
+            assertEquals(
+                "Expected OkHttp proxyAuthenticator to send UTF-8 Basic auth on CONNECT",
+                listOf(expectedToken),
+                proxy.seenConnectAuthHeaders,
+            )
+            assertTrue("Expected TLS ClientHello after authenticated CONNECT", proxy.sawTlsClientHello.get())
+        }
+    }
+
+    @Test
+    fun speedtestGetRemoteIPInfoAuthenticatesHttpsConnectWithUtf8AndColonPassword() {
+        val creds = "üser:p@ss:word"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        CoreOverrides.setExtra(context, "authentication", creds)
+        MmkvManager.encodeSettings(AppConfig.PREF_IP_API_URL, "https://probe.example.test/geoip")
+
+        startConnectProxyServer(expectedBasicToken = expectedToken).use { proxy ->
+            installProxySettings(proxy.port)
+
+            runBlocking { SpeedtestManager.getRemoteIPInfo(direct = false) }
+
+            assertTrue(
+                "Expected CONNECT proxy to receive UTF-8 Basic auth after 407; got ${proxy.seenConnectAuthHeaders}",
+                proxy.seenConnectAuthHeaders.contains(expectedToken),
+            )
+            assertTrue("Expected TLS ClientHello after authenticated CONNECT", proxy.sawTlsClientHello.get())
+        }
+    }
+
+    @Test
     fun speedtestGetRemoteIPInfoReturnsNullWithinProbeWindowWhenProxyHangs() {
-        val server = startHangingProxyServer(holdMillis = 20_000L) as HangingServer
-        server.use { hanging ->
+        startHangingProxyServer().use { hanging ->
             installProxySettings(hanging.port)
             MmkvManager.encodeSettings(AppConfig.PREF_IP_API_URL, "http://probe.example.test/geoip")
 
@@ -616,7 +974,8 @@ class VpnGuardsAndAuthTest {
     @Test
     fun speedtestGetRemoteIPInfoReturnsNullWithinProbeWindowOnDripFeedBody() {
         val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        val sockets = Collections.synchronizedList(mutableListOf<java.net.Socket>())
+        val sockets = Collections.synchronizedList(mutableListOf<Socket>())
+        val release = CountDownLatch(1)
         val worker = Thread {
             while (!server.isClosed) {
                 val socket = try {
@@ -639,13 +998,15 @@ class VpnGuardsAndAuthTest {
                             )
                             out.flush()
                             repeat(6) {
-                                Thread.sleep(2_000L)
+                                if (release.await(2_000L, TimeUnit.MILLISECONDS)) return@use
                                 out.write(" ".toByteArray(Charsets.ISO_8859_1))
                                 out.flush()
                             }
                         }
                     } catch (_: Exception) {
                         // client cancelled or teardown
+                    } finally {
+                        sockets.remove(socket)
                     }
                 }.apply {
                     isDaemon = true
@@ -670,6 +1031,7 @@ class VpnGuardsAndAuthTest {
                 elapsedMs < 6_500L,
             )
         } finally {
+            release.countDown()
             server.close()
             synchronized(sockets) {
                 sockets.forEach { runCatching { it.close() } }
@@ -682,8 +1044,9 @@ class VpnGuardsAndAuthTest {
     @Test
     fun connectionTestResultReturnsWithinWindowWhenBridgeCallsHang() {
         val service = Robolectric.buildService(DummyProbeService::class.java).get()
-        MmkvManager.encodeSettings(AppConfig.PREF_DELAY_TEST_URL, "http://hang.example.test/generate_24")
+        MmkvManager.encodeSettings(AppConfig.PREF_DELAY_TEST_URL, "http://hang.example.test/generate_204")
         val latch = CountDownLatch(1)
+        val release = CountDownLatch(1)
         val received = AtomicReference<String?>(null)
         service.onBroadcast = { intent ->
             if (intent.action == AppConfig.BROADCAST_ACTION_ACTIVITY &&
@@ -701,9 +1064,9 @@ class VpnGuardsAndAuthTest {
             override fun measureDelay(config: String, testUrl: String): Long = -1L
             override fun currentNodeDelay(testUrl: String): Long {
                 val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
-                while (System.nanoTime() < deadlineNs) {
+                while (release.count > 0L && System.nanoTime() < deadlineNs) {
                     try {
-                        Thread.sleep(200)
+                        if (release.await(200L, TimeUnit.MILLISECONDS)) break
                     } catch (_: InterruptedException) {
                         // Simulate non-cancellable synchronous I/O.
                     }
@@ -713,20 +1076,24 @@ class VpnGuardsAndAuthTest {
 
             override fun outboundTrafficStats(): String = ""
         })
-        val startNs = System.nanoTime()
-        CoreServiceManager.announceTunnelStarted(service)
-        val completed = latch.await(8_500L, TimeUnit.MILLISECONDS)
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        try {
+            val startNs = System.nanoTime()
+            CoreServiceManager.announceTunnelStarted(service)
+            val completed = latch.await(8_500L, TimeUnit.MILLISECONDS)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
-        assertTrue(
-            "connectionTestResult must emit MSG_MEASURE_DELAY_SUCCESS within CONNECTION_TEST_WINDOW_MS (7000ms + slack), waited ${elapsedMs}ms",
-            completed,
-        )
-        assertNotNull("Expected non-null error message", received.get())
-        assertTrue(
-            "Expected error message naming hang.example.test, got '${received.get()}'",
-            received.get()!!.contains("hang.example.test"),
-        )
+            assertTrue(
+                "connectionTestResult must emit MSG_MEASURE_DELAY_SUCCESS within CONNECTION_TEST_WINDOW_MS (7000ms + slack), waited ${elapsedMs}ms",
+                completed,
+            )
+            assertNotNull("Expected non-null error message", received.get())
+            assertTrue(
+                "Expected error message naming hang.example.test, got '${received.get()}'",
+                received.get()!!.contains("hang.example.test"),
+            )
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test
@@ -756,34 +1123,39 @@ class VpnGuardsAndAuthTest {
 
     @Test
     fun exitIpProbeRaceFallsBackToBareIpWhenGeoIpExceedsGraceWindow() {
-        val startNs = System.nanoTime()
-        val round = runBlocking {
-            raceExitIpProbes(
-                urls = listOf("https://api.ipify.org?format=json", "https://api.ip.sb/geoip"),
-                windowMs = 5_000L,
-                geoGraceMs = 250L,
-                hasGeoInfo = { !it.country_code.isNullOrBlank() || !it.isp.isNullOrBlank() },
-                fetch = { endpoint ->
-                    if (endpoint.contains("ipify")) {
-                        """{"ip":"203.0.113.11"}"""
-                    } else {
-                        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-                        while (System.nanoTime() < deadlineNs) {
-                            try {
-                                Thread.sleep(200)
-                            } catch (_: InterruptedException) {
-                                // Simulate non-cancellable blocking I/O.
+        val release = CountDownLatch(1)
+        try {
+            val startNs = System.nanoTime()
+            val round = runBlocking {
+                raceExitIpProbes(
+                    urls = listOf("https://api.ipify.org?format=json", "https://api.ip.sb/geoip"),
+                    windowMs = 5_000L,
+                    geoGraceMs = 250L,
+                    hasGeoInfo = { !it.country_code.isNullOrBlank() || !it.isp.isNullOrBlank() },
+                    fetch = { endpoint ->
+                        if (endpoint.contains("ipify")) {
+                            """{"ip":"203.0.113.11"}"""
+                        } else {
+                            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                            while (release.count > 0L && System.nanoTime() < deadlineNs) {
+                                try {
+                                    if (release.await(200L, TimeUnit.MILLISECONDS)) break
+                                } catch (_: InterruptedException) {
+                                    // Simulate non-cancellable blocking I/O.
+                                }
                             }
+                            """{"ip":"203.0.113.11","country_code":"US"}"""
                         }
-                        """{"ip":"203.0.113.11","country_code":"US"}"""
-                    }
-                },
-            )
+                    },
+                )
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            assertNotNull("Expected bare-IP fallback winner", round.winner)
+            assertEquals("203.0.113.11", round.winner!!.second)
+            assertTrue("Expected fallback shortly after grace window (250ms), took ${elapsedMs}ms", elapsedMs < 1_500L)
+        } finally {
+            release.countDown()
         }
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-        assertNotNull("Expected bare-IP fallback winner", round.winner)
-        assertEquals("203.0.113.11", round.winner!!.second)
-        assertTrue("Expected fallback shortly after grace window (250ms), took ${elapsedMs}ms", elapsedMs < 1_500L)
     }
 
     private object NoOpBridge : MikuCoreBridge.Impl {

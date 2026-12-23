@@ -197,6 +197,7 @@ object SpeedtestManager {
             .url(url)
             .get()
             .header("Connection", "close")
+        val builtUrl = requestBuilder.build().url
         val hasCreds = httpPort != 0 &&
             proxyUsername != null &&
             proxyPassword != null &&
@@ -204,8 +205,12 @@ object SpeedtestManager {
         if (httpPort != 0) {
             builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(AppConfig.LOOPBACK, httpPort)))
             if (hasCreds) {
-                val basic = Credentials.basic(proxyUsername!!, proxyPassword!!)
-                requestBuilder.header("Proxy-Authorization", basic)
+                val basic = Credentials.basic(proxyUsername!!, proxyPassword!!, Charsets.UTF_8)
+                // Only send preemptive Proxy-Authorization on plain http://; on https://
+                // OkHttp forwards request headers inside the TLS tunnel to the origin.
+                if (builtUrl.scheme == "http") {
+                    requestBuilder.header("Proxy-Authorization", basic)
+                }
                 builder.proxyAuthenticator { _, response ->
                     if (response.request.header("Proxy-Authorization") != null) {
                         null

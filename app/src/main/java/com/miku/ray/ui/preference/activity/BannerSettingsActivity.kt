@@ -652,7 +652,14 @@ class BannerSettingsActivity : BaseActivity() {
                 val input = context.contentResolver.openInputStream(sourceUri)
                     ?: throw IOException("Unable to open image stream")
                 input.use { stream ->
-                    tempFile.outputStream().use { output -> stream.copyTo(output) }
+                    tempFile.outputStream().use { output ->
+                        ManagedAssetFiles.copyBounded(
+                            stream,
+                            output,
+                            ManagedAssetFiles.MAX_IMAGE_BYTES,
+                            "Image",
+                        )
+                    }
                 }
                 if (!tempFile.renameTo(destFile)) {
                     throw IOException("Failed to finalize banner image")

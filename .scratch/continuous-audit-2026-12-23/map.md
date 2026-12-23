@@ -54,5 +54,5 @@
 - [x] [36](issues/36-builtin-geo-name-lock-bypass.md)
 - [x] [37](issues/37-managed-asset-delete-boundary.md)
 - [x] [38](issues/38-theme-export-unbounded-read.md)
-- [ ] [39](issues/39-bounded-asset-imports.md)
+- [x] [39](issues/39-bounded-asset-imports.md)
 - [x] [40](issues/40-main-thread-provider-reads.md)

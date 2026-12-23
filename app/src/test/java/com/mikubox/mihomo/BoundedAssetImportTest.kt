@@ -1,0 +1,261 @@
+package com.mikubox.mihomo
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import com.miku.ray.AppConfig
+import com.miku.ray.handler.MmkvManager
+import com.miku.ray.ui.preference.activity.AboutUpdateActivity
+import com.miku.ray.ui.preference.activity.AlertSettingsActivity
+import com.miku.ray.ui.preference.activity.BannerSettingsActivity
+import com.miku.ray.ui.preference.activity.SettingsActivity
+import com.miku.ray.util.CustomFontManager
+import com.miku.ray.util.ManagedAssetFiles
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicLong
+
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    sdk = [28],
+    application = TestAngApplication::class,
+    shadows = [UiFeedbackShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.bounded_asset_import"],
+)
+class BoundedAssetImportTest {
+    private lateinit var context: Application
+    private val controllers = mutableListOf<ActivityController<*>>()
+
+    @Before
+    fun setup() {
+        context = RuntimeEnvironment.getApplication()
+        UiFeedbackShadowMmkv.reset()
+        listOf(ManagedAssetFiles.BANNERS, ManagedAssetFiles.SOUNDS, ManagedAssetFiles.CUSTOM_FONT).forEach { name ->
+            File(context.filesDir, name).listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    @After
+    fun tearDown() {
+        controllers.asReversed().forEach { runCatching { it.pause().stop().destroy() } }
+        controllers.clear()
+        UiFeedbackShadowMmkv.reset()
+    }
+
+    private fun boundedStream(
+        chunkSize: Int,
+        totalBytes: Long,
+        maxBytes: Long,
+        counter: AtomicLong,
+    ): InputStream = object : InputStream() {
+        private var sent = 0L
+        private val chunk = ByteArray(chunkSize) { 'x'.code.toByte() }
+
+        override fun read(): Int {
+            val single = ByteArray(1)
+            return read(single, 0, 1).takeIf { it > 0 }?.let { single[0].toInt() and 0xFF } ?: -1
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (sent >= totalBytes) return -1
+            val remaining = totalBytes - sent
+            val copy = minOf(len.toLong(), remaining, chunk.size.toLong()).toInt()
+            System.arraycopy(chunk, 0, b, off, copy)
+            sent += copy
+            val read = counter.addAndGet(copy.toLong())
+            if (read > maxBytes + 1L) throw AssertionError("Read past cap: $read > ${maxBytes + 1L}")
+            return copy
+        }
+    }
+
+    private fun register(path: String, stream: () -> InputStream): Uri {
+        val uri = Uri.parse("content://com.mikubox.mihomo.test.bounded_asset_import$path")
+        Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(uri, stream)
+        return uri
+    }
+
+    private suspend fun invokeSuspend(target: Any, method: java.lang.reflect.Method, vararg args: Any?): Any? {
+        val deferred = kotlinx.coroutines.CompletableDeferred<Any?>()
+        val continuation = object : kotlin.coroutines.Continuation<Any?> {
+            override val context = kotlin.coroutines.EmptyCoroutineContext
+            override fun resumeWith(result: Result<Any?>) {
+                result.fold(deferred::complete, deferred::completeExceptionally)
+            }
+        }
+        val result = method.invoke(target, *args, continuation)
+        if (result !== kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED) {
+            deferred.complete(result)
+        }
+        return deferred.await()
+    }
+
+    private fun <T : android.app.Activity> launch(activityClass: Class<T>): T {
+        val controller = Robolectric.buildActivity(activityClass).setup()
+        controllers += controller
+        return controller.get()
+    }
+
+    @Test
+    fun oversizedBannerIsRejectedAtCapWithoutFiles() {
+        val counter = AtomicLong()
+        val max = ManagedAssetFiles.MAX_IMAGE_BYTES
+        val uri = register("/oversized-banner.gif") {
+            boundedStream(64 * 1024, max + 1024 * 1024, max, counter)
+        }
+        val activity = launch(BannerSettingsActivity::class.java)
+        val fragment = activity.supportFragmentManager.findFragmentById(R.id.settings_container)
+            as BannerSettingsActivity.BannerSettingsFragment
+        val method = fragment.javaClass.getDeclaredMethod(
+            "saveBannerFile",
+            Context::class.java,
+            Uri::class.java,
+            String::class.java,
+            String::class.java,
+            kotlin.coroutines.Continuation::class.java,
+        ).apply { isAccessible = true }
+
+        val outcome = runCatching {
+            kotlinx.coroutines.runBlocking { invokeSuspend(fragment, method, context, uri, "banner_", "gif") as Uri }
+        }
+
+        assertTrue("Oversized banner must fail", outcome.isFailure)
+        assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+        assertTrue(
+            "No partial banner files may remain",
+            File(context.filesDir, ManagedAssetFiles.BANNERS).listFiles().isNullOrEmpty(),
+        )
+    }
+
+    @Test
+    fun oversizedThemeBannerIsRejectedAtCapWithoutFiles() {
+        val counter = AtomicLong()
+        val max = ManagedAssetFiles.MAX_IMAGE_BYTES
+        val uri = register("/oversized-theme-banner.jpg") {
+            boundedStream(64 * 1024, max + 1024 * 1024, max, counter)
+        }
+        val activity = launch(AboutUpdateActivity::class.java)
+        val fragment = activity.supportFragmentManager.findFragmentById(R.id.settings_container)
+            as AboutUpdateActivity.AboutUpdateFragment
+        val method = fragment.javaClass.getDeclaredMethod(
+            "saveBannerFile",
+            Context::class.java,
+            Uri::class.java,
+            String::class.java,
+            String::class.java,
+            kotlin.coroutines.Continuation::class.java,
+        ).apply { isAccessible = true }
+
+        val outcome = runCatching {
+            kotlinx.coroutines.runBlocking {
+                invokeSuspend(fragment, method, context, uri, "theme_banner_", "jpg") as Uri
+            }
+        }
+
+        assertTrue("Oversized theme banner must fail", outcome.isFailure)
+        assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+        assertTrue(
+            "No partial theme banner files may remain",
+            File(context.filesDir, ManagedAssetFiles.BANNERS).listFiles().isNullOrEmpty(),
+        )
+    }
+
+    @Test
+    fun oversizedCustomCharacterPreservesExistingFile() {
+        val bannerDir = File(context.filesDir, ManagedAssetFiles.BANNERS).apply { mkdirs() }
+        val existing = File(bannerDir, "settings_character_old.image").apply { writeText("old") }
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_BANNER_SETTINGS_CHARACTER_URI, Uri.fromFile(existing).toString())
+        val counter = AtomicLong()
+        val max = ManagedAssetFiles.MAX_IMAGE_BYTES
+        val uri = register("/oversized-character.png") {
+            boundedStream(64 * 1024, max + 1024 * 1024, max, counter)
+        }
+        val activity = launch(SettingsActivity::class.java)
+        val fragment = activity.supportFragmentManager.findFragmentById(R.id.settings_container)
+            as SettingsActivity.SettingsFragment
+        val method = fragment.javaClass.getDeclaredMethod("saveCustomBannerCharacter", Uri::class.java)
+            .apply { isAccessible = true }
+
+        val saved = runCatching { method.invoke(fragment, uri) as? String }.getOrNull()
+
+        assertTrue("Oversized custom character must be rejected", saved == null)
+        assertTrue("Previous custom character must survive", existing.isFile)
+        assertEquals("old", existing.readText())
+        assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+    }
+
+    @Test
+    fun oversizedSoundPreservesExistingSoundAndPreference() {
+        val soundDir = File(context.filesDir, ManagedAssetFiles.SOUNDS).apply { mkdirs() }
+        val existing = File(soundDir, "connect_sound_old.m4a").apply { writeBytes("old-sound".toByteArray()) }
+        MmkvManager.encodeSettings(
+            AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI,
+            Uri.fromFile(existing).toString(),
+        )
+        val counter = AtomicLong()
+        val max = ManagedAssetFiles.MAX_SOUND_BYTES
+        val uri = register("/oversized-sound.m4a") {
+            boundedStream(64 * 1024, max + 1024 * 1024, max, counter)
+        }
+        val activity = launch(AlertSettingsActivity::class.java)
+        val fragment = activity.supportFragmentManager.findFragmentById(R.id.settings_container)
+            as AlertSettingsActivity.AlertSettingsFragment
+        val method = fragment.javaClass.getDeclaredMethod(
+            "saveCustomSound",
+            Uri::class.java,
+            String::class.java,
+            String::class.java,
+        ).apply { isAccessible = true }
+
+        method.invoke(fragment, uri, AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI, "connect_sound_")
+        waitUntil { counter.get() > 0L && soundDir.listFiles()?.size == 1 }
+
+        assertTrue("Existing sound must survive", existing.isFile)
+        assertEquals("old-sound", existing.readText())
+        assertEquals(
+            "Old sound preference must remain",
+            Uri.fromFile(existing).toString(),
+            MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI),
+        )
+        assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+    }
+
+    private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20L)
+        }
+    }
+
+    @Test
+    fun oversizedCustomFontPreservesExistingFontAndPreference() {
+        val fontDir = File(context.filesDir, ManagedAssetFiles.CUSTOM_FONT).apply { mkdirs() }
+        val existing = File(fontDir, "font.ttf").apply { writeBytes("old-font".toByteArray()) }
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, "Old Font")
+        val counter = AtomicLong()
+        val max = ManagedAssetFiles.MAX_FONT_BYTES
+        val uri = register("/oversized-font.ttf") {
+            boundedStream(64 * 1024, max + 1024 * 1024, max, counter)
+        }
+
+        val saved = CustomFontManager.saveFontFile(context, uri, "Oversized.ttf")
+
+        assertTrue("Oversized font must be rejected", saved == null)
+        assertTrue("Existing font must survive", existing.isFile)
+        assertEquals("old-font", existing.readText())
+        assertEquals("Old Font", MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME))
+        assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+    }
+}

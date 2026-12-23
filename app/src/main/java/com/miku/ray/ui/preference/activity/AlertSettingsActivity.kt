@@ -144,7 +144,14 @@ class AlertSettingsActivity : BaseActivity() {
                         val extension = name.substringAfterLast('.', "m4a").lowercase()
                         val destination = File(directory, "$fileNamePrefix${System.currentTimeMillis()}.$extension")
                         requireContext().contentResolver.openInputStream(sourceUri)?.use { input ->
-                            destination.outputStream().use { output -> input.copyTo(output) }
+                            destination.outputStream().use { output ->
+                                ManagedAssetFiles.copyBounded(
+                                    input,
+                                    output,
+                                    ManagedAssetFiles.MAX_SOUND_BYTES,
+                                    "Sound",
+                                )
+                            }
                         } ?: error("Unable to read audio")
                         val savedUri = Uri.fromFile(destination)
                         val mediaPlayer = MediaPlayer()

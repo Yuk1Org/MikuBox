@@ -614,7 +614,14 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
                 val directory = File(requireContext().filesDir, "banners").apply { mkdirs() }
                 staged = File(directory, ".settings_character_${System.nanoTime()}.tmp")
                 requireContext().contentResolver.openInputStream(uri)?.use { input ->
-                    staged.outputStream().use { output -> input.copyTo(output) }
+                    staged.outputStream().use { output ->
+                        ManagedAssetFiles.copyBounded(
+                            input,
+                            output,
+                            ManagedAssetFiles.MAX_IMAGE_BYTES,
+                            "Custom character",
+                        )
+                    }
                 } ?: run {
                     staged.delete()
                     return null

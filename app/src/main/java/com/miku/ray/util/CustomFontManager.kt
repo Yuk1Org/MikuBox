@@ -58,7 +58,14 @@ object CustomFontManager {
             val dir = File(context.filesDir, FONT_DIR).apply { mkdirs() }
             staged = File(dir, ".font_pick_${System.nanoTime()}.$ext")
             context.contentResolver.openInputStream(uri)?.use { input ->
-                staged.outputStream().use { output -> input.copyTo(output) }
+                staged.outputStream().use { output ->
+                    ManagedAssetFiles.copyBounded(
+                        input,
+                        output,
+                        ManagedAssetFiles.MAX_FONT_BYTES,
+                        "Font",
+                    )
+                }
             } ?: return null
             val typeface = try {
                 if (!isValidFontFile(staged)) null else Typeface.createFromFile(staged)

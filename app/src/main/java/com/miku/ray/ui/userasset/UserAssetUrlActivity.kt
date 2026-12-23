@@ -45,7 +45,10 @@ class UserAssetUrlActivity : BaseActivity() {
 
         val assetItem = MmkvManager.decodeAsset(editAssetId)
         val assetUrlQrcode = intent.getStringExtra(ASSET_URL_QRCODE)
-        val assetNameQrcode = assetUrlQrcode?.let { File(it).name }
+        val assetNameQrcode = assetUrlQrcode?.let {
+            runCatching { android.net.Uri.parse(it).lastPathSegment }.getOrNull()
+                ?.let(UserAssetViewModel::sanitizeAssetFileName)
+        }
 
         when {
             assetItem != null -> bindingAsset(assetItem)
@@ -70,43 +73,19 @@ class UserAssetUrlActivity : BaseActivity() {
     }
 
     private fun saveServer(): Boolean {
-        var assetItem = MmkvManager.decodeAsset(editAssetId)
-        var assetId = editAssetId
-
-        if (assetItem != null) {
-            val file = extDir.resolve(assetItem.remarks)
-            if (file.exists()) {
-                try {
-                    file.delete()
-                } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Failed to delete asset file: ${file.path}", e)
-                }
-            }
-        } else {
-            assetId = Utils.getUuid()
-            assetItem = AssetUrlItem()
-        }
-
-        assetItem.remarks = binding.etRemarks.text?.toString().orEmpty()
-        assetItem.url = binding.etUrl.text?.toString().orEmpty()
-
-        val assetList = MmkvManager.decodeAssetUrls()
-        if (assetList.any { it.assetUrl.remarks == assetItem.remarks && it.guid != assetId }) {
-            snackbarError(
-                getString(R.string.msg_remark_is_duplicate),
-                title = getString(R.string.title_alerter_error)
-            )
-            return false
-        }
-
-        if (TextUtils.isEmpty(assetItem.remarks)) {
+        val existingItem = MmkvManager.decodeAsset(editAssetId)
+        val rawRemarks = binding.etRemarks.text?.toString().orEmpty()
+        val safeRemarks = UserAssetViewModel.sanitizeAssetFileName(rawRemarks)
+        if (safeRemarks == null) {
             snackbarError(
                 getString(R.string.sub_setting_remarks),
                 title = getString(R.string.title_alerter_error)
             )
             return false
         }
-        if (TextUtils.isEmpty(assetItem.url)) {
+
+        val url = binding.etUrl.text?.toString().orEmpty().trim()
+        if (TextUtils.isEmpty(url)) {
             snackbarError(
                 getString(R.string.title_url),
                 title = getString(R.string.title_alerter_error)
@@ -114,10 +93,42 @@ class UserAssetUrlActivity : BaseActivity() {
             return false
         }
 
+        val assetId = if (existingItem != null) editAssetId else Utils.getUuid()
+        val assetList = MmkvManager.decodeAssetUrls()
+        if (assetList.any { it.assetUrl.remarks == safeRemarks && it.guid != assetId }) {
+            snackbarError(
+                getString(R.string.msg_remark_is_duplicate),
+                title = getString(R.string.title_alerter_error)
+            )
+            return false
+        }
+
+        if (existingItem != null) {
+            deleteAssetFileIfSafe(existingItem.remarks)
+        }
+
+        val assetItem = (existingItem ?: AssetUrlItem()).apply {
+            remarks = safeRemarks
+            this.url = url
+        }
+
         MmkvManager.encodeAsset(assetId, assetItem)
         toastSuccess(R.string.toast_success)
         finish()
         return true
+    }
+
+    private fun deleteAssetFileIfSafe(remarks: String?) {
+        val safeName = UserAssetViewModel.sanitizeAssetFileName(remarks) ?: return
+        runCatching {
+            val canonicalDir = extDir.canonicalFile
+            val file = File(extDir, safeName)
+            if (file.canonicalFile.parentFile == canonicalDir && file.exists()) {
+                file.delete()
+            }
+        }.onFailure { e ->
+            LogUtil.e(AppConfig.TAG, "Failed to delete asset file: $safeName", e)
+        }
     }
 
     private fun deleteServer(): Boolean {

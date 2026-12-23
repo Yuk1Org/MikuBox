@@ -331,32 +331,45 @@ object SettingsManager {
     }
 
     fun initAssets(context: Context, assets: AssetManager) {
-        val geo = arrayOf(AppConfig.GEOSITE_DAT, AppConfig.GEOIP_DAT, AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT)
-        val targetFolders = listOfNotNull(
-            Utils.userAssetPath(context).takeIf { it.isNotEmpty() },
-            Utils.legacyExternalAssetPath(context).takeIf { it.isNotEmpty() },
+        val mihomoDir = Utils.userAssetPath(context).takeIf { it.isNotEmpty() }
+        val legacyDir = Utils.legacyExternalAssetPath(context).takeIf { it.isNotEmpty() }
+        val baseGeo = arrayOf(AppConfig.GEOSITE_DAT, AppConfig.GEOIP_DAT, AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT)
+        val targets = listOfNotNull(
+            mihomoDir?.let { it to (baseGeo + com.miku.ray.ui.userasset.UserAssetViewModel.GEOIP_METADB) },
+            legacyDir?.let { it to baseGeo },
         )
 
-        if (targetFolders.isEmpty()) {
+        if (targets.isEmpty()) {
             LogUtil.e(ANG_PACKAGE, "asset copy failed: no writable asset folder available")
             return
         }
 
-        targetFolders.forEach { folderPath ->
+        targets.forEach { (folderPath, geo) ->
             try {
                 val folder = File(folderPath).apply { mkdirs() }
                 assets.list("")
-                ?.filter { geo.contains(it) }
-                ?.filter { !File(folder, it).exists() }
-                ?.forEach {
-                    val target = File(folder, it)
-                    assets.open(it).use { input ->
-                        FileOutputStream(target).use { output ->
-                            input.copyTo(output)
+                    ?.filter { geo.contains(it) }
+                    ?.filter { !File(folder, it).exists() }
+                    ?.forEach { name ->
+                        val target = File(folder, name)
+                        val partial = File.createTempFile("miku_init_", ".part", folder)
+                        var moved = false
+                        try {
+                            assets.open(name).use { input ->
+                                FileOutputStream(partial).use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            moved = partial.renameTo(target)
+                            if (moved) {
+                                LogUtil.i(AppConfig.TAG, "Copied from apk assets folder to ${target.absolutePath}")
+                            }
+                        } finally {
+                            if (!moved) {
+                                partial.delete()
+                            }
                         }
                     }
-                    LogUtil.i(AppConfig.TAG, "Copied from apk assets folder to ${target.absolutePath}")
-                }
             } catch (e: Exception) {
                 LogUtil.e(ANG_PACKAGE, "asset copy failed for $folderPath", e)
             }

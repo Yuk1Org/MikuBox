@@ -2,8 +2,10 @@ package com.mikubox.mihomo
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import android.widget.EditText
 import androidx.fragment.app.FragmentActivity
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -14,6 +16,7 @@ import com.miku.ray.dto.entities.AssetUrlCache
 import com.miku.ray.dto.entities.AssetUrlItem
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.ui.userasset.UserAssetActivity
+import com.miku.ray.ui.userasset.UserAssetUrlActivity
 import com.miku.ray.ui.userasset.UserAssetViewModel
 import com.miku.ray.util.Utils
 import com.mikubox.mihomo.core.MihomoCoreSettings
@@ -213,7 +216,8 @@ class GeoAssetsTest {
             restarted.action,
         )
 
-        // Re-selecting the exact same value must not bounce the VPN tunnel.
+        // Re-selecting the exact same value (even with stored whitespace) must not bounce the VPN tunnel.
+        MmkvManager.encodeSettings(AppConfig.PREF_GEO_FILES_SOURCES, "  $russia  ")
         assertTrue(geoPref.onPreferenceChangeListener!!.onPreferenceChange(geoPref, russia))
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS)
         assertNull(
@@ -249,11 +253,12 @@ class GeoAssetsTest {
     }
 
     @Test
-    fun userAssetViewModelSanitizesMaliciousRemarksAndCleansTempFilesWithoutClobberingExistingAsset() = runBlocking {
+    fun userAssetViewModelRejectsUnsafeAndReservedRemarksAndCleansTempFiles() = runBlocking {
         val sandboxRoot = Files.createTempDirectory("geo-assets-test-").toFile()
         try {
             val extDir = File(sandboxRoot, "mihomo").apply { mkdirs() }
             val existingFile = File(extDir, "existing.dat").apply { writeBytes("keep-me".toByteArray(Charsets.UTF_8)) }
+            val configFile = File(extDir, "config.yaml").apply { writeBytes("keep-config".toByteArray(Charsets.UTF_8)) }
             val blockedDir = File(extDir, "blocked_dir.dat").apply { mkdirs() }
             val sentinel = File(blockedDir, "sentinel.txt").apply { writeBytes("stay".toByteArray(Charsets.UTF_8)) }
 
@@ -267,12 +272,32 @@ class GeoAssetsTest {
             }
             try {
                 val baseUrl = "http://127.0.0.1:${server.port}"
-                val unsafeRemarks = listOf("..", ".", "   ", "bad\u0000name.dat", "foo..bar.dat", "dir/")
-                MmkvManager.encodeAsset("traversal-unix", AssetUrlItem("../../escaped.dat", "$baseUrl/ok"))
-                MmkvManager.encodeAsset("traversal-win", AssetUrlItem("..\\..\\win_escaped.dat", "$baseUrl/ok"))
+                val unsafeRemarks = listOf(
+                    "../../escaped.dat",
+                    "..\\..\\win_escaped.dat",
+                    "dir/geosite.dat",
+                    "..",
+                    ".",
+                    "   ",
+                    "bad\u0000name.dat",
+                    "dir/",
+                    "config.yaml",
+                    "CONFIG.YAML",
+                    "cache.db",
+                    "core.log",
+                    "core-stderr.log",
+                    "geosite.dat.part",
+                )
+                unsafeRemarks.forEach { remark ->
+                    assertNull("Expected unsafe remark '$remark' to be rejected", UserAssetViewModel.sanitizeAssetFileName(remark))
+                }
+                assertEquals("my..rules.dat", UserAssetViewModel.sanitizeAssetFileName("my..rules.dat"))
+
                 unsafeRemarks.forEachIndexed { index, remark ->
                     MmkvManager.encodeAsset("unsafe-$index", AssetUrlItem(remark, "$baseUrl/ok"))
                 }
+                MmkvManager.encodeAsset("benign-dots", AssetUrlItem("my..rules.dat", "$baseUrl/ok"))
+                MmkvManager.encodeAsset("blank-url", AssetUrlItem("blank.dat", "   "))
                 MmkvManager.encodeAsset("existing", AssetUrlItem("existing.dat", "$baseUrl/truncated"))
                 MmkvManager.encodeAsset("blocked", AssetUrlItem("blocked_dir.dat", "$baseUrl/ok"))
                 // Built-ins have remote URLs pointing to GitHub; override them with local entries/no-ops.
@@ -284,35 +309,38 @@ class GeoAssetsTest {
                 viewModel.reload(AppConfig.GEO_FILES_SOURCES.first(), extDir).join()
                 val result = viewModel.downloadGeoFiles(extDir, httpPort = 0)
 
-                // Traversal remarks are sanitized to safe basenames strictly inside extDir.
+                // Traversal and reserved remarks are rejected (not coerced) and touch neither parent nor extDir.
                 assertFalse("Unix path traversal escaped extDir", File(sandboxRoot, "escaped.dat").exists())
+                assertFalse("Unix traversal must not coerce into extDir", File(extDir, "escaped.dat").exists())
                 assertFalse("Windows path traversal escaped extDir", File(sandboxRoot, "win_escaped.dat").exists())
-                assertArrayEquals(okBody, File(extDir, "escaped.dat").readBytes())
-                assertArrayEquals(okBody, File(extDir, "win_escaped.dat").readBytes())
-
-                // Invalid remarks fail without writing anything.
+                assertFalse("Windows traversal must not coerce into extDir", File(extDir, "win_escaped.dat").exists())
+                assertArrayEquals("keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
                 for (remark in unsafeRemarks) {
                     assertTrue("Unsafe remark '$remark' must fail", remark in result.failedAssets)
                 }
 
-                // Truncated download preserves existing valid asset and deletes temp file.
+                // Benign double-dot filename succeeds inside extDir.
+                assertArrayEquals(okBody, File(extDir, "my..rules.dat").readBytes())
+
+                // Truncated download preserves existing valid asset and leaves no temp file.
                 assertTrue("existing.dat" in result.failedAssets)
                 assertArrayEquals("keep-me".toByteArray(Charsets.UTF_8), existingFile.readBytes())
-                assertFalse("existing.dat_temp must be deleted on failure", File(extDir, "existing.dat_temp").exists())
 
-                // Failed renameTo preserves existing target and deletes temp file.
+                // Failed renameTo preserves existing target and leaves no temp file.
                 assertTrue("blocked_dir.dat" in result.failedAssets)
                 assertArrayEquals("stay".toByteArray(Charsets.UTF_8), sentinel.readBytes())
-                assertFalse("blocked_dir.dat_temp must be deleted on failed renameTo", File(extDir, "blocked_dir.dat_temp").exists())
 
-                // Local "file" entries (including geoip.metadb) are skipped rather than failing.
+                // Local "file" and blank URL entries are skipped rather than failing.
+                assertFalse("blank.dat" in result.failedAssets)
                 assertFalse("geoip.metadb" in result.failedAssets)
                 assertFalse(AppConfig.GEOSITE_DAT in result.failedAssets)
                 assertFalse(AppConfig.GEOIP_DAT in result.failedAssets)
                 assertFalse(AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT in result.failedAssets)
 
-                // Zero leftover *_temp files anywhere in sandboxRoot.
-                val tempFiles = sandboxRoot.walkTopDown().filter { it.isFile && it.name.endsWith("_temp") }.toList()
+                // Zero leftover temp/part files anywhere in sandboxRoot.
+                val tempFiles = sandboxRoot.walkTopDown()
+                    .filter { it.isFile && (it.name.endsWith(".tmp") || it.name.endsWith("_temp") || it.name.endsWith(".part")) }
+                    .toList()
                 assertTrue("Temp files leaked: $tempFiles", tempFiles.isEmpty())
             } finally {
                 server.close()
@@ -320,6 +348,56 @@ class GeoAssetsTest {
         } finally {
             sandboxRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun userAssetUrlActivityRejectsUnsafeSaveAndPreservesProtectedFiles() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val configFile = File(assetDir, "config.yaml").apply { writeBytes("keep-config".toByteArray(Charsets.UTF_8)) }
+        val outsideFile = File(context.filesDir, "outside.dat").apply { writeBytes("keep-outside".toByteArray(Charsets.UTF_8)) }
+
+        // QR prefill drops reserved filenames and preserves benign double-dot names.
+        val badQr = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java)
+                .putExtra(UserAssetUrlActivity.ASSET_URL_QRCODE, "https://example.com/config.yaml"),
+        ).setup().get()
+        assertEquals("", badQr.findViewById<EditText>(R.id.et_remarks).text.toString())
+
+        val goodQr = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java)
+                .putExtra(UserAssetUrlActivity.ASSET_URL_QRCODE, "https://example.com/my..rules.dat?v=1"),
+        ).setup().get()
+        assertEquals("my..rules.dat", goodQr.findViewById<EditText>(R.id.et_remarks).text.toString())
+
+        // Editing an entry with an unsafe stored remark must not delete config.yaml or save unsafe names.
+        MmkvManager.encodeAsset("legacy-bad", AssetUrlItem("config.yaml", "https://example.com/old.dat"))
+        val editActivity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "legacy-bad"),
+        ).setup().get()
+        val remarksInput = editActivity.findViewById<EditText>(R.id.et_remarks)
+        val urlInput = editActivity.findViewById<EditText>(R.id.et_url)
+        val saveServer = UserAssetUrlActivity::class.java.getDeclaredMethod("saveServer").apply { isAccessible = true }
+
+        urlInput.setText("https://example.com/new.dat")
+        for (unsafe in listOf("../outside.dat", "config.yaml", "cache.db", "geosite.dat.part")) {
+            remarksInput.setText(unsafe)
+            assertFalse("saveServer must reject '$unsafe'", saveServer.invoke(editActivity) as Boolean)
+            assertFalse(editActivity.isFinishing)
+            assertArrayEquals("keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
+            assertArrayEquals("keep-outside".toByteArray(Charsets.UTF_8), outsideFile.readBytes())
+        }
+
+        // Saving with a valid name succeeds while leaving config.yaml untouched.
+        remarksInput.setText("safe.dat")
+        assertTrue(saveServer.invoke(editActivity) as Boolean)
+        assertTrue(editActivity.isFinishing)
+        assertEquals("safe.dat", MmkvManager.decodeAsset("legacy-bad")?.remarks)
+        assertArrayEquals("keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
+        assertArrayEquals("keep-outside".toByteArray(Charsets.UTF_8), outsideFile.readBytes())
     }
 
     private fun setServiceFlag(name: String, value: Boolean) {

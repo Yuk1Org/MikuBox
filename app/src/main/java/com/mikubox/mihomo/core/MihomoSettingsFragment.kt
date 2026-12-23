@@ -171,7 +171,7 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
             setOnPreferenceChangeListener { _, newValue ->
                 val source = (newValue as? String)?.trim().orEmpty()
                 if (CoreOverrides.geoxUrlJson(source) == null) return@setOnPreferenceChangeListener false
-                val previous = com.miku.ray.handler.MmkvManager.decodeSettingsString(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)
+                val previous = com.miku.ray.handler.MmkvManager.decodeSettingsString(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)?.trim()
                 com.miku.ray.handler.MmkvManager.encodeSettings(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES, source)
                 if (source != previous) {
                     applyChange(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)

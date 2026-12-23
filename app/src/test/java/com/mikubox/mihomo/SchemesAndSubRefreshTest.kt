@@ -2,14 +2,11 @@ package com.mikubox.mihomo
 
 import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentHostCallback
 import androidx.recyclerview.widget.RecyclerView
 import com.miku.ray.AngApplication
@@ -54,6 +51,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -126,6 +124,25 @@ class SchemesAndSubRefreshTest {
         assertEquals("hy2.example.com", hy2Proxy["sni"])
 
         assertEquals(3, MihomoProfileStore.profiles(context).size)
+    }
+
+    @Test
+    fun importUriAcceptsUppercaseWireguardUnderTurkishLocale() {
+        val previousLocale = Locale.getDefault()
+        Locale.setDefault(Locale("tr", "TR"))
+        try {
+            val uri = Uri.parse(
+                "WIREGUARD://privKey123@wg.example.com:51820?publickey=pubKey456&address=172.16.0.2/32#TR%20Node",
+            )
+            val profile = MihomoProfileImporter.importUri(context, uri)
+            val proxy = parseSingleProxy(profile.config)
+            assertEquals("TR Node", profile.name)
+            assertEquals("wireguard", proxy["type"])
+            assertEquals("wg.example.com", proxy["server"])
+            assertEquals(51820, proxy["port"])
+        } finally {
+            Locale.setDefault(previousLocale)
+        }
     }
 
     @Test
@@ -361,6 +378,118 @@ class SchemesAndSubRefreshTest {
                 repo.close()
             }
         }
+
+    @Test
+    fun mainRepositoryUpdateConfigViaSubRejectsMismatchedRemarksOnUniqueUrlAndAmbiguousUrl() =
+        withPathRecordingServer { baseUrl, paths ->
+            MikuRayBridgeContext.attach(context)
+            MikuSubscriptions.install(MikuRaySubscriptions)
+            MikuProfiles.install(MikuRayProfiles)
+
+            val subA = MihomoProfileStore.createSubscription(context, "Sub A", "$baseUrl/sub-a", 0)
+            MihomoProfileStore.createSubscription(context, "Team C", "$baseUrl/shared", 0)
+            MihomoProfileStore.createSubscription(context, "Team D", "$baseUrl/shared", 0)
+
+            val repo = MainRepository(TestAngApplication(context))
+            try {
+                val mismatched = repo.updateConfigViaSub(
+                    SubscriptionCache(
+                        guid = "stale-guid",
+                        subscription = SubscriptionItem(remarks = "Wrong Name", url = subA.subscriptionUrl.orEmpty()),
+                    ),
+                )
+                assertEquals(1, mismatched.skipCount)
+                assertEquals(0, mismatched.successCount)
+                assertTrue(paths.isEmpty())
+
+                val ambiguous = repo.updateConfigViaSub(
+                    SubscriptionCache(
+                        guid = "stale-guid",
+                        subscription = SubscriptionItem(remarks = "", url = "$baseUrl/shared"),
+                    ),
+                )
+                assertEquals(1, ambiguous.skipCount)
+                assertEquals(0, ambiguous.successCount)
+                assertTrue(paths.isEmpty())
+
+                val blankRemarksUniqueUrl = repo.updateConfigViaSub(
+                    SubscriptionCache(
+                        guid = "stale-guid",
+                        subscription = SubscriptionItem(remarks = "", url = subA.subscriptionUrl.orEmpty()),
+                    ),
+                )
+                assertEquals(1, blankRemarksUniqueUrl.configCount)
+                assertEquals(1, blankRemarksUniqueUrl.successCount)
+                assertEquals(listOf("/sub-a"), paths.toList())
+            } finally {
+                repo.close()
+            }
+        }
+
+    @Test
+    fun mainRepositoryUpdateConfigViaSubReturnsFailureOnRefreshFalseAndException() {
+        MikuProfiles.install(MikuRayProfiles)
+        val entry = MikuSubscriptions.Subscription(
+            id = "sub-1",
+            name = "Sub 1",
+            url = "https://example.com/sub-1",
+            autoUpdate = false,
+            intervalMinutes = 0L,
+            throughProxy = false,
+            updateWhenConnectedOnly = false,
+            lastUpdatedMillis = 0L,
+        )
+        val cache = SubscriptionCache(
+            guid = entry.id,
+            subscription = SubscriptionItem(remarks = entry.name, url = entry.url),
+        )
+        val repo = MainRepository(TestAngApplication(context))
+        try {
+            MikuSubscriptions.install(object : MikuSubscriptions.Impl {
+                override fun list() = listOf(entry)
+                override fun upsert(
+                    id: String?, name: String, url: String, autoUpdate: Boolean,
+                    intervalMinutes: Long, throughProxy: Boolean, updateWhenConnectedOnly: Boolean,
+                ): String? = null
+                override fun remove(id: String) = Unit
+                override fun refresh(id: String): Boolean = false
+            })
+            val returnedFalse = repo.updateConfigViaSub(cache)
+            assertEquals(1, returnedFalse.configCount)
+            assertEquals(0, returnedFalse.successCount)
+            assertEquals(1, returnedFalse.failureCount)
+
+            MikuSubscriptions.install(object : MikuSubscriptions.Impl {
+                override fun list() = listOf(entry)
+                override fun upsert(
+                    id: String?, name: String, url: String, autoUpdate: Boolean,
+                    intervalMinutes: Long, throughProxy: Boolean, updateWhenConnectedOnly: Boolean,
+                ): String? = null
+                override fun remove(id: String) = Unit
+                override fun refresh(id: String): Boolean = error("refresh boom")
+            })
+            val refreshThrew = repo.updateConfigViaSub(cache)
+            assertEquals(1, refreshThrew.configCount)
+            assertEquals(0, refreshThrew.successCount)
+            assertEquals(1, refreshThrew.failureCount)
+
+            MikuSubscriptions.install(object : MikuSubscriptions.Impl {
+                override fun list(): List<MikuSubscriptions.Subscription> = error("list boom")
+                override fun upsert(
+                    id: String?, name: String, url: String, autoUpdate: Boolean,
+                    intervalMinutes: Long, throughProxy: Boolean, updateWhenConnectedOnly: Boolean,
+                ): String? = null
+                override fun remove(id: String) = Unit
+                override fun refresh(id: String): Boolean = true
+            })
+            val listThrew = repo.updateConfigViaSub(cache)
+            assertEquals(1, listThrew.configCount)
+            assertEquals(0, listThrew.successCount)
+            assertEquals(1, listThrew.failureCount)
+        } finally {
+            repo.close()
+        }
+    }
 
     private fun parseSingleProxy(yamlText: String): Map<*, *> {
         val doc = Yaml(SafeConstructor(LoaderOptions())).load<Map<*, *>>(yamlText)

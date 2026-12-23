@@ -69,7 +69,13 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
         // tunnel restarts from the previous configuration and the switch looks
         // like it never happened.
         MikuRayProfileSync.selectedProfileId()?.let { guid ->
-            MihomoProfileStore.select(context, guid)
+            try {
+                MihomoProfileStore.select(context, guid)
+            } catch (_: IllegalArgumentException) {
+                com.miku.ray.util.LogUtil.w(message = "Refusing to select unknown profile id=$guid")
+                MihomoProfileStore.selected(context)?.let { com.miku.ray.handler.MmkvManager.setSelectServer(it.id) }
+                return false
+            }
         }
         // Restart produces new counters in the core just like start/stop, so
         // the delta tracker must start over or the next tick reads stale values.
@@ -89,6 +95,8 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
      */
     override fun measureDelay(config: String, testUrl: String): Long = -1L
 
+    private val delayClient = okhttp3.OkHttpClient()
+
     /**
      * The delay of the node the tunnel is carrying traffic through — the reading
      * that means something while the core is running, and what the rows and the
@@ -98,23 +106,62 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
         if (!VpnController.isRunning) return -1L
         val port = com.miku.ray.handler.SettingsManager.getHttpPort()
         if (port <= 0) return -1L
+        val credentials = MikuRayBridgeContext.application?.let { CoreOverrides.proxyCredentials(it) }
+            ?.takeIf { (user, pass) -> user.isNotEmpty() || pass.isNotEmpty() }
         return runCatching {
             // The mixed inbound applies the real routing rules. Picking the first
             // group (usually GLOBAL/DIRECT) can report success while PROXY is broken.
-            val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP,
-                java.net.InetSocketAddress("127.0.0.1", port))
-            val connection = java.net.URL(testUrl).openConnection(proxy) as java.net.HttpURLConnection
-            try {
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
-                connection.useCaches = false
-                val start = android.os.SystemClock.elapsedRealtime()
-                if (connection.responseCode in 200..399)
-                    (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
-                else -1L
-            } finally {
-                connection.disconnect()
+            val builder = delayClient.newBuilder()
+                .connectTimeout(5_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(5_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .callTimeout(5_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", port)))
+            val requestBuilder = okhttp3.Request.Builder()
+                .url(testUrl)
+                .get()
+                .header("Connection", "close")
+            if (credentials != null) {
+                val basic = okhttp3.Credentials.basic(credentials.first, credentials.second)
+                requestBuilder.header("Proxy-Authorization", basic)
+                builder.proxyAuthenticator { _, response ->
+                    if (response.request.header("Proxy-Authorization") != null) {
+                        null
+                    } else {
+                        response.request.newBuilder()
+                            .header("Proxy-Authorization", basic)
+                            .build()
+                    }
+                }
             }
+            val call = builder.build().newCall(requestBuilder.build())
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val result = java.util.concurrent.atomic.AtomicLong(-1L)
+            val start = android.os.SystemClock.elapsedRealtime()
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    latch.countDown()
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    response.use { res ->
+                        if (res.code in 200..399) {
+                            result.set((android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(1L))
+                        }
+                    }
+                    latch.countDown()
+                }
+            })
+            try {
+                if (!latch.await(5_500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    call.cancel()
+                    return -1L
+                }
+            } catch (_: InterruptedException) {
+                call.cancel()
+                Thread.currentThread().interrupt()
+                return -1L
+            }
+            result.get()
         }.getOrDefault(-1L)
     }
 

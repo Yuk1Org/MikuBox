@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.net.VpnService
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import com.miku.ray.AppConfig
+import com.miku.ray.util.LogUtil
+import com.miku.ray.util.MessageUtil
 
 /**
  * Invisible activity that performs the [VpnService.prepare] consent handshake
@@ -20,26 +23,52 @@ class VpnRequestActivity : AppCompatActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             startRequestedMode()
         } else {
-            ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
-            com.miku.ray.util.MessageUtil.sendMsg2UI(this, com.miku.ray.AppConfig.MSG_STATE_START_FAILURE, "")
+            reportStartFailure(message = null)
         }
         finish()
     }
 
+    private fun reportStartFailure(message: String?, error: Throwable? = null) {
+        if (message != null) {
+            if (error != null) LogUtil.e(message = message, throwable = error)
+            else LogUtil.e(message = message)
+        }
+        ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
+        MessageUtil.sendMsg2UI(this, AppConfig.MSG_STATE_START_FAILURE, "")
+    }
+
     private fun startRequestedMode() {
-        MikuVpnService.start(this, source = "consent")
+        // Covers ForegroundServiceStartNotAllowedException (IllegalStateException on API 31+),
+        // ActivityNotFoundException, SecurityException, and IllegalStateException without
+        // referencing API-31-only classes on older releases.
+        val accepted = try {
+            MikuVpnService.start(this, source = "consent")
+        } catch (error: Exception) {
+            reportStartFailure("VPN start request failed after consent", error)
+            return
+        }
+        if (!accepted) {
+            reportStartFailure("VPN start request was refused after consent")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) return
-        val prepare = VpnService.prepare(this)
+        val prepare = try {
+            VpnService.prepare(this)
+        } catch (error: Exception) {
+            reportStartFailure("VPN consent check failed", error)
+            finish()
+            return
+        }
         if (prepare != null) {
             // Some TV and locked-down ROMs ship no VPN consent dialog, so the
             // intent resolves to nothing and launching it throws.
-            runCatching { consent.launch(prepare) }.onFailure {
-                ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
-                com.miku.ray.util.MessageUtil.sendMsg2UI(this, com.miku.ray.AppConfig.MSG_STATE_START_FAILURE, "")
+            try {
+                consent.launch(prepare)
+            } catch (error: Exception) {
+                reportStartFailure("Failed to launch VPN consent dialog", error)
                 finish()
             }
         } else {

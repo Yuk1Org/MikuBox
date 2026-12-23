@@ -24,12 +24,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The service-side core loop, on mihomo.
@@ -275,22 +275,36 @@ object CoreServiceManager {
      * only a tunnel that carries none of them is an error, and then the line
      * names the endpoint that could not be reached instead of trailing off.
      */
-    private suspend fun connectionTestResult(service: Service): String = coroutineScope {
+    private suspend fun connectionTestResult(service: Service): String {
         val endpoints = connectionTestEndpoints(
             SettingsManager.getDelayTestUrl(),
             SettingsManager.getDelayTestUrl(second = true),
             MmkvManager.decodeSettingsString(AppConfig.PREF_IP_API_URL).orEmpty().ifBlank { AppConfig.IP_API_URL },
         )
         val answer = CompletableDeferred<Long>()
+        val remaining = AtomicInteger(endpoints.size)
+        // Detached from the caller's coroutineScope so a hung synchronous
+        // currentNodeDelay() implementation cannot block past CONNECTION_TEST_WINDOW_MS.
+        val attemptScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val attempts = endpoints.map { url ->
-            async(Dispatchers.IO) {
-                val delay = runCatching { MikuCoreBridge.currentNodeDelay(url) }.getOrDefault(-1L)
-                if (delay >= 0L) answer.complete(delay)
+            attemptScope.launch {
+                val delay = runCatching {
+                    runInterruptible(Dispatchers.IO) { MikuCoreBridge.currentNodeDelay(url) }
+                }.getOrDefault(-1L)
+                if (delay >= 0L) {
+                    answer.complete(delay)
+                } else if (remaining.decrementAndGet() == 0) {
+                    answer.complete(-1L)
+                }
             }
         }
-        val delay = withTimeoutOrNull(CONNECTION_TEST_WINDOW_MS) { answer.await() }
-        attempts.forEach { it.cancel() }
-        if (delay != null) {
+        val delay = try {
+            withTimeoutOrNull(CONNECTION_TEST_WINDOW_MS) { answer.await() }
+        } finally {
+            attempts.forEach { it.cancel() }
+            attemptScope.cancel()
+        }
+        return if (delay != null && delay >= 0L) {
             service.getString(R.string.connection_test_available, delay)
         } else {
             LogUtil.w(message = "connection test carried nothing through any endpoint: $endpoints")

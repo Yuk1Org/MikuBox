@@ -197,6 +197,13 @@ object MihomoSubscriptionUpdater {
         } else {
             Proxy.NO_PROXY
         }
+        val proxyAuth = if (throughProxy) {
+            CoreOverrides.proxyCredentials(context)
+                ?.takeIf { (user, pass) -> user.isNotEmpty() || pass.isNotEmpty() }
+                ?.let { (user, pass) -> okhttp3.Credentials.basic(user, pass) }
+        } else {
+            null
+        }
         repeat(maxRedirects + 1) {
             validateSubscriptionScheme(target)
             val opened = target.openConnection(proxy)
@@ -206,6 +213,9 @@ object MihomoSubscriptionUpdater {
                 readTimeout = 30_000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", subscriptionUserAgent(context))
+                if (proxyAuth != null) {
+                    setRequestProperty("Proxy-Authorization", proxyAuth)
+                }
             }
             try {
                 val code = connection.responseCode

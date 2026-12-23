@@ -8,6 +8,7 @@ import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -175,8 +176,12 @@ object ThemeShareManager {
             put("settings", exportSettings())
             put("assets", exportAssets(context))
         }
-        context.contentResolver.openOutputStream(destination)?.bufferedWriter(Charsets.UTF_8)?.use {
-            it.write(document.toString())
+        val encoded = document.toString().toByteArray(Charsets.UTF_8)
+        if (encoded.size > MAX_THEME_FILE_BYTES) {
+            throw IOException("The theme file exceeds the 50 MB size limit.")
+        }
+        context.contentResolver.openOutputStream(destination)?.use { output ->
+            output.write(encoded)
         } ?: throw IOException("Unable to open the destination file.")
     }
 
@@ -349,12 +354,13 @@ object ThemeShareManager {
             assetFromUri(context, spec.id, spec.preferenceKey, spec.filePrefix)?.let(::put)
         }
         CustomFontManager.getFontFile(context)?.takeIf { it.exists() }?.let { file ->
-            if (file.length() <= MAX_ASSET_BYTES) {
+            val bytes = readBoundedAsset(file.inputStream())
+            if (bytes != null) {
                 put(JSONObject().apply {
                         put("id", "customFont")
                         put("displayName", CustomFontManager.getFontDisplayName() ?: file.name)
                         put("fileName", file.name)
-                        put("base64", Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
+                        put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
                 })
             }
         }
@@ -371,15 +377,29 @@ object ThemeShareManager {
         if (uriString.isBlank()) return null
         val uri = Uri.parse(uriString)
         val bytes = when (uri.scheme) {
-            "file" -> File(uri.path.orEmpty()).takeIf { it.exists() }?.readBytes()
-            else -> context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            "file" -> File(uri.path.orEmpty()).takeIf { it.isFile }?.inputStream()?.use(::readBoundedAsset)
+            else -> context.contentResolver.openInputStream(uri)?.use(::readBoundedAsset)
         } ?: return null
-        if (bytes.size > MAX_ASSET_BYTES) return null
         return JSONObject().apply {
             put("id", id)
             put("fileName", "$filePrefix${System.currentTimeMillis()}.${if (id.endsWith("Sound")) "bin" else "jpg"}")
             put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
+    }
+
+    private fun readBoundedAsset(input: InputStream): ByteArray? {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val toRead = minOf(buffer.size.toLong(), (MAX_ASSET_BYTES - total) + 1L).toInt()
+            val read = input.read(buffer, 0, toRead)
+            if (read == -1) break
+            total += read
+            if (total > MAX_ASSET_BYTES) return null
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
     }
 
     @Throws(IOException::class)

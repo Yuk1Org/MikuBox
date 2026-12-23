@@ -111,6 +111,58 @@ class BoundedThemeImportTest {
     }
 
     @Test
+    fun themeExportStopsReadingOversizedAssetAtCap() {
+        val readCounter = AtomicLong()
+        val assetUri = themeTestUri("/oversized-banner.jpg")
+        val chunk = ByteArray(8192) { 'b'.code.toByte() }
+        Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(assetUri) {
+            repeatingInputStream(
+                chunk = chunk,
+                totalBytes = 13L * 1024L * 1024L,
+                readCounter = readCounter,
+                failPastBytes = 12L * 1024L * 1024L + 1L,
+            )
+        }
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_HOME_BANNER_URI, assetUri.toString())
+        val destination = themeTestUri("/export-oversized-asset.mikutheme")
+        val output = java.io.ByteArrayOutputStream()
+        Shadows.shadowOf(context.contentResolver).registerOutputStream(destination, output)
+
+        ThemeShareManager.exportTo(context, destination)
+
+        val exported = JSONObject(output.toString(Charsets.UTF_8.name()))
+        assertEquals(0, exported.getJSONArray("assets").length())
+        assertTrue("Read too many bytes: ${readCounter.get()}", readCounter.get() <= 12L * 1024L * 1024L + 1L)
+    }
+
+    @Test
+    fun themeExportRejectsDocumentThatExceedsImportLimit() {
+        val chunk = ByteArray(12 * 1024 * 1024) { 'x'.code.toByte() }
+        val assetKeys = listOf(
+            AppConfig.PREF_CUSTOM_HOME_BANNER_URI,
+            AppConfig.PREF_CUSTOM_SHEET_BANNER_URI,
+            AppConfig.PREF_SELECTED_BANNER_URI,
+            AppConfig.PREF_PROFILE_BANNER_URI,
+        )
+        assetKeys.forEachIndexed { index, key ->
+            val uri = themeTestUri("/limit-asset-$index.jpg")
+            Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+                ByteArrayInputStream(chunk)
+            }
+            MmkvManager.encodeSettings(key, uri.toString())
+        }
+        val destination = themeTestUri("/export-over-limit.mikutheme")
+        val output = java.io.ByteArrayOutputStream()
+        Shadows.shadowOf(context.contentResolver).registerOutputStream(destination, output)
+
+        val error = runCatching { ThemeShareManager.exportTo(context, destination) }.exceptionOrNull()
+
+        assertTrue("Expected size limit error, got $error", error is IOException)
+        assertTrue(error?.message.orEmpty().contains("size limit", ignoreCase = true))
+        assertEquals("Oversized export must not write a partial document", 0, output.size())
+    }
+
+    @Test
     fun themeImportPreservesMultibyteUtf8AcrossReadBufferBoundaries() {
         val header =
             "{\"format\":\"mikuray-ui-theme\",\"version\":1,\"settings\":{" +

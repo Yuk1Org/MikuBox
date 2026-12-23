@@ -61,8 +61,9 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
 
         searchConfiguration = SearchConfiguration.fromBundle(getArguments());
         ArrayList<SearchConfiguration.SearchIndexItem> files = searchConfiguration.getFiles();
+        List<String> bannedKeys = searchConfiguration.getBannedKeys();
         for (SearchConfiguration.SearchIndexItem file : files) {
-            searcher.addResourceFile(file);
+            searcher.addResourceFile(file, bannedKeys);
         }
         searcher.addPreferenceItems(searchConfiguration.getPreferencesToIndex());
         loadHistory();

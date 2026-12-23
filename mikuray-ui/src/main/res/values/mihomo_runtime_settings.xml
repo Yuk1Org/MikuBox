@@ -16,7 +16,7 @@
     <string name="mihomo_udp_timeout">TUN UDP timeout (seconds)</string>
     <string name="mihomo_icmp_timeout">TUN ICMP timeout (seconds)</string>
     <string name="mihomo_preview_core">Routing mode, ports, LAN access, sniffing, DNS resolvers, Fake-IP and Geo data sources</string>
-    <string name="mihomo_preview_vpn">IPv6, keep awake, DNS hijacking, TUN stack, VPN routes, MTU, per-app proxy, timeouts and on-demand connection</string>
+    <string name="mihomo_preview_vpn">IPv6, keep awake, DNS hijacking, TUN stack, VPN routes, MTU, per-app proxy and timeouts</string>
     <string name="mihomo_preview_advanced">TCP concurrency, unified delay, process lookup, low-memory Geo loader, TLS, keep-alive, configuration scripts and app diagnostics</string>
     <string name="mihomo_route_profile">Use profile include routes</string>
     <string name="mihomo_route_public">Bypass private networks</string>
@@ -43,4 +43,5 @@
     <string name="mihomo_allow_bypass">Allow apps to bypass VPN</string>
     <string name="mihomo_ipv6_inbound">IPv6 inbound</string>
     <string name="mihomo_proxy_exclusions">System proxy excluded domains</string>
+    <string name="mihomo_script_select_profile">Select a downloaded profile first.</string>
 </resources>

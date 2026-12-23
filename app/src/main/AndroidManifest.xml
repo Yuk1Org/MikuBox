@@ -46,11 +46,10 @@
             android:name="com.miku.ray.ui.splash.SplashActivity"
             android:exported="false" />
 
-        <!-- Ported MikuRay home screen, reached from the splash. The library
-             manifest exports it for its own QS-tile/VIEW intent-filters (the
-             launcher aliases all target WelcomeActivity, not this activity),
-             and none of those entries are meant to launch the home screen from
-             outside, so the merged value must stay false. -->
+        <!-- Ported MikuRay home screen, reached from the splash. Keep it
+             non-exported in release builds; launcher aliases target
+             WelcomeActivity and QS tile preferences go through
+             TilePreferencesActivity. -->
         <activity
             android:name="com.miku.ray.ui.main.MainActivity"
             android:exported="false"
@@ -155,6 +154,16 @@
             android:name=".service.VpnRequestActivity"
             android:exported="false"
             android:theme="@style/AppThemeDayNight.NoActionBar.Translucent" />
+
+        <activity
+            android:name=".service.TilePreferencesActivity"
+            android:exported="true"
+            android:theme="@style/AppThemeDayNight.NoActionBar.Translucent">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".service.MihomoImportActivity"

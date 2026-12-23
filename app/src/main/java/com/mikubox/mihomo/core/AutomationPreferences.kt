@@ -43,7 +43,7 @@ object AutomationPreferences {
         val ctx = fragment.requireContext()
         val previewProfile = MihomoProfileStore.profiles(ctx).firstOrNull { it.id == previewProfileId } ?: MihomoProfileStore.selected(ctx)
         val config = previewProfile?.config
-        if (config.isNullOrBlank()) { Toast.makeText(ctx, R.string.mihomo_on_demand_setup, Toast.LENGTH_LONG).show(); return }
+        if (config.isNullOrBlank()) { Toast.makeText(ctx, R.string.mihomo_script_select_profile, Toast.LENGTH_LONG).show(); return }
         val editor = EditText(ctx).apply {
             typeface = Typeface.MONOSPACE
             textSize = 14f
@@ -164,7 +164,7 @@ object AutomationPreferences {
     private fun showBindings(fragment: PreferenceFragmentCompat) {
         val ctx = fragment.requireContext()
         val profiles = MihomoProfileStore.profiles(ctx)
-        if (profiles.isEmpty()) { Toast.makeText(ctx, R.string.mihomo_on_demand_setup, Toast.LENGTH_LONG).show(); return }
+        if (profiles.isEmpty()) { Toast.makeText(ctx, R.string.mihomo_script_select_profile, Toast.LENGTH_LONG).show(); return }
         val library = ScriptLibrary.read(ctx)
         fun label(profile: com.mikubox.mihomo.profile.MihomoProfileStore.Profile): String {
             val binding = library.bindings[profile.id]

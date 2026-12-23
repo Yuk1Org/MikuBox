@@ -5,12 +5,10 @@ import com.miku.ray.ui.main.MainActivity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.miku.ray.AppConfig
 import com.miku.ray.R
-import com.miku.ray.databinding.ActivityLogcatBinding
-import com.miku.ray.extension.snackbarDefault
-import com.miku.ray.extension.snackbarError
 import com.miku.ray.handler.AngConfigManager
 import com.miku.ray.util.ImportConfirmation
 import com.miku.ray.util.LogUtil
@@ -21,11 +19,10 @@ import kotlinx.coroutines.withContext
 import java.net.URLDecoder
 
 class UrlSchemeActivity : BaseActivity() {
-    private val binding by lazy { ActivityLogcatBinding.inflate(layoutInflater) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(binding.root)
+        setContentView(R.layout.activity_none)
 
         try {
             var link: String? = null
@@ -48,7 +45,7 @@ class UrlSchemeActivity : BaseActivity() {
                         }
 
                         else -> {
-                            snackbarError(R.string.toast_failure, title = getString(R.string.title_alerter_error))
+                            Toast.makeText(applicationContext, getString(R.string.toast_failure), Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -64,6 +61,7 @@ class UrlSchemeActivity : BaseActivity() {
             }
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Error processing URL scheme", e)
+            Toast.makeText(applicationContext, getString(R.string.toast_failure), Toast.LENGTH_LONG).show()
             finish()
         }
     }
@@ -100,11 +98,13 @@ class UrlSchemeActivity : BaseActivity() {
                 0 to 0
             }
             withContext(Dispatchers.Main) {
-                if (count + countSub > 0) {
-                    snackbarDefault(R.string.import_subscription_success, title = getString(R.string.title_alerter_info))
+                val messageRes = if (count + countSub > 0) {
+                    R.string.import_subscription_success
                 } else {
-                    snackbarDefault(R.string.import_subscription_failure, title = getString(R.string.title_alerter_info))
+                    R.string.import_subscription_failure
                 }
+                val message = getString(messageRes)
+                Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
                 // Only now: finishing earlier cancels lifecycleScope and the
                 // import with it.
                 openMain()

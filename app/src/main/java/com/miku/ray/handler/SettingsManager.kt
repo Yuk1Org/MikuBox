@@ -29,7 +29,9 @@ import com.miku.ray.handler.MmkvManager.decodeSubsList
 import com.miku.ray.handler.MmkvManager.decodeSubscription
 import com.miku.ray.handler.MmkvManager.encodeSubscription
 import com.miku.ray.handler.MmkvManager.removeSubscription
+import com.miku.ray.util.CustomFontManager
 import com.miku.ray.util.JsonUtil
+import com.miku.ray.util.LauncherAliasSwitcher
 import com.miku.ray.util.LogUtil
 import com.miku.ray.util.Utils
 import java.io.File
@@ -513,8 +515,30 @@ object SettingsManager {
 
     fun resetAllSettings(context: Context) {
         MmkvManager.clearAllSettings()
+        clearManagedSettingsFiles(context)
+        CustomFontManager.clearFont(context)
+        LauncherAliasSwitcher.applyAliases(
+            context,
+            AppConfig.APP_ICON_DEFAULT,
+            AppConfig.APP_NAME_DEFAULT,
+        )
         ensureDefaultSettings()
         initRoutingRulesets(context)
+        SettingsChangeManager.notifyUiCustomizationChanged()
+    }
+
+    private fun clearManagedSettingsFiles(context: Context) {
+        val appContext = context.applicationContext
+        listOf("banners", "sounds", "custom_font").forEach { directoryName ->
+            val root = File(appContext.filesDir, directoryName).canonicalFile
+            if (!root.exists()) return@forEach
+            root.listFiles()?.forEach { child ->
+                val canonical = runCatching { child.canonicalFile }.getOrNull() ?: return@forEach
+                if (canonical.parentFile == root) {
+                    canonical.deleteRecursively()
+                }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

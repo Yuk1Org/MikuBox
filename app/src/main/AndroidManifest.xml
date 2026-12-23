@@ -157,7 +157,6 @@
 
         <activity
             android:name=".service.TilePreferencesActivity"
-            android:excludeFromRecents="true"
             android:exported="true"
             android:theme="@style/AppThemeDayNight.NoActionBar.Translucent">
             <intent-filter>

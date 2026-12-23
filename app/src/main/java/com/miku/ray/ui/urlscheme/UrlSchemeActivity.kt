@@ -45,7 +45,7 @@ class UrlSchemeActivity : BaseActivity() {
                         }
 
                         else -> {
-                            Toast.makeText(applicationContext, R.string.toast_failure, Toast.LENGTH_LONG).show()
+                            Toast.makeText(applicationContext, getString(R.string.toast_failure), Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -61,6 +61,7 @@ class UrlSchemeActivity : BaseActivity() {
             }
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Error processing URL scheme", e)
+            Toast.makeText(applicationContext, getString(R.string.toast_failure), Toast.LENGTH_LONG).show()
             finish()
         }
     }
@@ -102,7 +103,8 @@ class UrlSchemeActivity : BaseActivity() {
                 } else {
                     R.string.import_subscription_failure
                 }
-                Toast.makeText(applicationContext, messageRes, Toast.LENGTH_LONG).show()
+                val message = getString(messageRes)
+                Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
                 // Only now: finishing earlier cancels lifecycleScope and the
                 // import with it.
                 openMain()

@@ -116,7 +116,7 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
     }
 
     companion object {
-        internal fun configureSearch(configuration: SearchConfiguration, context: Context) {
+        fun configureSearch(configuration: SearchConfiguration, context: Context) {
             configuration.apply {
                 setHistoryEnabled(true)
                 setBreadcrumbsEnabled(true)

@@ -30,18 +30,20 @@ class PreferenceParser {
         this.summaryResolver = resolver;
     }
 
-    void addResourceFile(SearchConfiguration.SearchIndexItem item) {
-        allEntries.addAll(parseFile(item));
+    void addResourceFile(SearchConfiguration.SearchIndexItem item, @NonNull List<String> bannedKeys) {
+        allEntries.addAll(parseFile(item, bannedKeys));
     }
 
     void addPreferenceItems(ArrayList<PreferenceItem> preferenceItems) {
         allEntries.addAll(preferenceItems);
     }
 
-    private ArrayList<PreferenceItem> parseFile(SearchConfiguration.SearchIndexItem item) {
+    private ArrayList<PreferenceItem> parseFile(
+        SearchConfiguration.SearchIndexItem item,
+        @NonNull List<String> bannedKeys
+    ) {
         java.util.ArrayList<PreferenceItem> results = new ArrayList<>();
         XmlPullParser xpp = context.getResources().getXml(item.getResId());
-        List<String> bannedKeys = item.getSearchConfiguration().getBannedKeys();
 
         try {
             xpp.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);

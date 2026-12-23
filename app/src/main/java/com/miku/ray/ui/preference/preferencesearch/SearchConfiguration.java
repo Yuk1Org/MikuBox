@@ -23,6 +23,7 @@ public class SearchConfiguration {
     private static final String ARGUMENT_INDEX_INDIVIDUAL_PREFERENCES = "individual_prefs";
     private static final String ARGUMENT_HISTORY_ENABLED = "history_enabled";
     private static final String ARGUMENT_HISTORY_ID = "history_id";
+    private static final String ARGUMENT_BANNED_KEYS = "banned_keys";
     private static final String ARGUMENT_SEARCH_BAR_ENABLED = "search_bar_enabled";
     private static final String ARGUMENT_BREADCRUMBS_ENABLED = "breadcrumbs_enabled";
     private static final String ARGUMENT_REVEAL_ANIMATION_SETTING = "reveal_anim_setting";
@@ -85,6 +86,7 @@ public class SearchConfiguration {
         arguments.putString(ARGUMENT_TEXT_CLEAR_INPUT, textClearInput);
         arguments.putString(ARGUMENT_TEXT_MORE, textMore);
         arguments.putString(ARGUMENT_HISTORY_ID, historyId);
+        arguments.putStringArrayList(ARGUMENT_BANNED_KEYS, new ArrayList<>(bannedKeys));
         return arguments;
     }
 
@@ -102,6 +104,8 @@ public class SearchConfiguration {
         config.textClearInput = bundle.getString(ARGUMENT_TEXT_CLEAR_INPUT);
         config.textMore = bundle.getString(ARGUMENT_TEXT_MORE);
         config.historyId = bundle.getString(ARGUMENT_HISTORY_ID);
+        ArrayList<String> restoredBannedKeys = bundle.getStringArrayList(ARGUMENT_BANNED_KEYS);
+        config.bannedKeys = restoredBannedKeys != null ? restoredBannedKeys : new ArrayList<>();
         return config;
     }
 

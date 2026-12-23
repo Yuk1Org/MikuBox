@@ -164,7 +164,7 @@ object AutomationPreferences {
     private fun showBindings(fragment: PreferenceFragmentCompat) {
         val ctx = fragment.requireContext()
         val profiles = MihomoProfileStore.profiles(ctx)
-        if (profiles.isEmpty()) { Toast.makeText(ctx, com.mikubox.mihomo.R.string.tile_select_profile, Toast.LENGTH_LONG).show(); return }
+        if (profiles.isEmpty()) { Toast.makeText(ctx, R.string.mihomo_script_select_profile, Toast.LENGTH_LONG).show(); return }
         val library = ScriptLibrary.read(ctx)
         fun label(profile: com.mikubox.mihomo.profile.MihomoProfileStore.Profile): String {
             val binding = library.bindings[profile.id]

@@ -9,6 +9,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.Parcel
 import android.service.quicksettings.TileService
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
@@ -74,6 +75,7 @@ class NavigationAndSearchTest {
         val appManifest = parseManifestActivity(File("src/main/AndroidManifest.xml"), "com.miku.ray.ui.main.MainActivity")
         assertNotNull("app/src/main/AndroidManifest.xml must declare MainActivity", appManifest)
         assertEquals("false", appManifest!!.getAttributeNS("http://schemas.android.com/apk/res/android", "exported"))
+        assertNoQsTilePreferencesAction(appManifest, "app/src/main/AndroidManifest.xml MainActivity")
 
         val libManifest = parseManifestActivity(
             File("../mikuray-ui/src/main/AndroidManifest.xml"),
@@ -81,12 +83,7 @@ class NavigationAndSearchTest {
         )
         assertNotNull("mikuray-ui/src/main/AndroidManifest.xml must declare MainActivity", libManifest)
         assertEquals("false", libManifest!!.getAttributeNS("http://schemas.android.com/apk/res/android", "exported"))
-        val mainFilters = libManifest.getElementsByTagName("action")
-        for (i in 0 until mainFilters.length) {
-            val action = (mainFilters.item(i) as org.w3c.dom.Element)
-                .getAttributeNS("http://schemas.android.com/apk/res/android", "name")
-            assertNotEquals(TileService.ACTION_QS_TILE_PREFERENCES, action)
-        }
+        assertNoQsTilePreferencesAction(libManifest, "mikuray-ui/src/main/AndroidManifest.xml MainActivity")
 
         val resolved = pm.queryIntentActivities(
             Intent(TileService.ACTION_QS_TILE_PREFERENCES).setPackage(context.packageName),
@@ -96,6 +93,11 @@ class NavigationAndSearchTest {
         val relayInfo = resolved.single().activityInfo
         assertEquals("com.mikubox.mihomo.service.TilePreferencesActivity", relayInfo.name)
         assertTrue("QS_TILE_PREFERENCES relay must be exported", relayInfo.exported)
+        assertEquals(
+            "TilePreferencesActivity must not hide SettingsActivity from Recents",
+            0,
+            relayInfo.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS,
+        )
 
         val relayClass = Class.forName(relayInfo.name).asSubclass(Activity::class.java)
         val relay = Robolectric.buildActivity(relayClass).setup().get()
@@ -103,6 +105,33 @@ class NavigationAndSearchTest {
         val started = Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
         assertNotNull("Relay must start SettingsActivity", started)
         assertEquals(SettingsActivity::class.java.name, started.component?.className)
+        assertTrue(
+            "Relay must launch SettingsActivity in a new task",
+            started.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0,
+        )
+
+        // Matching EXTRA_COMPONENT_NAME forwards to SettingsActivity.
+        val matchingIntent = Intent(TileService.ACTION_QS_TILE_PREFERENCES).putExtra(
+            Intent.EXTRA_COMPONENT_NAME,
+            ComponentName(context, "com.mikubox.mihomo.service.MikuTileService"),
+        )
+        val matchingRelay = Robolectric.buildActivity(relayClass, matchingIntent).setup().get()
+        assertTrue(matchingRelay.isFinishing)
+        val matchingStarted = Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        assertNotNull("Relay must forward matching MikuTileService extra", matchingStarted)
+        assertEquals(SettingsActivity::class.java.name, matchingStarted.component?.className)
+
+        // Foreign EXTRA_COMPONENT_NAME finishes without launching SettingsActivity.
+        val foreignIntent = Intent(TileService.ACTION_QS_TILE_PREFERENCES).putExtra(
+            Intent.EXTRA_COMPONENT_NAME,
+            ComponentName(context, "com.example.OtherTileService"),
+        )
+        val foreignRelay = Robolectric.buildActivity(relayClass, foreignIntent).setup().get()
+        assertTrue(foreignRelay.isFinishing)
+        assertNull(
+            "Relay must ignore foreign EXTRA_COMPONENT_NAME",
+            Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity,
+        )
     }
 
     @Test
@@ -143,19 +172,14 @@ class NavigationAndSearchTest {
         val bindingsToast = ShadowToast.getTextOfLatestToast()
         assertNotNull("Empty-profile script bindings should show a toast", bindingsToast)
         assertNotEquals(onDemandMessage, bindingsToast)
-        assertEquals(fragment.requireContext().getString(com.mikubox.mihomo.R.string.tile_select_profile), bindingsToast)
+        assertEquals(fragment.requireContext().getString(R.string.mihomo_script_select_profile), bindingsToast)
     }
 
     @Test
     fun enablingExternalControllerImmediatelyRefreshesAddressAndSecretPreferences() {
         val fragment = hostAdvancedPreferencesFragment()
         val ctx = fragment.requireContext()
-        val bindingsClass = Class.forName("com.mikubox.mihomo.core.MihomoPreferenceBindings")
-        val ctor = bindingsClass.getDeclaredConstructor(PreferenceFragmentCompat::class.java).apply {
-            isAccessible = true
-        }
-        val bindings = ctor.newInstance(fragment)
-        bindingsClass.getDeclaredMethod("bindAdvanced").apply { isAccessible = true }.invoke(bindings)
+        bindAdvancedPreferences(fragment)
 
         val controllerPref = fragment.findPreference<ListPreference>("external-controller")!!
         val addressPref = fragment.findPreference<EditTextPreference>("external-controller.address")!!
@@ -174,25 +198,75 @@ class NavigationAndSearchTest {
         assertEquals(CoreOverrides.DEFAULT_CONTROLLER_ADDRESS, addressPref.summary?.toString())
         assertEquals(generatedSecret, secretPref.text)
         assertEquals("••••••", secretPref.summary?.toString())
+    }
+
+    @Test
+    fun findProcessModeIsDisabledWithoutSummaryProviderCrashBelowApi29() {
+        val fragment = hostAdvancedPreferencesFragment()
+        val ctx = fragment.requireContext()
+        bindAdvancedPreferences(fragment)
+
         val findProcessPref = fragment.findPreference<Preference>("find-process-mode")!!
         assertFalse(findProcessPref.isEnabled)
+        assertNull(findProcessPref.summaryProvider)
         assertEquals(ctx.getString(R.string.mihomo_process_requirement), findProcessPref.summary?.toString())
     }
 
     @Test
-    fun settingsSearchExcludesHiddenOnDemandAndBootPreferences() {
+    fun settingsSearchExcludesHiddenOnDemandAndBootPreferencesAfterParcelRoundTrip() {
         val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
-        // SettingsActivity uses a SearchConfiguration; invoke its configuration helper via
-        // reflection so the test compiles before the fix and verifies the exact ignored keys.
         val searchConfigCtor = SearchConfiguration::class.java.getDeclaredConstructor().apply {
             isAccessible = true
         }
         val config = searchConfigCtor.newInstance()
-        val companion = SettingsActivity::class.java.getDeclaredField("Companion").get(null)
-        companion.javaClass.declaredMethods
-            .single { it.name.startsWith("configureSearch") }
+        SettingsActivity.configureSearch(config, activity)
+
+        // Force a real byte-level Parcel round-trip to mirror rotation / process death.
+        val toBundle = SearchConfiguration::class.java.getDeclaredMethod("toBundle").apply {
+            isAccessible = true
+        }
+        val rawBundle = toBundle.invoke(config) as Bundle
+        val bytes = Parcel.obtain().let { parcel ->
+            try {
+                parcel.writeBundle(rawBundle)
+                parcel.marshall()
+            } finally {
+                parcel.recycle()
+            }
+        }
+        val restoredBundle = Parcel.obtain().let { parcel ->
+            try {
+                parcel.unmarshall(bytes, 0, bytes.size)
+                parcel.setDataPosition(0)
+                parcel.readBundle(SearchConfiguration::class.java.classLoader)!!
+            } finally {
+                parcel.recycle()
+            }
+        }
+        val fromBundle = SearchConfiguration::class.java.getDeclaredMethod("fromBundle", Bundle::class.java).apply {
+            isAccessible = true
+        }
+        val restoredConfig = fromBundle.invoke(null, restoredBundle) as SearchConfiguration
+
+        val getFiles = SearchConfiguration::class.java.getDeclaredMethod("getFiles").apply {
+            isAccessible = true
+        }
+        val getBannedKeys = SearchConfiguration::class.java.getDeclaredMethod("getBannedKeys").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        val files = getFiles.invoke(restoredConfig) as List<SearchConfiguration.SearchIndexItem>
+        @Suppress("UNCHECKED_CAST")
+        val bannedKeys = getBannedKeys.invoke(restoredConfig) as List<String>
+
+        val itemSearchConfig = SearchConfiguration.SearchIndexItem::class.java
+            .getDeclaredMethod("getSearchConfiguration")
             .apply { isAccessible = true }
-            .invoke(companion, config, activity)
+        assertTrue(files.isNotEmpty())
+        assertNull(
+            "Unparceled SearchIndexItem has no back-reference to SearchConfiguration",
+            itemSearchConfig.invoke(files.first()),
+        )
 
         val parserClass = Class.forName("com.miku.ray.ui.preference.preferencesearch.PreferenceParser")
         val parser = parserClass.getDeclaredConstructor(Context::class.java).apply {
@@ -201,14 +275,10 @@ class NavigationAndSearchTest {
         val addFile = parserClass.getDeclaredMethod(
             "addResourceFile",
             SearchConfiguration.SearchIndexItem::class.java,
+            List::class.java,
         ).apply { isAccessible = true }
-        val getFiles = SearchConfiguration::class.java.getDeclaredMethod("getFiles").apply {
-            isAccessible = true
-        }
-        @Suppress("UNCHECKED_CAST")
-        val files = getFiles.invoke(config) as List<SearchConfiguration.SearchIndexItem>
         for (item in files) {
-            addFile.invoke(parser, item)
+            addFile.invoke(parser, item, bannedKeys)
         }
         val keyField = PreferenceItem::class.java.getDeclaredField("key").apply { isAccessible = true }
         val allEntriesField = parserClass.getDeclaredField("allEntries").apply { isAccessible = true }
@@ -229,10 +299,29 @@ class NavigationAndSearchTest {
             AppConfig.PREF_IS_BOOTED,
         )
         for (key in hiddenKeys) {
+            assertTrue("Parcel round-trip must preserve banned key '$key'", key in bannedKeys)
             assertFalse("Hidden preference '$key' must be excluded from search index", key in indexedKeys)
         }
         assertTrue("Visible VPN setting 'ipv6' must stay searchable", "ipv6" in indexedKeys)
         assertTrue("Visible advanced setting 'unified-delay' must stay searchable", "unified-delay" in indexedKeys)
+    }
+
+    private fun assertNoQsTilePreferencesAction(element: org.w3c.dom.Element, label: String) {
+        val actions = element.getElementsByTagName("action")
+        for (i in 0 until actions.length) {
+            val action = (actions.item(i) as org.w3c.dom.Element)
+                .getAttributeNS("http://schemas.android.com/apk/res/android", "name")
+            assertNotEquals("$label must not declare QS_TILE_PREFERENCES", TileService.ACTION_QS_TILE_PREFERENCES, action)
+        }
+    }
+
+    private fun bindAdvancedPreferences(fragment: PreferenceFragmentCompat) {
+        val bindingsClass = Class.forName("com.mikubox.mihomo.core.MihomoPreferenceBindings")
+        val ctor = bindingsClass.getDeclaredConstructor(PreferenceFragmentCompat::class.java).apply {
+            isAccessible = true
+        }
+        val bindings = ctor.newInstance(fragment)
+        bindingsClass.getDeclaredMethod("bindAdvanced").apply { isAccessible = true }.invoke(bindings)
     }
 
     private fun parseManifestActivity(file: File, name: String): org.w3c.dom.Element? {

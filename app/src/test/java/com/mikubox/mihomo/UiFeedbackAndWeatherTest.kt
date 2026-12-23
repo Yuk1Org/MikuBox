@@ -682,9 +682,10 @@ class UiFeedbackAndWeatherTest {
                 }
             }
             val thrown = runCatching { readBytes.invoke(activity, hugeStream, limit) }.exceptionOrNull()
+            val cause = (thrown as? java.lang.reflect.InvocationTargetException)?.cause ?: thrown
             assertTrue(
-                "Expected IOException for oversize stream but got $thrown",
-                thrown?.cause is java.io.IOException && thrown.cause?.message?.contains("size limit") == true,
+                "Expected IOException for oversize stream but got $thrown; cause=$cause; stack=${cause?.stackTraceToString()}",
+                cause is java.io.IOException && cause.message?.contains("size limit") == true,
             )
             assertTrue("Read too many bytes: ${bytesRead.get()}", bytesRead.get() <= limit + 1L)
 

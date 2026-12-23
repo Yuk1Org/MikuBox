@@ -1,7 +1,7 @@
 # 10: Clean orphaned profile keys, fix ProxyGroups threading/streaming, description parser, and minor Go/core leaks
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 01
 
 ## What to build

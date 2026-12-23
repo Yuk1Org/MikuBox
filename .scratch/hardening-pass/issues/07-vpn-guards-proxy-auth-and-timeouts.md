@@ -1,7 +1,7 @@
 # 07: Harden VPN start/restart guards, proxy authentication, and probe timeouts
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 01
 
 ## What to build
@@ -16,10 +16,17 @@ Eliminate stuck `CONNECTING` states, stale-profile restart crashes, spurious res
 
 ## Acceptance criteria
 
-- [ ] Calling `MikuRayCoreBridge.restart()` when the MMKV selected profile ID no longer exists returns `false` without throwing.
-- [ ] Failing `MikuVpnService.start()` / `VpnController.startNow()` leaves `ConnectionStatus` at `DISCONNECTED` (never stuck on `CONNECTING`).
-- [ ] `VpnController.disconnect()` cancels any queued `pendingRestart` so a subsequent connect isn't bounced.
-- [ ] Local HTTP proxy requiring Basic `Proxy-Authorization` returns 200 (not 407) for proxied subscription updates and `currentNodeDelay` checks when credentials are configured.
-- [ ] A hanging HTTP endpoint does not hold `SpeedtestManager.getRemoteIPInfo` / connection test beyond the configured timeout window.
+- [x] Calling `MikuRayCoreBridge.restart()` when the MMKV selected profile ID no longer exists returns `false` without throwing and restores the mirror.
+- [x] Failing `MikuVpnService.start()` / `VpnController.startNow()` / `VpnRequestActivity` resets `ConnectionStatus` to `DISCONNECTED` only when `!MikuVpnService.running` (narrow platform catches, never clobbering an active tunnel).
+- [x] `VpnController.disconnect()` cancels any queued `pendingRestart` under `restartLock`, with dequeued-request identity check inside the Runnable.
+- [x] `MihomoSubscriptionUpdater.fetch()`, `MikuRayCoreBridge.currentNodeDelay()`, and `SpeedtestManager.fetchProbeContent()` use `OkHttpClient` with UTF-8 `proxyAuthenticator` (supporting colon-in-password and HTTPS `CONNECT` auth) without sending `Proxy-Authorization` to HTTPS origin servers.
+- [x] Hanging/drip-feed HTTP endpoints return within the configured probe/connection-test timeout window, and geoip responses are preferred inside the 600ms grace window over bare `api.ipify.org`.
 
 ## Comments
+
+- Two-axis review caught `HttpURLConnection` dropping `Proxy-Authorization` on HTTPS `CONNECT`, `Proxy-Authorization` leaking inside TLS tunnels to HTTPS origin servers, `restart()` cancellation race, unconditional `DISCONNECTED` resets, missing `finally` on `latch.countDown()`, and lingering test threads. All resolved in `3c809be`.
+
+## Answer
+
+Merged anonymously into `chore/setup-agent-skills` at `ea2b8d1` (commits `50c2e6d` + `3c809be`, both `Yuk1Org <admin@yuk1.org>`).
+Verified green after merge: `./gradlew :app:testDebugUnitTest --console=plain` (`BUILD SUCCESSFUL in 32s`, including `VpnGuardsAndAuthTest` 19/19 with real `SSLServerSocket` HTTPS `CONNECT` test) and `python3 tools/locale-coverage.py --ci` (`locale coverage OK`).

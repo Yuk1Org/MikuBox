@@ -1,7 +1,7 @@
 # 09: Fix wrong strings, silent failures, dialog leaks, Weather units, and version/link mismatches
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 05
 
 ## What to build

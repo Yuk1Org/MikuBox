@@ -2088,6 +2088,8 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         }
     }
 
+    private class FileSizeLimitException(message: String) : java.io.IOException(message)
+
     private fun readContentFromUri(uri: Uri) {
         try {
             val input = contentResolver.openInputStream(uri)
@@ -2098,7 +2100,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                 )
                 return
             }
-            val bytes = input.use { readBytesWithLimit(it, MAX_IMPORT_FILE_BYTES) }
+            val bytes = input.use { readBytesWithLimit(it, AppConfig.MAX_SUBSCRIPTION_BYTES) }
             if (bytes.isEmpty()) {
                 snackbarError(
                     getString(R.string.import_file_empty_or_unreadable),
@@ -2111,10 +2113,16 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             } else {
                 importBatchConfig(String(bytes, Charsets.UTF_8))
             }
+        } catch (e: FileSizeLimitException) {
+            LogUtil.e(AppConfig.TAG, "Selected file exceeds size limit", e)
+            snackbarError(
+                e.message?.takeIf { it.isNotBlank() } ?: getString(R.string.toast_config_file_invalid),
+                title = getString(R.string.title_alerter_error)
+            )
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
             snackbarError(
-                e.message?.takeIf { it.isNotBlank() } ?: getString(R.string.import_file_empty_or_unreadable),
+                getString(R.string.import_file_empty_or_unreadable),
                 title = getString(R.string.title_alerter_error)
             )
         }
@@ -2130,7 +2138,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             if (read == -1) break
             total += read
             if (total > maxBytes) {
-                throw java.io.IOException(
+                throw FileSizeLimitException(
                     "Import file exceeds size limit (${maxBytes / (1024 * 1024)} MiB)"
                 )
             }
@@ -2278,12 +2286,5 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         }
 
         super.onDestroy()
-    }
-
-    companion object {
-        // Matches MihomoSubscriptionUpdater.MAX_SUBSCRIPTION_BYTES (16 MiB);
-        // duplicated because :mikuray-ui cannot reference the :app module.
-        @androidx.annotation.VisibleForTesting
-        const val MAX_IMPORT_FILE_BYTES = 16L * 1024L * 1024L
     }
 }

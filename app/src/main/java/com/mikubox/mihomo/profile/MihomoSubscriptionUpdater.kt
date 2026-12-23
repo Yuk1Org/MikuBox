@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 /** Periodically updates native Mihomo subscription profiles, including after reboot. */
 object MihomoSubscriptionUpdater {
 
-    internal const val MAX_SUBSCRIPTION_BYTES = 16L * 1024L * 1024L
+    internal const val MAX_SUBSCRIPTION_BYTES = com.miku.ray.AppConfig.MAX_SUBSCRIPTION_BYTES
     private const val WORK_NAME = "mihomo-subscription-update"
     private const val CHANNEL_ID = "mihomo_subscription"
     private const val NOTIFICATION_ID = 2

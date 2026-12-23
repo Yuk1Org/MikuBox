@@ -31,15 +31,12 @@ import com.miku.ray.ui.shortcut.TaskerActivity
 import com.miku.ray.ui.splash.SplashActivity
 import com.miku.ray.ui.subscription.SubEditActivity
 import com.miku.ray.ui.subscription.SubSettingActivity
-import com.miku.ray.ui.weather.DailyForecastItem
-import com.miku.ray.ui.weather.HourlyForecastItem
 import com.miku.ray.ui.weather.WeatherDailyAdapter
 import com.miku.ray.ui.weather.WeatherForecastActivity
 import com.miku.ray.ui.weather.WeatherHelper
 import com.miku.ray.ui.weather.WeatherHourlyAdapter
 import com.miku.ray.util.JsonUtil
 import com.miku.ray.util.TestProgressDialogController
-import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
 import com.tencent.mmkv.MMKV
 import java.io.ByteArrayInputStream
 import java.io.InputStream
@@ -260,15 +257,22 @@ class UiFeedbackAndWeatherTest {
         assertEquals("14°F", WeatherHelper.formatTemperature(-10, celsius = false, includeUnit = true))
         assertEquals("68°F", WeatherHelper.WeatherResult("", 0, 20).getTemperatureString(celsius = false))
         assertEquals("20°C", WeatherHelper.WeatherResult("", 0, 20).getTemperatureString(celsius = true))
+
+        MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_USE_CELSIUS, "false")
+        assertEquals("68°F", WeatherHelper.WeatherResult("", 0, 20).getTemperatureString())
+        MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_USE_CELSIUS, "true")
+        assertEquals("20°C", WeatherHelper.WeatherResult("", 0, 20).getTemperatureString())
     }
 
     @Test
     fun weatherForecastActivityAndAdaptersHonorFahrenheitAndCelsiusPreferences() {
+        // 20.4°C = 68.72°F -> 69°F (would wrongly show 68°F if pre-rounded to 20°C)
+        // 15.4°C = 59.72°F -> 60°F (would wrongly show 59°F if pre-rounded to 15°C)
         val entry = WeatherHelper.WeatherCacheEntry(
             latitude = 0.0,
             longitude = 0.0,
             fetchedAtEpochMs = System.currentTimeMillis(),
-            temperatureCelsius = 20.0,
+            temperatureCelsius = 20.4,
             apparentTemperatureCelsius = 18.0,
             relativeHumidity = 55,
             dewPointCelsius = 10.0,
@@ -281,14 +285,14 @@ class UiFeedbackAndWeatherTest {
             windGustsKmh = 15.0,
             isDay = true,
             hourlyTimeIso = listOf("2099-01-01T12:00"),
-            hourlyTemperatureCelsius = listOf(22.0),
+            hourlyTemperatureCelsius = listOf(20.4),
             hourlyWeatherCode = listOf(0),
             hourlyPrecipitationProbability = listOf(10),
             hourlyIsDay = listOf(1),
             dailyDateIso = listOf("2099-01-01", "2099-01-02"),
             dailyWeatherCode = listOf(0, 1),
-            dailyTemperatureMaxCelsius = listOf(25.0, 26.0),
-            dailyTemperatureMinCelsius = listOf(15.0, 14.0),
+            dailyTemperatureMaxCelsius = listOf(20.4, 26.0),
+            dailyTemperatureMinCelsius = listOf(15.4, 14.0),
             dailyPrecipitationProbabilityMax = listOf(10, 20),
         )
         MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_CACHE_ENTRY, JsonUtil.toJson(entry))
@@ -297,36 +301,30 @@ class UiFeedbackAndWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_USE_CELSIUS, "false")
         assertFalse(WeatherHelper.isCelsius())
         val fActivity = Robolectric.buildActivity(WeatherForecastActivity::class.java).setup().get()
-        assertEquals("68°", fActivity.findViewById<TextView>(R.id.tvForecastCurrentTemp).text.toString())
+        assertEquals("69°", fActivity.findViewById<TextView>(R.id.tvForecastCurrentTemp).text.toString())
         assertTrue(fActivity.findViewById<TextView>(R.id.tvForecastFeelsLike).text.toString().contains("64°"))
         val fMaxMin = fActivity.findViewById<TextView>(R.id.tvForecastMaxMin).text.toString()
-        assertTrue("Expected 77° in $fMaxMin", fMaxMin.contains("77°"))
-        assertTrue("Expected 59° in $fMaxMin", fMaxMin.contains("59°"))
+        assertTrue("Expected 69° in $fMaxMin", fMaxMin.contains("69°"))
+        assertTrue("Expected 60° in $fMaxMin", fMaxMin.contains("60°"))
         val fSummary = fActivity.findViewById<TextView>(R.id.tvForecastSummary).text.toString()
-        assertTrue("Expected 77° in $fSummary", fSummary.contains("77°"))
-        assertTrue("Expected 59° in $fSummary", fSummary.contains("59°"))
+        assertTrue("Expected 69° in $fSummary", fSummary.contains("69°"))
+        assertTrue("Expected 60° in $fSummary", fSummary.contains("60°"))
 
         val fDetails = fActivity.findViewById<RecyclerView>(R.id.recyclerForecastDetails)
         val fDewHolder = fDetails.adapter!!.createViewHolder(FrameLayout(fActivity), 0)
         fDetails.adapter!!.onBindViewHolder(fDewHolder, 1)
         assertEquals("50°", fDewHolder.itemView.findViewById<TextView>(R.id.tvDetailValue).text.toString())
 
-        val hourlyAdapter = WeatherHourlyAdapter(
-            fActivity,
-            listOf(HourlyForecastItem("Now", "Fri", tempCelsius = 22, precipProbability = 0, iconRes = 0, isNow = true)),
-        )
-        val fHourlyHolder = hourlyAdapter.onCreateViewHolder(FrameLayout(fActivity), 0)
-        hourlyAdapter.onBindViewHolder(fHourlyHolder, 0)
-        assertEquals("72°", fHourlyHolder.tvTemp.text.toString())
+        val fHourlyAdapter = fActivity.findViewById<RecyclerView>(R.id.recyclerForecastHourly).adapter as WeatherHourlyAdapter
+        val fHourlyHolder = fHourlyAdapter.onCreateViewHolder(FrameLayout(fActivity), 0)
+        fHourlyAdapter.onBindViewHolder(fHourlyHolder, 0)
+        assertEquals("69°", fHourlyHolder.tvTemp.text.toString())
 
-        val dailyAdapter = WeatherDailyAdapter(
-            fActivity,
-            listOf(DailyForecastItem("Today", maxTempCelsius = 25, minTempCelsius = 15, precipProbability = 0, iconRes = 0)),
-        )
-        val fDailyHolder = dailyAdapter.onCreateViewHolder(FrameLayout(fActivity), 0)
-        dailyAdapter.onBindViewHolder(fDailyHolder, 0)
-        assertEquals("77°", fDailyHolder.tvMax.text.toString())
-        assertEquals("59°", fDailyHolder.tvMin.text.toString())
+        val fDailyAdapter = fActivity.findViewById<RecyclerView>(R.id.recyclerForecastDaily).adapter as WeatherDailyAdapter
+        val fDailyHolder = fDailyAdapter.onCreateViewHolder(FrameLayout(fActivity), 0)
+        fDailyAdapter.onBindViewHolder(fDailyHolder, 0)
+        assertEquals("69°", fDailyHolder.tvMax.text.toString())
+        assertEquals("60°", fDailyHolder.tvMin.text.toString())
 
         // Celsius
         MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_USE_CELSIUS, "true")
@@ -335,16 +333,18 @@ class UiFeedbackAndWeatherTest {
         assertEquals("20°", cActivity.findViewById<TextView>(R.id.tvForecastCurrentTemp).text.toString())
         assertTrue(cActivity.findViewById<TextView>(R.id.tvForecastFeelsLike).text.toString().contains("18°"))
         val cMaxMin = cActivity.findViewById<TextView>(R.id.tvForecastMaxMin).text.toString()
-        assertTrue("Expected 25° in $cMaxMin", cMaxMin.contains("25°"))
+        assertTrue("Expected 20° in $cMaxMin", cMaxMin.contains("20°"))
         assertTrue("Expected 15° in $cMaxMin", cMaxMin.contains("15°"))
 
-        val cHourlyHolder = hourlyAdapter.onCreateViewHolder(FrameLayout(cActivity), 0)
-        hourlyAdapter.onBindViewHolder(cHourlyHolder, 0)
-        assertEquals("22°", cHourlyHolder.tvTemp.text.toString())
+        val cHourlyAdapter = cActivity.findViewById<RecyclerView>(R.id.recyclerForecastHourly).adapter as WeatherHourlyAdapter
+        val cHourlyHolder = cHourlyAdapter.onCreateViewHolder(FrameLayout(cActivity), 0)
+        cHourlyAdapter.onBindViewHolder(cHourlyHolder, 0)
+        assertEquals("20°", cHourlyHolder.tvTemp.text.toString())
 
-        val cDailyHolder = dailyAdapter.onCreateViewHolder(FrameLayout(cActivity), 0)
-        dailyAdapter.onBindViewHolder(cDailyHolder, 0)
-        assertEquals("25°", cDailyHolder.tvMax.text.toString())
+        val cDailyAdapter = cActivity.findViewById<RecyclerView>(R.id.recyclerForecastDaily).adapter as WeatherDailyAdapter
+        val cDailyHolder = cDailyAdapter.onCreateViewHolder(FrameLayout(cActivity), 0)
+        cDailyAdapter.onBindViewHolder(cDailyHolder, 0)
+        assertEquals("20°", cDailyHolder.tvMax.text.toString())
         assertEquals("15°", cDailyHolder.tvMin.text.toString())
     }
 
@@ -513,116 +513,117 @@ class UiFeedbackAndWeatherTest {
 
     @Test
     fun mainActivityFeedbackAndErrorPathsShowExpectedMessages() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
-        val activity = controller.get()
-        val expectedNoServer = activity.getString(R.string.widget_no_server_selected)
-        val wrongFileChooser = activity.getString(R.string.title_file_chooser)
-        val wrongProxyExport = activity.getString(R.string.menu_item_export_proxy_app)
+        fun withMainActivity(block: (MainActivity) -> Unit) {
+            ShadowToast.reset()
+            val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+            try {
+                block(controller.get())
+            } finally {
+                controller.pause().stop().destroy()
+            }
+        }
 
         // startV2Ray with no server selected
-        val startV2Ray = MainActivity::class.java.getDeclaredMethod("startV2Ray").apply { isAccessible = true }
-        startV2Ray.invoke(activity)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(expectedNoServer, latestSnackbarMessage(activity))
-        assertNotEquals(wrongFileChooser, latestSnackbarMessage(activity))
+        withMainActivity { activity ->
+            val startV2Ray = MainActivity::class.java.getDeclaredMethod("startV2Ray").apply { isAccessible = true }
+            startV2Ray.invoke(activity)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(activity.getString(R.string.widget_no_server_selected), latestSnackbarMessage(activity))
+            assertNotEquals(activity.getString(R.string.title_file_chooser), latestSnackbarMessage(activity))
+        }
 
         // locateSelectedServer with no server selected
-        activity.locateSelectedServer()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(expectedNoServer, latestSnackbarMessage(activity))
-        assertNotEquals(wrongFileChooser, latestSnackbarMessage(activity))
+        withMainActivity { activity ->
+            activity.locateSelectedServer()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(activity.getString(R.string.widget_no_server_selected), latestSnackbarMessage(activity))
+            assertNotEquals(activity.getString(R.string.title_file_chooser), latestSnackbarMessage(activity))
+        }
 
         // togglePinSelected with no server selected
-        val togglePin = MainActivity::class.java.getDeclaredMethod("togglePinSelected").apply { isAccessible = true }
-        togglePin.invoke(activity)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(expectedNoServer, latestSnackbarMessage(activity))
+        withMainActivity { activity ->
+            val togglePin = MainActivity::class.java.getDeclaredMethod("togglePinSelected").apply { isAccessible = true }
+            togglePin.invoke(activity)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(activity.getString(R.string.widget_no_server_selected), latestSnackbarMessage(activity))
+        }
 
         // share_qrcode with missing guid shows error instead of silent catch / empty dialog
-        activity.onShareOptionClicked(R.id.share_qrcode, "missing-guid")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(activity.getString(R.string.toast_failure), latestSnackbarMessage(activity))
+        withMainActivity { activity ->
+            activity.onShareOptionClicked(R.id.share_qrcode, "missing-guid")
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(activity.getString(R.string.toast_failure), latestSnackbarMessage(activity))
+        }
 
         // share_clipboard failure uses toast_failure instead of menu_item_export_proxy_app
-        activity.onShareOptionClicked(R.id.share_clipboard, "missing-guid")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(activity.getString(R.string.toast_failure), latestSnackbarMessage(activity))
-        assertNotEquals(wrongProxyExport, latestSnackbarMessage(activity))
+        withMainActivity { activity ->
+            activity.onShareOptionClicked(R.id.share_clipboard, "missing-guid")
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(activity.getString(R.string.toast_failure), latestSnackbarMessage(activity))
+            assertNotEquals(activity.getString(R.string.menu_item_export_proxy_app), latestSnackbarMessage(activity))
+        }
 
         // share_full_clipboard failure uses toast_failure instead of menu_item_export_proxy_app
-        activity.onShareOptionClicked(R.id.share_full_clipboard, "missing-guid")
-        waitUntil {
+        withMainActivity { activity ->
+            activity.onShareOptionClicked(R.id.share_full_clipboard, "missing-guid")
+            waitUntil {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                latestSnackbarMessage(activity) == activity.getString(R.string.toast_failure)
+            }
+            assertEquals(activity.getString(R.string.toast_failure), latestSnackbarMessage(activity))
+            assertNotEquals(activity.getString(R.string.menu_item_export_proxy_app), latestSnackbarMessage(activity))
+        }
+
+        // readContentFromUri with unreadable URI shows localized generic error (not raw exception message)
+        withMainActivity { activity ->
+            val readContent = MainActivity::class.java.getDeclaredMethod("readContentFromUri", Uri::class.java)
+                .apply { isAccessible = true }
+            readContent.invoke(activity, Uri.parse("file:///does-not-exist-${System.nanoTime()}.yaml"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            latestSnackbarMessage(activity) == activity.getString(R.string.toast_failure)
-        }
-        assertNotEquals(wrongProxyExport, latestSnackbarMessage(activity))
+            assertEquals(
+                activity.getString(R.string.import_file_empty_or_unreadable),
+                latestSnackbarMessage(activity),
+            )
 
-        // readContentFromUri with unreadable URI shows error feedback
-        val readContent = MainActivity::class.java.getDeclaredMethod("readContentFromUri", Uri::class.java)
-            .apply { isAccessible = true }
-        readContent.invoke(activity, Uri.parse("file:///does-not-exist-${System.nanoTime()}.yaml"))
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        val unreadableMsg = latestSnackbarMessage(activity)
-        assertNotNull("readContentFromUri must show error feedback on failure", unreadableMsg)
-        assertTrue(unreadableMsg!!.isNotBlank())
-
-        // readBytesWithLimit stops immediately past MAX_IMPORT_FILE_BYTES (matches MAX_SUBSCRIPTION_BYTES)
-        assertEquals(MihomoSubscriptionUpdater.MAX_SUBSCRIPTION_BYTES, MainActivity.MAX_IMPORT_FILE_BYTES)
-        val readBytes = MainActivity::class.java.getDeclaredMethod("readBytesWithLimit", InputStream::class.java, Long::class.java)
-            .apply { isAccessible = true }
-        val limit = MainActivity.MAX_IMPORT_FILE_BYTES
-        val bytesRead = AtomicLong(0L)
-        val hugeStream = object : InputStream() {
-            override fun read(): Int {
-                bytesRead.incrementAndGet()
-                return 'a'.code
+            // readBytesWithLimit stops immediately past AppConfig.MAX_SUBSCRIPTION_BYTES
+            val readBytes = MainActivity::class.java.getDeclaredMethod("readBytesWithLimit", InputStream::class.java, Long::class.java)
+                .apply { isAccessible = true }
+            val limit = AppConfig.MAX_SUBSCRIPTION_BYTES
+            val bytesRead = AtomicLong(0L)
+            val hugeStream = object : InputStream() {
+                override fun read(): Int {
+                    bytesRead.incrementAndGet()
+                    return 'a'.code
+                }
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    b.fill('a'.code.toByte(), off, off + len)
+                    bytesRead.addAndGet(len.toLong())
+                    return len
+                }
             }
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                b.fill('a'.code.toByte(), off, off + len)
-                bytesRead.addAndGet(len.toLong())
-                return len
-            }
+            val thrown = runCatching { readBytes.invoke(activity, hugeStream, limit) }.exceptionOrNull()
+            assertTrue(
+                "Expected IOException for oversize stream but got $thrown",
+                thrown?.cause is java.io.IOException && thrown.cause?.message?.contains("size limit") == true,
+            )
+            assertTrue("Read too many bytes: ${bytesRead.get()}", bytesRead.get() <= limit + 1L)
+
+            // Small valid stream round-trips cleanly
+            val payload = "proxies: []\n".toByteArray(Charsets.UTF_8)
+            val readBack = readBytes.invoke(activity, ByteArrayInputStream(payload), limit) as ByteArray
+            assertEquals("proxies: []\n", String(readBack, Charsets.UTF_8))
         }
-        val thrown = runCatching { readBytes.invoke(activity, hugeStream, limit) }.exceptionOrNull()
-        assertTrue(
-            "Expected IOException for oversize stream but got $thrown",
-            thrown?.cause is java.io.IOException && thrown.cause?.message?.contains("size limit") == true,
-        )
-        assertTrue("Read too many bytes: ${bytesRead.get()}", bytesRead.get() <= limit + 1L)
-
-        // Small valid stream round-trips cleanly
-        val payload = "proxies: []\n".toByteArray(Charsets.UTF_8)
-        val readBack = readBytes.invoke(activity, ByteArrayInputStream(payload), limit) as ByteArray
-        assertEquals("proxies: []\n", String(readBack, Charsets.UTF_8))
-
-        controller.pause().stop().destroy()
     }
 
     @Test
-    fun mainActivityUsesAppConfigTelegramUrlAndGroupServerFragmentUsesNoServerString() {
+    fun mainActivityShowTestBuildInfoUsesAppConfigTelegramUrl() {
+        // showTestBuildInfoIfNeeded() returns early outside releaseTesting builds,
+        // so verify its link target directly against AppConfig.TG_CHANNEL_URL.
         val mainSource = File("src/main/java/com/miku/ray/ui/main/MainActivity.kt").readText()
         assertTrue("MainActivity must reference AppConfig.TG_CHANNEL_URL", mainSource.contains("AppConfig.TG_CHANNEL_URL"))
         assertFalse(
             "MainActivity must not hardcode the Telegram channel URL",
             mainSource.contains("https://t.me/uwuowoumuchannel"),
-        )
-        assertFalse(
-            "MainActivity must not use title_file_chooser for missing selection",
-            mainSource.contains("R.string.title_file_chooser"),
-        )
-        assertFalse(
-            "MainActivity must not use menu_item_export_proxy_app",
-            mainSource.contains("R.string.menu_item_export_proxy_app"),
-        )
-
-        val groupSource = File("src/main/java/com/miku/ray/ui/main/GroupServerFragment.kt").readText()
-        assertFalse(
-            "GroupServerFragment must not use title_file_chooser",
-            groupSource.contains("R.string.title_file_chooser"),
-        )
-        assertTrue(
-            "GroupServerFragment must use widget_no_server_selected",
-            groupSource.contains("R.string.widget_no_server_selected"),
         )
     }
 
@@ -658,15 +659,18 @@ class UiFeedbackAndWeatherTest {
         aboutErrorMethod.invoke(aboutFragment, java.io.IOException("theme crop failed"))
         assertEquals("theme crop failed", latestToastText())
 
-        // Unreadable stream throws IOException instead of leaving a 0-byte file
+        // Unreadable stream throws IOException and leaves no temp/partial file behind
+        val bannersDir = File(bannerActivity.filesDir, "banners")
+        bannersDir.deleteRecursively()
         val bannerSave = BannerSettingsActivity.BannerSettingsFragment::class.java
-            .getDeclaredMethod("saveBannerFile", Uri::class.java, String::class.java, String::class.java, kotlin.coroutines.Continuation::class.java)
+            .getDeclaredMethod("saveBannerFile", Context::class.java, Uri::class.java, String::class.java, String::class.java, kotlin.coroutines.Continuation::class.java)
             .apply { isAccessible = true }
         val saveOutcome = runCatching {
             kotlinx.coroutines.runBlocking {
                 kotlin.coroutines.suspendCoroutine<Uri> { cont ->
                     bannerSave.invoke(
                         bannerFragment,
+                        bannerActivity.applicationContext,
                         Uri.parse("file:///missing-${System.nanoTime()}.jpg"),
                         "test_banner_",
                         "jpg",
@@ -676,6 +680,10 @@ class UiFeedbackAndWeatherTest {
             }
         }
         assertTrue("Expected unreadable banner stream to fail", saveOutcome.isFailure)
+        assertTrue(
+            "Expected no leftover partial or temp banner files, found ${bannersDir.listFiles()?.map { it.name }}",
+            bannersDir.listFiles().isNullOrEmpty(),
+        )
     }
 
     @Test

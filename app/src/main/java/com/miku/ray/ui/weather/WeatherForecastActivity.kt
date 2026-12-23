@@ -31,7 +31,7 @@ data class DetailItem(
 data class HourlyForecastItem(
     val timeLabel: String,
     val dayLabel: String,
-    val tempCelsius: Int,
+    val tempCelsius: Double,
     val precipProbability: Int,
     val iconRes: Int,
     val isNow: Boolean
@@ -39,8 +39,8 @@ data class HourlyForecastItem(
 
 data class DailyForecastItem(
     val weekdayLabel: String,
-    val maxTempCelsius: Int,
-    val minTempCelsius: Int,
+    val maxTempCelsius: Double,
+    val minTempCelsius: Double,
     val precipProbability: Int,
     val iconRes: Int
 )
@@ -341,7 +341,7 @@ class WeatherForecastActivity : BaseActivity() {
                     date?.let { timeFmt.format(it) } ?: ""
                 },
                 dayLabel = date?.let { dayFmt.format(it) } ?: "",
-                tempCelsius = Math.round(temp).toInt(),
+                tempCelsius = temp,
                 precipProbability = precip,
                 iconRes = WeatherHelper.iconResForCode(code, isDay),
                 isNow = i == startIndex
@@ -376,8 +376,8 @@ class WeatherForecastActivity : BaseActivity() {
 
             DailyForecastItem(
                 weekdayLabel = weekdayLabel,
-                maxTempCelsius = Math.round(max).toInt(),
-                minTempCelsius = Math.round(min).toInt(),
+                maxTempCelsius = max,
+                minTempCelsius = min,
                 precipProbability = precip,
                 iconRes = WeatherHelper.iconResForCode(code, true)
             )

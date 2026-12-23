@@ -76,7 +76,7 @@ object WeatherHelper {
         val iconRes: Int,
         val tempCelsius: Int
     ) {
-        fun getTemperatureString(celsius: Boolean = isDefaultCelsius()): String =
+        fun getTemperatureString(celsius: Boolean = isCelsius()): String =
             formatTemperature(tempCelsius, celsius, includeUnit = true)
     }
 

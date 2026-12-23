@@ -277,19 +277,20 @@ class PerAppProxyActivity : BaseActivity() {
             val proxyApps = content.ifEmpty { Utils.readTextFromAssets(v2RayApplication, "proxy_package_name") }
             if (proxyApps.isEmpty()) return false
 
-            viewModel.clear()
             val isBypassMode = binding.chipBypassApps.isChecked
-
-            apps.forEach { app ->
+            val matchedPackages = apps.mapNotNull { app ->
                 val inList = inProxyApps(proxyApps, app.packageName, force)
-                if (isBypassMode) {
-                    if (!inList) viewModel.add(app.packageName)
-                } else {
-                    if (inList) viewModel.add(app.packageName)
-                }
+                val shouldSelect = if (isBypassMode) !inList else inList
+                if (shouldSelect) app.packageName else null
+            }
+
+            viewModel.clear()
+            if (matchedPackages.isNotEmpty()) {
+                viewModel.addAll(matchedPackages)
             }
             refreshData()
         } catch (e: Exception) {
+            LogUtil.e(ANG_PACKAGE, "Error applying proxy app list", e)
             return false
         }
         return true

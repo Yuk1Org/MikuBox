@@ -1,6 +1,7 @@
 package com.miku.ray.ui.preference.activity
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
 import android.graphics.Color
@@ -44,6 +45,7 @@ import com.miku.ray.util.BannerColorExtractor
 import com.miku.ray.util.SelectedProfileBannerController
 import com.miku.ray.util.showBlur
 import com.yalantis.ucrop.UCrop
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,18 +123,22 @@ class BannerSettingsActivity : BaseActivity() {
                     showImageError()
                     return@registerForActivityResult
                 }
+                val appContext = requireContext().applicationContext
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI)
-                        val savedUri = saveBannerFile(cacheUri, "home_banner_")
-                        deleteOldFile(oldUri)
+                        val savedUri = saveBannerFile(appContext, cacheUri, "home_banner_")
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_HOME_BANNER_URI, savedUri.toString())
-                        if (!isAdded) return@launch
-                        SettingsManager.preloadBanner(requireContext(), savedUri.toString())
-
+                        if (oldUri != savedUri.toString()) {
+                            deleteOldFile(appContext, oldUri)
+                        }
+                        SettingsManager.preloadBanner(appContext, savedUri.toString())
+                        if (!isUiAlive()) return@launch
                         extractAndSaveBannerColor(savedUri)
                         broadcastHomeBannerChanged()
                         requireContext().toastSuccess(getString(R.string.home_banner_updated))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         showImageError(e)
                     }
@@ -149,16 +155,21 @@ class BannerSettingsActivity : BaseActivity() {
                     showImageError()
                     return@registerForActivityResult
                 }
+                val appContext = requireContext().applicationContext
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_PROFILE_BANNER_URI)
-                        val savedUri = saveBannerFile(cacheUri, "profile_banner_")
-                        deleteOldFile(oldUri)
+                        val savedUri = saveBannerFile(appContext, cacheUri, "profile_banner_")
                         MmkvManager.encodeSettings(AppConfig.PREF_PROFILE_BANNER_URI, savedUri.toString())
-                        if (!isAdded) return@launch
-                        SettingsManager.preloadBanner(requireContext(), savedUri.toString())
+                        if (oldUri != savedUri.toString()) {
+                            deleteOldFile(appContext, oldUri)
+                        }
+                        SettingsManager.preloadBanner(appContext, savedUri.toString())
+                        if (!isUiAlive()) return@launch
                         broadcastProfileChanged()
                         requireContext().toastSuccess(getString(R.string.custom_banner_profile_set))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         showImageError(e)
                     }
@@ -175,15 +186,20 @@ class BannerSettingsActivity : BaseActivity() {
                     showImageError()
                     return@registerForActivityResult
                 }
+                val appContext = requireContext().applicationContext
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_SHEET_BANNER_URI)
-                        val savedUri = saveBannerFile(cacheUri, "sheet_banner_")
-                        deleteOldFile(oldUri)
+                        val savedUri = saveBannerFile(appContext, cacheUri, "sheet_banner_")
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_SHEET_BANNER_URI, savedUri.toString())
-                        if (!isAdded) return@launch
-                        SettingsManager.preloadBanner(requireContext(), savedUri.toString())
+                        if (oldUri != savedUri.toString()) {
+                            deleteOldFile(appContext, oldUri)
+                        }
+                        SettingsManager.preloadBanner(appContext, savedUri.toString())
+                        if (!isUiAlive()) return@launch
                         requireContext().toastSuccess(getString(R.string.sheet_banner_updated))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         showImageError(e)
                     }
@@ -200,17 +216,22 @@ class BannerSettingsActivity : BaseActivity() {
                     showImageError()
                     return@registerForActivityResult
                 }
+                val appContext = requireContext().applicationContext
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_SELECTED_BANNER_URI)
-                        val savedUri = saveBannerFile(cacheUri, "selected_banner_")
-                        deleteOldFile(oldUri)
+                        val savedUri = saveBannerFile(appContext, cacheUri, "selected_banner_")
                         MmkvManager.encodeSettings(AppConfig.PREF_SELECTED_BANNER_URI, savedUri.toString())
-                        if (!isAdded) return@launch
-                        SettingsManager.preloadBanner(requireContext(), savedUri.toString())
+                        if (oldUri != savedUri.toString()) {
+                            deleteOldFile(appContext, oldUri)
+                        }
+                        SettingsManager.preloadBanner(appContext, savedUri.toString())
+                        if (!isUiAlive()) return@launch
                         updateIndicatorStyleEnabledState()
                         broadcastSelectedBannerChanged()
                         requireContext().toastSuccess(getString(R.string.selected_banner_updated))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         showImageError(e)
                     }
@@ -584,8 +605,12 @@ class BannerSettingsActivity : BaseActivity() {
             return path.lowercase().endsWith(".gif")
         }
 
+        private fun isUiAlive(): Boolean =
+            isAdded && activity?.let { !it.isFinishing && !it.isDestroyed } == true
+
         private fun showImageError(error: Throwable? = null) {
             if (error != null) LogUtil.e(AppConfig.TAG, "Failed to update banner image", error)
+            if (!isUiAlive()) return
             val ctx = context ?: return
             val message = error?.message?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.toast_failure)
             ctx.toastError(message)
@@ -597,15 +622,20 @@ class BannerSettingsActivity : BaseActivity() {
             fileNamePrefix: String,
             onSuccess: (Uri) -> Unit
         ) {
+            val appContext = requireContext().applicationContext
             lifecycleScope.launch {
                 try {
                     val oldUri = MmkvManager.decodeSettingsString(prefKey)
-                    val savedUri = saveBannerFile(sourceUri, fileNamePrefix, ext = "gif")
-                    deleteOldFile(oldUri)
+                    val savedUri = saveBannerFile(appContext, sourceUri, fileNamePrefix, ext = "gif")
                     MmkvManager.encodeSettings(prefKey, savedUri.toString())
-                    if (!isAdded) return@launch
-                    SettingsManager.preloadBanner(requireContext(), savedUri.toString())
+                    if (oldUri != savedUri.toString()) {
+                        deleteOldFile(appContext, oldUri)
+                    }
+                    SettingsManager.preloadBanner(appContext, savedUri.toString())
+                    if (!isUiAlive()) return@launch
                     onSuccess(savedUri)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     showImageError(e)
                 }
@@ -613,32 +643,51 @@ class BannerSettingsActivity : BaseActivity() {
         }
 
         @Throws(IOException::class)
-        private suspend fun saveBannerFile(sourceUri: Uri, fileNamePrefix: String, ext: String = "jpg"): Uri = withContext(Dispatchers.IO) {
-            val ctx = requireContext()
-            val bannersDir = File(ctx.filesDir, "banners").apply { mkdirs() }
+        private suspend fun saveBannerFile(context: Context, sourceUri: Uri, fileNamePrefix: String, ext: String = "jpg"): Uri = withContext(Dispatchers.IO) {
+            val bannersDir = File(context.filesDir, "banners").apply { mkdirs() }
             val destFile = File(bannersDir, "${fileNamePrefix}${System.currentTimeMillis()}.$ext")
-            ctx.contentResolver.openInputStream(sourceUri)?.use { input ->
-                destFile.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IOException("Unable to open image stream")
+            val tempFile = File(bannersDir, "${destFile.name}.tmp")
+            try {
+                val input = context.contentResolver.openInputStream(sourceUri)
+                    ?: throw IOException("Unable to open image stream")
+                input.use { stream ->
+                    tempFile.outputStream().use { output -> stream.copyTo(output) }
+                }
+                if (!tempFile.renameTo(destFile)) {
+                    throw IOException("Failed to finalize banner image")
+                }
+            } finally {
+                if (tempFile.exists()) {
+                    tempFile.delete()
+                }
+            }
             try {
                 if (sourceUri.scheme == "file") {
-                    val tempFile = File(sourceUri.path!!)
-                    if (tempFile.exists() && tempFile.absolutePath.contains(ctx.cacheDir.absolutePath)) {
-                        tempFile.delete()
+                    val srcPath = sourceUri.path
+                    if (srcPath != null) {
+                        val srcFile = File(srcPath)
+                        if (srcFile.exists() && srcFile.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator)) {
+                            srcFile.delete()
+                        }
                     }
                 }
             } catch (_: Exception) {}
             return@withContext Uri.fromFile(destFile)
         }
 
-        private suspend fun deleteOldFile(uriString: String?) = withContext(Dispatchers.IO) {
+        private suspend fun deleteOldFile(uriString: String?) {
+            val appContext = context?.applicationContext ?: return
+            deleteOldFile(appContext, uriString)
+        }
+
+        private suspend fun deleteOldFile(context: Context, uriString: String?) = withContext(Dispatchers.IO) {
             if (uriString.isNullOrEmpty()) return@withContext
             try {
                 val uri = Uri.parse(uriString)
                 if (uri.scheme == "file") {
-                    File(uri.path!!).takeIf { it.exists() }?.delete()
+                    uri.path?.let { File(it).takeIf(File::exists)?.delete() }
                 } else {
-                    try { requireContext().contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                    try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
                 }
             } catch (_: Exception) {}
         }

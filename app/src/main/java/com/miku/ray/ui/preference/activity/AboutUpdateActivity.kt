@@ -1,6 +1,7 @@
 package com.miku.ray.ui.preference.activity
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -31,6 +32,7 @@ import com.miku.ray.ui.preference.SearchPreferenceHighlighter
 import com.miku.ray.util.AppNameHelper
 import com.miku.ray.util.showBlur
 import com.yalantis.ucrop.UCrop
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,16 +70,21 @@ class AboutUpdateActivity : BaseActivity() {
                     showImageError()
                     return@registerForActivityResult
                 }
+                val appContext = requireContext().applicationContext
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_THEME_BANNER_URI)
-                        val savedUri = saveBannerFile(cacheUri, "theme_banner_")
-                        deleteOldFile(oldUri)
+                        val savedUri = saveBannerFile(appContext, cacheUri, "theme_banner_")
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_THEME_BANNER_URI, savedUri.toString())
-                        if (!isAdded) return@launch
-                        SettingsManager.preloadBanner(requireContext(), savedUri.toString())
+                        if (oldUri != savedUri.toString()) {
+                            deleteOldFile(appContext, oldUri)
+                        }
+                        SettingsManager.preloadBanner(appContext, savedUri.toString())
+                        if (!isUiAlive()) return@launch
                         navigateCheckUpdate?.refresh()
                         requireContext().toastSuccess(getString(R.string.theme_banner_updated))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         showImageError(e)
                     }
@@ -166,40 +173,63 @@ class AboutUpdateActivity : BaseActivity() {
             cropThemeBannerImage.launch(uCrop.getIntent(requireContext()))
         }
 
+        private fun isUiAlive(): Boolean =
+            isAdded && activity?.let { !it.isFinishing && !it.isDestroyed } == true
+
         private fun showImageError(error: Throwable? = null) {
             if (error != null) LogUtil.e(AppConfig.TAG, "Failed to update theme banner image", error)
+            if (!isUiAlive()) return
             val ctx = context ?: return
             val message = error?.message?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.toast_failure)
             ctx.toastError(message)
         }
 
         @Throws(IOException::class)
-        private suspend fun saveBannerFile(sourceUri: Uri, fileNamePrefix: String, ext: String = "jpg"): Uri = withContext(Dispatchers.IO) {
-            val ctx = requireContext()
-            val bannersDir = File(ctx.filesDir, "banners").apply { mkdirs() }
+        private suspend fun saveBannerFile(context: Context, sourceUri: Uri, fileNamePrefix: String, ext: String = "jpg"): Uri = withContext(Dispatchers.IO) {
+            val bannersDir = File(context.filesDir, "banners").apply { mkdirs() }
             val destFile = File(bannersDir, "${fileNamePrefix}${System.currentTimeMillis()}.$ext")
-            ctx.contentResolver.openInputStream(sourceUri)?.use { input ->
-                destFile.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IOException("Unable to open image stream")
+            val tempFile = File(bannersDir, "${destFile.name}.tmp")
+            try {
+                val input = context.contentResolver.openInputStream(sourceUri)
+                    ?: throw IOException("Unable to open image stream")
+                input.use { stream ->
+                    tempFile.outputStream().use { output -> stream.copyTo(output) }
+                }
+                if (!tempFile.renameTo(destFile)) {
+                    throw IOException("Failed to finalize banner image")
+                }
+            } finally {
+                if (tempFile.exists()) {
+                    tempFile.delete()
+                }
+            }
             try {
                 if (sourceUri.scheme == "file") {
-                    val tempFile = File(sourceUri.path!!)
-                    if (tempFile.exists() && tempFile.absolutePath.contains(ctx.cacheDir.absolutePath)) {
-                        tempFile.delete()
+                    val srcPath = sourceUri.path
+                    if (srcPath != null) {
+                        val srcFile = File(srcPath)
+                        if (srcFile.exists() && srcFile.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator)) {
+                            srcFile.delete()
+                        }
                     }
                 }
             } catch (_: Exception) {}
             return@withContext Uri.fromFile(destFile)
         }
 
-        private suspend fun deleteOldFile(uriString: String?) = withContext(Dispatchers.IO) {
+        private suspend fun deleteOldFile(uriString: String?) {
+            val appContext = context?.applicationContext ?: return
+            deleteOldFile(appContext, uriString)
+        }
+
+        private suspend fun deleteOldFile(context: Context, uriString: String?) = withContext(Dispatchers.IO) {
             if (uriString.isNullOrEmpty()) return@withContext
             try {
                 val uri = Uri.parse(uriString)
                 if (uri.scheme == "file") {
-                    File(uri.path!!).takeIf { it.exists() }?.delete()
+                    uri.path?.let { File(it).takeIf(File::exists)?.delete() }
                 } else {
-                    try { requireContext().contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                    try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
                 }
             } catch (_: Exception) {}
         }

@@ -45,6 +45,7 @@ object AppConfig {
     const val PREF_FRAGMENT_MAXSPLIT = "pref_fragment_maxsplit"
     const val SUBSCRIPTION_UPDATE_TASK_NAME = "subscription_updater"
     const val SUBSCRIPTION_MIN_INTERVAL_MINUTES = 15L
+    const val MAX_SUBSCRIPTION_BYTES = 16L * 1024L * 1024L
     const val PREF_SPEED_ENABLED = "pref_speed_enabled"
     const val PREF_HIDE_DIRECT_TRAFFIC_NOTIFICATION = "pref_hide_direct_traffic_notification"
     const val PREF_SHOW_GROUP_NAME_NOTIFICATION = "pref_show_group_name_notification"

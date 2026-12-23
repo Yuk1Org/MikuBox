@@ -427,6 +427,38 @@ kotlin {
     }
 }
 
+// Robolectric fetches its android-all-instrumented SDK jars from Maven Central
+// at test runtime by default, which makes CI depend on an uncached network
+// download. Resolve them through Gradle and point Robolectric at the local
+// copies so unit tests run fully offline.
+// Each Android SDK version is its own detached configuration because Gradle's
+// normal conflict resolution would keep only the highest version of the same
+// org.robolectric:android-all-instrumented module.
+val robolectricSdkConfigurations = listOf(
+    "9-robolectric-4913185-2-i7",
+    "10-robolectric-5803371-i7",
+    "12-robolectric-7732740-i7",
+    "15-robolectric-12650502-i7",
+).map { version ->
+    configurations.detachedConfiguration(
+        dependencies.create("org.robolectric:android-all-instrumented:$version"),
+    ).apply { isTransitive = false }
+}
+
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+
+tasks.register<Copy>("copyRobolectricSdkJars") {
+    doFirst { delete(robolectricSdkDir) }
+    robolectricSdkConfigurations.forEach { from(it) }
+    into(robolectricSdkDir)
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn("copyRobolectricSdkJars")
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")

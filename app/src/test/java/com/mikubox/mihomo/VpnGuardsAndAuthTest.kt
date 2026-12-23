@@ -416,7 +416,7 @@ class VpnGuardsAndAuthTest {
                 val clientThread = Thread {
                     try {
                         socket.use { sock ->
-                            sock.soTimeout = 5_000
+                            sock.soTimeout = 10_000
                             val input = sock.getInputStream()
                             val out = sock.getOutputStream()
                             val lines = readHttpHeaderBlock(input) ?: return@use
@@ -446,16 +446,24 @@ class VpnGuardsAndAuthTest {
                                 }
                                 return@use
                             }
+                            // The tunneled TLS handshake and HTTP exchange are
+                            // bounded by OkHttp's own timeouts; a short socket
+                            // timeout here can abort them under a slow CI runner.
+                            sock.soTimeout = 0
                             val upstream = Socket("127.0.0.1", tunnelTargetPort)
                             activeSockets.add(upstream)
                             try {
                                 upstream.use { target ->
-                                    val t1 = Thread { pipeBytes(input, target.getOutputStream()) }.apply {
+                                    val clientToOrigin = Thread {
+                                        pipeBytes(input, target.getOutputStream())
+                                        runCatching { target.shutdownOutput() }
+                                    }.apply {
                                         isDaemon = true
                                         start()
                                     }
                                     pipeBytes(target.getInputStream(), out)
-                                    t1.join(1_000)
+                                    runCatching { sock.shutdownOutput() }
+                                    clientToOrigin.join(5_000)
                                 }
                             } finally {
                                 activeSockets.remove(upstream)
@@ -855,29 +863,37 @@ class VpnGuardsAndAuthTest {
         val originServer = sslContext.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         val originSawProxyAuth = AtomicBoolean(false)
         val originHandled = CountDownLatch(1)
+        val originError = AtomicReference<Throwable?>(null)
         val originWorker = Thread {
-            try {
-                originServer.accept().use { sock ->
-                    val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
-                    if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
-                        originSawProxyAuth.set(true)
-                    }
-                    val body = yaml.toByteArray(Charsets.UTF_8)
-                    val out = sock.getOutputStream()
-                    out.write(
-                        (
-                            "HTTP/1.1 200 OK\r\n" +
-                                "Content-Type: text/plain; charset=utf-8\r\n" +
-                                "Content-Length: ${body.size}\r\n" +
-                                "Connection: close\r\n\r\n"
-                            ).toByteArray(Charsets.ISO_8859_1),
-                    )
-                    out.write(body)
-                    out.flush()
-                    originHandled.countDown()
+            while (!originServer.isClosed) {
+                val accepted = try {
+                    originServer.accept()
+                } catch (_: IOException) {
+                    break
                 }
-            } catch (_: IOException) {
-                // teardown
+                try {
+                    accepted.use { sock ->
+                        val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
+                        if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
+                            originSawProxyAuth.set(true)
+                        }
+                        val body = yaml.toByteArray(Charsets.UTF_8)
+                        val out = sock.getOutputStream()
+                        out.write(
+                            (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: text/plain; charset=utf-8\r\n" +
+                                    "Content-Length: ${body.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.write(body)
+                        out.flush()
+                        originHandled.countDown()
+                    }
+                } catch (error: IOException) {
+                    originError.compareAndSet(null, error)
+                }
             }
         }.apply {
             isDaemon = true
@@ -890,12 +906,17 @@ class VpnGuardsAndAuthTest {
                     .sslSocketFactory(sslContext.socketFactory, trustManager)
                     .build()
 
-                val fetched = MihomoSubscriptionUpdater.fetch(
-                    context = context,
-                    initialUrl = "https://127.0.0.1:${originServer.localPort}/config.yaml",
-                    throughProxy = true,
-                    baseClient = tlsClient,
-                )
+                val fetched = try {
+                    MihomoSubscriptionUpdater.fetch(
+                        context = context,
+                        initialUrl = "https://127.0.0.1:${originServer.localPort}/config.yaml",
+                        throughProxy = true,
+                        baseClient = tlsClient,
+                    )
+                } catch (error: IOException) {
+                    originError.get()?.let(error::addSuppressed)
+                    throw error
+                }
 
                 assertEquals(yaml, fetched)
                 assertTrue("Origin must have handled TLS request", originHandled.await(3, TimeUnit.SECONDS))

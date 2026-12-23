@@ -837,9 +837,9 @@ object MmkvManager {
         assetStorage.remove(assetid)
     }
 
-    fun encodeAsset(assetid: String, assetItem: AssetUrlItem) {
+    fun encodeAsset(assetid: String, assetItem: AssetUrlItem): Boolean {
         val key = assetid.ifBlank { Utils.getUuid() }
-        assetStorage.encode(key, JsonUtil.toJson(assetItem))
+        return assetStorage.encode(key, JsonUtil.toJson(assetItem))
     }
 
     fun decodeAsset(assetid: String): AssetUrlItem? {

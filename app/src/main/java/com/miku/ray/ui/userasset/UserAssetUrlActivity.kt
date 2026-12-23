@@ -83,6 +83,13 @@ class UserAssetUrlActivity : BaseActivity() {
             )
             return false
         }
+        if (existingItem?.locked == true || (existingItem == null && UserAssetViewModel.isBuiltInGeoAssetName(safeRemarks))) {
+            snackbarError(
+                getString(R.string.toast_action_not_allowed),
+                title = getString(R.string.title_alerter_error)
+            )
+            return false
+        }
 
         val url = binding.etUrl.text?.toString().orEmpty().trim()
         if (TextUtils.isEmpty(url)) {
@@ -103,16 +110,22 @@ class UserAssetUrlActivity : BaseActivity() {
             return false
         }
 
-        if (existingItem != null) {
-            deleteAssetFileIfSafe(existingItem.remarks)
-        }
-
+        val previousRemarks = existingItem?.remarks
         val assetItem = (existingItem ?: AssetUrlItem()).apply {
             remarks = safeRemarks
             this.url = url
         }
 
-        MmkvManager.encodeAsset(assetId, assetItem)
+        if (!MmkvManager.encodeAsset(assetId, assetItem)) {
+            snackbarError(
+                getString(R.string.toast_failure),
+                title = getString(R.string.title_alerter_error)
+            )
+            return false
+        }
+        if (existingItem != null && previousRemarks != safeRemarks) {
+            deleteAssetFileIfSafe(previousRemarks)
+        }
         toastSuccess(R.string.toast_success)
         finish()
         return true
@@ -133,8 +146,10 @@ class UserAssetUrlActivity : BaseActivity() {
 
     private fun deleteServer(): Boolean {
         if (editAssetId.isNotEmpty()) {
+            if (MmkvManager.decodeAsset(editAssetId)?.locked == true) return false
             showDeleteConfirmDialog(context = this, messageRes = R.string.del_file_asset_dialog_comfirm_message) {
                 val existingItem = MmkvManager.decodeAsset(editAssetId)
+                if (existingItem?.locked == true) return@showDeleteConfirmDialog
                 deleteAssetFileIfSafe(existingItem?.remarks)
                 MmkvManager.removeAssetUrl(editAssetId)
                 finish()

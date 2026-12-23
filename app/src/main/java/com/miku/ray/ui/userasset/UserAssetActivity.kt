@@ -98,6 +98,9 @@ class UserAssetActivity : HelperBaseActivity(), AssetMenuBottomSheet.OnAssetMenu
                     runCatching {
                         val safeName = UserAssetViewModel.sanitizeAssetFileName(getCursorName(uri) ?: uri.lastPathSegment)
                             ?: throw IllegalArgumentException("Invalid asset file name")
+                        if (UserAssetViewModel.isBuiltInGeoAssetName(safeName)) {
+                            throw IllegalArgumentException("Built-in geo asset name is reserved")
+                        }
                         val assetItem = AssetUrlItem(
                             safeName,
                             "file"

@@ -38,6 +38,14 @@ class UserAssetViewModel : ViewModel() {
             "core-stderr.log",
         )
 
+        fun isBuiltInGeoAssetName(raw: String?): Boolean {
+            val lower = raw?.trim()?.lowercase(java.util.Locale.ROOT) ?: return false
+            return lower == AppConfig.GEOSITE_DAT.lowercase(java.util.Locale.ROOT) ||
+                lower == AppConfig.GEOIP_DAT.lowercase(java.util.Locale.ROOT) ||
+                lower == AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT.lowercase(java.util.Locale.ROOT) ||
+                lower == GEOIP_METADB.lowercase(java.util.Locale.ROOT)
+        }
+
         fun sanitizeAssetFileName(raw: String?): String? {
             if (raw.isNullOrBlank()) return null
             val trimmed = raw.trim()
@@ -109,10 +117,15 @@ class UserAssetViewModel : ViewModel() {
         }
 
         return (builtInItems + bundledMetadb + savedAssets).map { cache ->
-            if (cache.assetUrl.remarks == AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT) {
+            if (isBuiltInGeoAssetName(cache.assetUrl.remarks)) {
                 cache.copy(
                     assetUrl = cache.assetUrl.copy(
-                        url = AppConfig.GEOIP_ONLY_CN_PRIVATE_URL
+                        url = if (cache.assetUrl.remarks == AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT) {
+                            AppConfig.GEOIP_ONLY_CN_PRIVATE_URL
+                        } else {
+                            cache.assetUrl.url
+                        },
+                        locked = true,
                     )
                 )
             } else {

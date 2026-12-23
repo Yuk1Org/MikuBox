@@ -80,6 +80,7 @@ class GeoShadowMmkv {
 
     @Implementation
     fun encode(key: String, value: String?): Boolean {
+        if (failStringEncode && value != null) return false
         if (value == null) store().remove(key) else store()[key] = value
         return true
     }
@@ -105,8 +106,10 @@ class GeoShadowMmkv {
         private const val DEFAULT_ID = "DEFAULT"
         private val stores = mutableMapOf<String, MutableMap<String, Any?>>()
         private val instanceIds = java.util.WeakHashMap<MMKV, String>()
+        var failStringEncode: Boolean = false
 
         fun reset() {
+            failStringEncode = false
             stores.values.forEach { it.clear() }
         }
 
@@ -415,6 +418,76 @@ class GeoAssetsTest {
 
     @Test
     @Config(sdk = [31])
+    fun editingUrlAssetWithoutChangesPreservesDownloadedFile() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val downloaded = File(assetDir, "rules.dat").apply {
+            writeBytes("downloaded-rules".toByteArray(Charsets.UTF_8))
+        }
+        MmkvManager.encodeAsset("url-unchanged", AssetUrlItem("rules.dat", "https://example.com/rules.dat"))
+        val activity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "url-unchanged"),
+        ).setup().get()
+        val saveServer = UserAssetUrlActivity::class.java.getDeclaredMethod("saveServer").apply {
+            isAccessible = true
+        }
+
+        assertTrue("Unchanged edit must still save successfully", saveServer.invoke(activity) as Boolean)
+
+        assertTrue("Unchanged edit must not delete the downloaded asset file", downloaded.isFile)
+        assertEquals("downloaded-rules", downloaded.readText())
+        assertEquals("rules.dat", MmkvManager.decodeAsset("url-unchanged")?.remarks)
+        assertEquals("https://example.com/rules.dat", MmkvManager.decodeAsset("url-unchanged")?.url)
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun renamingUrlAssetRemovesOldDownloadedFile() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val oldFile = File(assetDir, "rules.dat").apply { writeBytes("old-rules".toByteArray()) }
+        MmkvManager.encodeAsset("url-rename", AssetUrlItem("rules.dat", "https://example.com/rules.dat"))
+        val activity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "url-rename"),
+        ).setup().get()
+        activity.findViewById<EditText>(R.id.et_remarks).setText("renamed.dat")
+        val saveServer = UserAssetUrlActivity::class.java.getDeclaredMethod("saveServer").apply {
+            isAccessible = true
+        }
+
+        assertTrue(saveServer.invoke(activity) as Boolean)
+
+        assertEquals("renamed.dat", MmkvManager.decodeAsset("url-rename")?.remarks)
+        assertFalse("Old downloaded file must be removed after rename", oldFile.exists())
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun failedAssetMetadataWritePreservesExistingDownloadedFile() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val oldFile = File(assetDir, "rules.dat").apply { writeBytes("old-rules".toByteArray()) }
+        MmkvManager.encodeAsset("url-write-fail", AssetUrlItem("rules.dat", "https://example.com/old"))
+        val activity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "url-write-fail"),
+        ).setup().get()
+        activity.findViewById<EditText>(R.id.et_remarks).setText("renamed.dat")
+        val saveServer = UserAssetUrlActivity::class.java.getDeclaredMethod("saveServer").apply {
+            isAccessible = true
+        }
+
+        GeoShadowMmkv.failStringEncode = true
+        val saved = runCatching { saveServer.invoke(activity) as Boolean }.getOrNull()
+        GeoShadowMmkv.failStringEncode = false
+
+        assertFalse("Failed metadata write must report failure", saved == true)
+        assertFalse("Failed metadata write must not finish the editor", activity.isFinishing)
+        assertTrue("Existing downloaded file must survive failed metadata write", oldFile.isFile)
+        assertEquals("rules.dat", MmkvManager.decodeAsset("url-write-fail")?.remarks)
+    }
+
+    @Test
+    @Config(sdk = [31])
     fun lockedBuiltInAssetCannotBeRemovedFromUserAssetScreen() {
         val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
         val geosite = File(assetDir, AppConfig.GEOSITE_DAT).apply {
@@ -447,6 +520,49 @@ class GeoAssetsTest {
             geosite.readBytes().contentEquals("builtin-geosite".toByteArray(Charsets.UTF_8)),
         )
         assertNull("Refused remove must not show a success snackbar", ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun sameNameUserAssetCannotBypassLockedBuiltInGeoProtection() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val geosite = File(assetDir, AppConfig.GEOSITE_DAT).apply {
+            writeBytes("builtin-geosite".toByteArray(Charsets.UTF_8))
+        }
+        MmkvManager.encodeAsset(
+            "user-geosite",
+            AssetUrlItem(AppConfig.GEOSITE_DAT, "https://example.com/geosite.dat"),
+        )
+        val activity = Robolectric.buildActivity(UserAssetActivity::class.java).setup().get()
+        val refreshData = UserAssetActivity::class.java.getDeclaredMethod("refreshData").apply { isAccessible = true }
+        refreshData.invoke(activity)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val adapterField = UserAssetActivity::class.java.getDeclaredField("adapter").apply { isAccessible = true }
+        val adapter = adapterField.get(activity) as UserAssetAdapter
+        val viewModelField = UserAssetAdapter::class.java.getDeclaredField("viewModel").apply { isAccessible = true }
+        val viewModel = viewModelField.get(adapter) as UserAssetViewModel
+        val assets = readUiState(viewModel).first
+        val matching = assets.filter { it.assetUrl.remarks == AppConfig.GEOSITE_DAT }
+
+        assertEquals("Built-in and saved entries must remain one locked row", 1, matching.size)
+        assertEquals(true, matching.single().assetUrl.locked)
+        val createActivity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java)
+                .putExtra(UserAssetUrlActivity.ASSET_URL_QRCODE, "https://example.com/geoip.dat"),
+        ).setup().get()
+        val saveServer = UserAssetUrlActivity::class.java.getDeclaredMethod("saveServer").apply {
+            isAccessible = true
+        }
+        assertFalse(
+            "Creating a new asset with a built-in geo name must be rejected",
+            saveServer.invoke(createActivity) as Boolean,
+        )
+        assertFalse(createActivity.isFinishing)
+        assertTrue(
+            "Existing built-in bytes must remain unchanged",
+            geosite.readBytes().contentEquals("builtin-geosite".toByteArray(Charsets.UTF_8)),
+        )
     }
 
     @Test

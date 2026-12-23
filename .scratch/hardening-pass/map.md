@@ -17,6 +17,11 @@
 - Ticket 01 runs first so subsequent TDD tickets build on a pruned, clean vertical-slice suite.
 - [01 resolved](issues/01-prune-horizontal-tests.md): JVM tests 69 → 40, Go tests 13 → 10 (CI-only verify for Go), all 5 `androidTest` files kept. Verified green with `openjdk@21` (`21.0.13.1`) and `locale-coverage.py --ci`.
 - Switched orchestration for tickets 02–10 to Orca `/orchestration` (`--agent antigravity --model gemini-helium-xhigh`), one isolated `new-child` worktree per ticket, dedicated per-ticket test classes to prevent merge conflicts in `RegressionTest.kt`.
+- [05 resolved](issues/05-manifest-shortcuts-search-and-feedback.md): merged at `3a665d5` (commits `ec1a8a6` + review fix-up `a5279fb`). Two-axis review caught and fixed `SearchConfiguration` parceling NPE, `ScScannerActivity` IO threading, API < 33 Toast locale, and `TilePreferencesActivity` flags/validation. Verified `:app:testDebugUnitTest` (14s) + `locale-coverage.py --ci`. Unblocks Tickets 08 and 09.
+- [03 resolved](issues/03-backup-traversal-and-bounded-imports.md): merged at `79f58e0` (commits `b1e04a1` + hardening `cad4618`). Two-axis review passed with atomic WebDAV replace, blank-host redirect guard, and `openCount` assertion added. Verified `:app:testDebugUnitTest` (8s).
+- [06 resolved](issues/06-traffic-session-and-alert-settings.md): merged at `86679cb` (commits `4b5e993` + review fix-up `00946df`). Two-axis review caught and fixed `PREF_SPEED_ENABLED` default (`true`), `SoundPlayer` leak/threading, `restartVpn()` disconnect sound, single-source speeds, monotonic clock, and `MikuRayCoreBridge` seam tests. Verified `:app:testDebugUnitTest` (14s) + `locale-coverage.py --ci`.
+- [02 resolved](issues/02-decoder-dedupe-and-protocol-symmetry.md): merged at `80a9ecd` (commits `4d8634b` + review fix-up `cbfb0e0`). Two-axis review caught and fixed dotted `plugin-opts` crash/injection, Mihomo `mkcp`/`mkcp-opts.header` schema (`wiki.metacubex.one`), YAML 1.1 keyword keys, C1/surrogate escaping, octal ints, and `vmess` JSON null guards. Verified `:app:testDebugUnitTest` (8s) + `locale-coverage.py --ci`.
+- Always pass `--base-branch chore/setup-agent-skills` on `worker-start` and always pass explicit anonymous `-m` on `git merge` (Orca auto-prefixes local child branches with the GitHub username).
 
 ## Fog / Open Environment Constraints
 

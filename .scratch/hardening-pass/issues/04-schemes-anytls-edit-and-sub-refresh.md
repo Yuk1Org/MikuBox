@@ -1,7 +1,7 @@
 # 04: Wire missing protocol schemes, ANYTLS editing, auto-update toggle preservation, and single-sub refresh
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 01
 
 ## What to build

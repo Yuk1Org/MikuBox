@@ -1,7 +1,7 @@
 # 07: Harden VPN start/restart guards, proxy authentication, and probe timeouts
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 01
 
 ## What to build

@@ -1,7 +1,7 @@
 # 08: Wire Geo Asset management and PREF_GEO_FILES_SOURCES to Mihomo geodata
 
 Type: task
-Status: ready-for-agent
+Status: claimed
 Blocked by: 05
 
 ## What to build

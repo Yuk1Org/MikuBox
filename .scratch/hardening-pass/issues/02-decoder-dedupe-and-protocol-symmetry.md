@@ -1,7 +1,7 @@
 # 02: Deduplicate proxy names and achieve full protocol/YAML symmetry in subscription decoding
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## What to build
@@ -24,10 +24,17 @@ Fix the subscription decoder and protocol URI round-trip so real subscriptions a
 
 ## Acceptance criteria
 
-- [ ] Decoding two `vmess://` links both named `US` produces distinct names (`US`, `US 2`) and valid SnakeYAML with no duplicate proxy names in `proxies` or `proxy-groups`.
-- [ ] Passwords/UUIDs/short-ids equal to `"123456"` or `"true"` or containing `\n` parse back as exact `String` values in SnakeYAML.
-- [ ] URL-safe Base64 payloads containing `-`/`_` decode into proxies.
-- [ ] Each protocol above has independent vertical-slice assertions via `toMihomoConfig` parsed back with SnakeYAML confirming the emitted Mihomo keys and types (including `anytls` not writing `hpkp` into `client-fingerprint`).
-- [ ] Existing decoder regression tests remain green.
+- [x] Decoding colliding links produces distinct names (`US`, `US 2`, `US 3`) and valid SnakeYAML with no duplicate proxy names in `proxies` or `proxy-groups`.
+- [x] Passwords/UUIDs/short-ids equal to `"123456"` or `"true"` or containing `\n`/`\r`/C1 controls/non-characters/unpaired surrogates serialize safely while genuine typed fields remain properly typed.
+- [x] URL-safe Base64 payloads containing `-`/`_` (padded and unpadded) decode into proxies.
+- [x] Each protocol has independent vertical-slice assertions via `toMihomoConfig` parsed back with SnakeYAML confirming Mihomo keys and types (including `anytls` separating `hpkp` vs `fp`, flat dotted `plugin-opts` keys, YAML 1.1 keyword keys quoted, `vmess` `mkcp`/`mkcp-opts.header`, `vmess` JSON null guards & port validation, `vless`/`trojan` unsupported transports dropped).
+- [x] Existing decoder regression tests remain green (`RegressionTest` `anytlsLinksImportFromABase64Subscription` updated from `&hpkp=chrome` to `&fp=chrome` per coordinator decision).
 
 ## Comments
+
+- Spec review: PASS. Standards review caught 2 Blockers (`ProxyYaml.insert()` dotted-key crash/injection via untrusted `plugin-opts`, and `kcp-opts`/`header-type` vs official Mihomo `mkcp`/`mkcp-opts.header` schema) plus YAML 1.1 keyword keys, C1/non-char escaping, leading-zero octal integers, and `vmess` JSON `null` coercion. All resolved in `cbfb0e0`.
+
+## Answer
+
+Merged anonymously into `chore/setup-agent-skills` at `80a9ecd` (commits `4d8634b` + `cbfb0e0`, both `Yuk1Org <admin@yuk1.org>`).
+Verified green after merge: `./gradlew :app:testDebugUnitTest --console=plain` (`BUILD SUCCESSFUL in 8s`, including `SubscriptionDecoderTest` 18/18) and `python3 tools/locale-coverage.py --ci` (`locale coverage OK`).

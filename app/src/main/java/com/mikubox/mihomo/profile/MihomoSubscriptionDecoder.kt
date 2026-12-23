@@ -82,10 +82,8 @@ object MihomoSubscriptionDecoder {
         null
     }.getOrElse { e -> e.message?.takeIf(String::isNotBlank) ?: e.javaClass.simpleName }
 
-    private fun decodeBase64Subscription(text: String): String = runCatching {
-        val normalized = text.replace("\\s".toRegex(), "")
-        Base64.decode(normalized, Base64.DEFAULT).toString(StandardCharsets.UTF_8)
-    }.getOrDefault(text)
+    private fun decodeBase64Subscription(text: String): String =
+        decodeBase64Bytes(text)?.toString(StandardCharsets.UTF_8) ?: text
 
     private fun parseLink(link: String): ProxyYaml? = when {
         link.startsWith("ss://", true) -> shadowsocks(link)
@@ -105,9 +103,11 @@ object MihomoSubscriptionDecoder {
     }
 
     private fun shadowsocks(link: String): ProxyYaml? {
-        val encodedOrUri = link.removePrefix("ss://")
+        val encodedOrUri = link.substringAfter("://")
         val fragment = encodedOrUri.substringAfter('#', "")
-        val main = encodedOrUri.substringBefore('#').substringBefore('?')
+        val beforeFragment = encodedOrUri.substringBefore('#')
+        val query = beforeFragment.substringAfter('?', "")
+        val main = beforeFragment.substringBefore('?')
         // Legacy form: the whole "method:password@host:port" is Base64. SIP002
         // form: only the "method:password" userinfo is Base64 (or plain but
         // percent-encoded), while the host stays readable.
@@ -124,59 +124,105 @@ object MihomoSubscriptionDecoder {
             base64(main) ?: return null
         }
         val credentials = decoded.substringBeforeLast('@', "")
-        val address = decoded.substringAfterLast('@', "")
+        val address = decoded.substringAfterLast('@', "").trimEnd('/')
         val method = credentials.substringBefore(':')
         val password = credentials.substringAfter(':', "")
-        val host = address.substringBeforeLast(':', "")
+        val host = address.substringBeforeLast(':', "").removeSurrounding("[", "]")
         val port = address.substringAfterLast(':', "").toIntOrNull() ?: return null
         if (method.isBlank() || password.isBlank() || host.isBlank()) return null
-        return ProxyYaml(name(decodeFragment(fragment), host), "ss", listOf(
+        val fields = mutableListOf(
             "server" to host, "port" to port.toString(), "cipher" to method, "password" to password,
-        ))
+        )
+        applyShadowsocksPlugin(queryParam(query, "plugin"), fields)
+        return ProxyYaml(name(decodeFragment(fragment), host), "ss", fields)
+    }
+
+    private fun applyShadowsocksPlugin(rawPlugin: String?, fields: MutableList<Pair<String, String>>) {
+        val parts = rawPlugin?.split(';')?.map(String::trim)?.filter(String::isNotEmpty) ?: return
+        val pluginName = parts.firstOrNull() ?: return
+        val isObfs = pluginName == "obfs-local" || pluginName == "simple-obfs"
+        fields += "plugin" to if (isObfs) "obfs" else pluginName
+        parts.drop(1).forEach { part ->
+            val eq = part.indexOf('=')
+            val rawKey = (if (eq >= 0) part.substring(0, eq) else part).trim()
+            if (rawKey.isEmpty()) return@forEach
+            val value = if (eq >= 0) part.substring(eq + 1) else "true"
+            val key = when {
+                isObfs && rawKey == "obfs" -> "mode"
+                isObfs && rawKey == "obfs-host" -> "host"
+                else -> rawKey
+            }
+            fields += "plugin-opts.$key" to value
+        }
     }
 
     private fun shadowsocksR(link: String): ProxyYaml? {
-        val decoded = base64(link.removePrefix("ssr://")) ?: return null
-        val parts = decoded.substringBefore("/?").split(':')
-        if (parts.size < 6) return null
-        val params = Uri.parse("https://x/?${decoded.substringAfter("/?", "")}")
-        return ProxyYaml(name(base64(params.getQueryParameter("remarks") ?: "") ?: "", parts[0]), "ssr", listOf(
-            "server" to parts[0], "port" to parts[1], "cipher" to parts[3], "password" to (base64(parts[5]) ?: ""),
-            "protocol" to parts[2], "obfs" to parts[4],
-        ))
+        val decoded = base64(link.substringAfter("://")) ?: return null
+        val queryIdx = decoded.indexOf("/?").takeIf { it >= 0 } ?: decoded.indexOf('?')
+        val main = if (queryIdx >= 0) decoded.substring(0, queryIdx) else decoded
+        val rawQuery = if (queryIdx >= 0) {
+            decoded.substring(queryIdx + if (decoded.startsWith("/?", queryIdx)) 2 else 1)
+        } else {
+            ""
+        }
+        val tokens = main.split(':')
+        if (tokens.size < 6) return null
+        val passwordB64 = tokens[tokens.size - 1]
+        val obfs = tokens[tokens.size - 2]
+        val cipher = tokens[tokens.size - 3]
+        val protocol = tokens[tokens.size - 4]
+        val port = tokens[tokens.size - 5]
+        val host = tokens.subList(0, tokens.size - 5).joinToString(":").removeSurrounding("[", "]")
+        if (host.isBlank() || port.toIntOrNull() == null) return null
+        val params = Uri.parse("https://x/?$rawQuery")
+        val fields = mutableListOf(
+            "server" to host, "port" to port, "cipher" to cipher, "password" to (base64(passwordB64) ?: ""),
+            "protocol" to protocol, "obfs" to obfs,
+        )
+        params.getQueryParameter("obfsparam")?.let(::base64)?.takeIf { it.isNotBlank() }
+            ?.let { fields += "obfs-param" to it }
+        params.getQueryParameter("protoparam")?.let(::base64)?.takeIf { it.isNotBlank() }
+            ?.let { fields += "protocol-param" to it }
+        return ProxyYaml(name(base64(params.getQueryParameter("remarks") ?: "") ?: "", host), "ssr", fields)
     }
 
     private fun vmess(link: String): ProxyYaml? {
         // One malformed line must not abort the whole import, so a payload that
         // is not JSON just skips the node.
         val objectJson = runCatching {
-            JSONObject(base64(link.removePrefix("vmess://")) ?: return null)
+            JSONObject(base64(link.substringAfter("://")) ?: return null)
         }.getOrNull() ?: return null
-        val host = objectJson.optString("add")
-        val port = objectJson.optString("port")
+        val host = objectJson.optString("add").trim()
+        val port = objectJson.optString("port").trim()
         val uuid = objectJson.optString("id")
         if (host.isBlank() || port.isBlank() || uuid.isBlank()) return null
+        val alterId = if (objectJson.isNull("aid")) {
+            "0"
+        } else {
+            objectJson.optString("aid").trim().toIntOrNull()?.toString() ?: "0"
+        }
         val fields = mutableListOf(
             "server" to host, "port" to port, "uuid" to uuid,
-            "alterId" to objectJson.optString("aid", "0"),
-            "cipher" to objectJson.optString("scy", "auto"),
+            "alterId" to alterId,
+            "cipher" to objectJson.optString("scy", "auto").ifBlank { "auto" },
             "udp" to "true",
         )
-        val network = objectJson.optString("net")
-        if (network.isNotBlank()) fields += "network" to network
+        val lists = mutableListOf<Pair<String, List<String>>>()
+        val network = objectJson.optString("net").trim()
+        val headerType = objectJson.optString("type").trim().takeIf { it.isNotBlank() }
         val wsHost = objectJson.optString("host").takeIf { it.isNotBlank() }
         val path = objectJson.optString("path").takeIf { it.isNotBlank() }
-        if (network.equals("ws", true)) {
-            path?.let { fields += "ws-opts.path" to it }
-            wsHost?.let { fields += "ws-opts.headers.Host" to it }
-        }
+        applyTransport(network, path, wsHost, path, headerType, null, fields, lists)
         if (objectJson.optString("tls").equals("tls", true)) {
             fields += "tls" to "true"
             // SNI defaults to the disguise host when present.
             objectJson.optString("sni").takeIf { it.isNotBlank() }?.let { fields += "servername" to it }
                 ?: wsHost?.let { fields += "servername" to it }
+            objectJson.optString("fp").takeIf { it.isNotBlank() }?.let { fields += "client-fingerprint" to it }
+            splitCsv(objectJson.optString("alpn")).takeIf { it.isNotEmpty() }?.let { lists += "alpn" to it }
+            parseOptionalFlag(objectJson.optString("insecure"))?.let { fields += "skip-cert-verify" to it.toString() }
         }
-        return ProxyYaml(name(objectJson.optString("ps"), host), "vmess", fields)
+        return ProxyYaml(name(objectJson.optString("ps"), host), "vmess", fields, lists)
     }
 
     private fun vless(link: String): ProxyYaml? = standardV2ray(link, "vless")
@@ -184,44 +230,129 @@ object MihomoSubscriptionDecoder {
     private fun trojan(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val password = Uri.decode(uri.userInfo ?: return null)
-        val host = uri.host ?: return null
-        return ProxyYaml(name(uri.fragment, host), "trojan", listOf(
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val fields = mutableListOf(
             "server" to host, "port" to (uri.port.takeIf { it > 0 } ?: 443).toString(), "password" to password,
-            "sni" to (uri.getQueryParameter("sni") ?: uri.getQueryParameter("peer") ?: ""),
-            "skip-cert-verify" to (uri.getQueryParameter("allowInsecure") == "1").toString(),
-        ).filter { it.second.isNotBlank() })
+            "skip-cert-verify" to (allowInsecureFlag(uri) == true).toString(),
+        )
+        val lists = mutableListOf<Pair<String, List<String>>>()
+        (uri.getQueryParameter("sni") ?: uri.getQueryParameter("peer"))?.takeIf { it.isNotBlank() }
+            ?.let { fields += "sni" to it }
+        uri.getQueryParameter("fp")?.takeIf { it.isNotBlank() }?.let { fields += "client-fingerprint" to it }
+        splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }?.let { lists += "alpn" to it }
+        uri.getQueryParameter("type")?.takeIf { it.isNotBlank() }?.let { network ->
+            applyTransport(
+                network = network,
+                path = uri.getQueryParameter("path")?.takeIf { it.isNotBlank() },
+                host = uri.getQueryParameter("host")?.takeIf { it.isNotBlank() },
+                serviceName = uri.getQueryParameter("serviceName")?.takeIf { it.isNotBlank() },
+                headerType = uri.getQueryParameter("headerType")?.takeIf { it.isNotBlank() },
+                mode = uri.getQueryParameter("mode")?.takeIf { it.isNotBlank() },
+                fields = fields,
+                lists = lists,
+            )
+        }
+        return ProxyYaml(name(uri.fragment, host), "trojan", fields, lists)
     }
 
     private fun standardV2ray(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val uuid = Uri.decode(uri.userInfo ?: return null)
-        val host = uri.host ?: return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
         val fields = mutableListOf(
             "server" to host, "port" to (uri.port.takeIf { it > 0 } ?: 443).toString(), "uuid" to uuid,
             "udp" to "true",
         )
+        val lists = mutableListOf<Pair<String, List<String>>>()
         // xtls-rprx-vision flow (vless), TLS/Reality security.
         uri.getQueryParameter("flow")?.takeIf { it.isNotBlank() }?.let { fields += "flow" to it }
-        val security = uri.getQueryParameter("security")
-        if (security != null && security != "none") fields += "tls" to "true"
+        val security = uri.getQueryParameter("security")?.trim()
+        if (!security.isNullOrBlank() && !security.equals("none", true)) fields += "tls" to "true"
         uri.getQueryParameter("sni")?.takeIf { it.isNotBlank() }?.let { fields += "servername" to it }
         uri.getQueryParameter("fp")?.takeIf { it.isNotBlank() }?.let { fields += "client-fingerprint" to it }
-        if (security == "reality") {
+        splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }?.let { lists += "alpn" to it }
+        allowInsecureFlag(uri)?.let { fields += "skip-cert-verify" to it.toString() }
+        if (security.equals("reality", true)) {
             uri.getQueryParameter("pbk")?.takeIf { it.isNotBlank() }?.let { fields += "reality-opts.public-key" to it }
             uri.getQueryParameter("sid")?.takeIf { it.isNotBlank() }?.let { fields += "reality-opts.short-id" to it }
+            uri.getQueryParameter("spx")?.takeIf { it.isNotBlank() }?.let { fields += "reality-opts.spider-x" to it }
         }
-        // Transport: ws needs its path + Host header; grpc needs the service name.
         val network = uri.getQueryParameter("type")?.takeIf { it.isNotBlank() } ?: "tcp"
-        fields += "network" to network
+        applyTransport(
+            network = network,
+            path = uri.getQueryParameter("path")?.takeIf { it.isNotBlank() },
+            host = uri.getQueryParameter("host")?.takeIf { it.isNotBlank() },
+            serviceName = uri.getQueryParameter("serviceName")?.takeIf { it.isNotBlank() },
+            headerType = uri.getQueryParameter("headerType")?.takeIf { it.isNotBlank() },
+            mode = uri.getQueryParameter("mode")?.takeIf { it.isNotBlank() },
+            fields = fields,
+            lists = lists,
+            seed = uri.getQueryParameter("seed")?.takeIf { it.isNotBlank() },
+        )
+        return ProxyYaml(name(uri.fragment, host), type, fields, lists)
+    }
+
+    private fun applyTransport(
+        network: String,
+        path: String?,
+        host: String?,
+        serviceName: String?,
+        headerType: String?,
+        mode: String?,
+        fields: MutableList<Pair<String, String>>,
+        lists: MutableList<Pair<String, List<String>>>,
+        seed: String? = path,
+    ) {
         when (network.lowercase()) {
-            "ws" -> {
-                uri.getQueryParameter("path")?.takeIf { it.isNotBlank() }?.let { fields += "ws-opts.path" to it }
-                uri.getQueryParameter("host")?.takeIf { it.isNotBlank() }?.let { fields += "ws-opts.headers.Host" to it }
+            "" -> return
+            "tcp" -> {
+                if (headerType.equals("http", true)) {
+                    fields += "network" to "http"
+                    splitCsv(path).takeIf { it.isNotEmpty() }?.let { lists += "http-opts.path" to it }
+                    splitCsv(host).takeIf { it.isNotEmpty() }?.let { lists += "http-opts.headers.Host" to it }
+                } else {
+                    fields += "network" to network
+                    headerType?.takeUnless { it.equals("none", true) }?.let { fields += "header-type" to it }
+                }
             }
-            "grpc" -> uri.getQueryParameter("serviceName")?.takeIf { it.isNotBlank() }
-                ?.let { fields += "grpc-opts.grpc-service-name" to it }
+            "ws" -> {
+                fields += "network" to network
+                path?.let { fields += "ws-opts.path" to it }
+                host?.let { fields += "ws-opts.headers.Host" to it }
+            }
+            "httpupgrade" -> {
+                fields += "network" to "ws"
+                fields += "ws-opts.v2ray-http-upgrade" to "true"
+                path?.let { fields += "ws-opts.path" to it }
+                host?.let { fields += "ws-opts.headers.Host" to it }
+            }
+            "xhttp" -> {
+                fields += "network" to network
+                path?.let { fields += "xhttp-opts.path" to it }
+                host?.let { fields += "xhttp-opts.host" to it }
+                mode?.let { fields += "xhttp-opts.mode" to it }
+            }
+            "grpc" -> {
+                fields += "network" to network
+                serviceName?.let { fields += "grpc-opts.grpc-service-name" to it }
+            }
+            "h2" -> {
+                fields += "network" to network
+                path?.let { fields += "h2-opts.path" to it }
+                splitCsv(host).takeIf { it.isNotEmpty() }?.let { lists += "h2-opts.host" to it }
+            }
+            "http" -> {
+                fields += "network" to network
+                splitCsv(path).takeIf { it.isNotEmpty() }?.let { lists += "http-opts.path" to it }
+                splitCsv(host).takeIf { it.isNotEmpty() }?.let { lists += "http-opts.headers.Host" to it }
+            }
+            "kcp" -> {
+                fields += "network" to network
+                headerType?.takeUnless { it.equals("none", true) }?.let { fields += "kcp-opts.header-type" to it }
+                seed?.let { fields += "kcp-opts.seed" to it }
+            }
+            else -> fields += "network" to network
         }
-        return ProxyYaml(name(uri.fragment, host), type, fields)
     }
 
     private fun hysteria(link: String): ProxyYaml? = hysteriaCommon(link, "hysteria")
@@ -230,32 +361,46 @@ object MihomoSubscriptionDecoder {
 
     private fun hysteriaCommon(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host ?: return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
         val auth = Uri.decode(uri.userInfo ?: uri.getQueryParameter("auth") ?: "")
         val authKey = if (type == "hysteria") "auth-str" else "password"
-        return ProxyYaml(name(uri.fragment, host), type, listOf(
+        val fields = mutableListOf(
             "server" to host, "port" to (uri.port.takeIf { it > 0 } ?: 443).toString(),
             authKey to auth,
             "sni" to (uri.getQueryParameter("sni") ?: ""),
-            "skip-cert-verify" to (uri.getQueryParameter("insecure") == "1").toString(),
-        ).filter { it.second.isNotBlank() })
+            "skip-cert-verify" to (allowInsecureFlag(uri) == true).toString(),
+        )
+        val lists = mutableListOf<Pair<String, List<String>>>()
+        if (type == "hysteria2") {
+            uri.getQueryParameter("obfs")?.takeIf { it.isNotBlank() && !it.equals("none", true) }
+                ?.let { fields += "obfs" to it }
+            uri.getQueryParameter("obfs-password")?.takeIf { it.isNotBlank() }
+                ?.let { fields += "obfs-password" to it }
+            uri.getQueryParameter("mport")?.takeIf { it.isNotBlank() }
+                ?.let { fields += "ports" to it }
+            uri.getQueryParameter("pinSHA256")?.takeIf { it.isNotBlank() }
+                ?.let { fields += "fingerprint" to it }
+            splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+                ?.let { lists += "alpn" to it }
+        }
+        return ProxyYaml(name(uri.fragment, host), type, fields.filter { it.second.isNotBlank() }, lists)
     }
 
     /**
-     * AnyTLS, per the scheme its project documents (anytls-go/docs/uri_scheme.md):
-     * `anytls://[user[:pass]@]host:port?sni=&insecure=1&hpkp=&alpn=#name`. A link
+     * AnyTLS share links:
+     * `anytls://[user[:pass]@]host:port?sni=&insecure=1&fp=&alpn=#name`. A link
      * without a password part uses the user part, which is what mihomo's own
-     * converter does.
+     * converter does. `hpkp` is a certificate pin hash and is not mapped to
+     * TLS `client-fingerprint`.
      */
     private fun anytls(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host ?: return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
         val port = uri.port.takeIf { it > 0 } ?: return null
         val userInfo = Uri.decode(uri.userInfo ?: return null)
         val password = userInfo.substringAfter(':', userInfo)
         if (password.isBlank()) return null
-        val alpn = (uri.getQueryParameter("alpn") ?: "")
-            .split(',').map(String::trim).filter(String::isNotEmpty)
+        val alpn = splitCsv(uri.getQueryParameter("alpn"))
         return ProxyYaml(
             name = name(uri.fragment, host),
             type = "anytls",
@@ -264,11 +409,9 @@ object MihomoSubscriptionDecoder {
                 "port" to port.toString(),
                 "password" to password,
                 "sni" to (uri.getQueryParameter("sni") ?: ""),
-                // Clients disagree on the key; mihomo's converter writes hpkp.
-                "client-fingerprint" to (uri.getQueryParameter("hpkp")
-                    ?: uri.getQueryParameter("fp") ?: uri.getQueryParameter("fingerprint") ?: ""),
-                "skip-cert-verify" to ((uri.getQueryParameter("insecure")
-                    ?: uri.getQueryParameter("allowInsecure")) == "1").toString(),
+                "client-fingerprint" to (uri.getQueryParameter("fp")
+                    ?: uri.getQueryParameter("fingerprint") ?: ""),
+                "skip-cert-verify" to (allowInsecureFlag(uri) == true).toString(),
                 "udp" to "true",
             ).filter { it.second.isNotBlank() },
             lists = listOf("alpn" to alpn).filter { it.second.isNotEmpty() },
@@ -277,20 +420,33 @@ object MihomoSubscriptionDecoder {
 
     private fun tuic(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host ?: return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
         val userInfo = Uri.decode(uri.userInfo ?: return null)
         val uuid = userInfo.substringBefore(':')
         val password = userInfo.substringAfter(':', "")
-        return ProxyYaml(name(uri.fragment, host), "tuic", listOf(
+        val fields = mutableListOf(
             "server" to host, "port" to (uri.port.takeIf { it > 0 } ?: 443).toString(),
             "uuid" to uuid, "password" to password,
             "sni" to (uri.getQueryParameter("sni") ?: ""),
-            "skip-cert-verify" to (uri.getQueryParameter("allow_insecure") == "1").toString(),
-        ).filter { it.second.isNotBlank() })
+            "skip-cert-verify" to (allowInsecureFlag(uri) == true).toString(),
+        )
+        uri.getQueryParameter("congestion_control")?.takeIf { it.isNotBlank() }
+            ?.let { fields += "congestion-controller" to it }
+        uri.getQueryParameter("udp_relay_mode")?.takeIf { it.isNotBlank() }
+            ?.let { fields += "udp-relay-mode" to it }
+        parseOptionalFlag(uri.getQueryParameter("disable_sni"))
+            ?.let { fields += "disable-sni" to it.toString() }
+        val alpn = splitCsv(uri.getQueryParameter("alpn"))
+        return ProxyYaml(
+            name = name(uri.fragment, host),
+            type = "tuic",
+            fields = fields.filter { it.second.isNotBlank() },
+            lists = listOf("alpn" to alpn).filter { it.second.isNotEmpty() },
+        )
     }
 
     private fun socks(link: String): ProxyYaml? = basicProxy(link, "socks5")
-    private fun http(link: String): ProxyYaml? = basicProxy(link, "http")
+    private fun http(link: String): ProxyYaml? = basicProxy(link, "http", tls = link.startsWith("https://", true))
     private fun ssh(link: String): ProxyYaml? = basicProxy(link, "ssh")
 
     /**
@@ -322,26 +478,70 @@ object MihomoSubscriptionDecoder {
         return ProxyYaml(name(uri.fragment, host), "wireguard", fields)
     }
 
-    private fun basicProxy(link: String, type: String): ProxyYaml? {
+    private fun basicProxy(link: String, type: String, tls: Boolean = false): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host ?: return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
         var userInfo = Uri.decode(uri.userInfo ?: "")
         // The app's own share encoder writes base64("user:pass") as the userinfo
         // (SocksFmt.toUri), as v2rayN does; plain "user:pass" has its colon.
         if (userInfo.isNotBlank() && !userInfo.contains(':')) {
             base64(userInfo)?.takeIf { it.contains(':') }?.let { userInfo = it }
         }
-        return ProxyYaml(name(uri.fragment, host), type, listOf(
-            "server" to host, "port" to (uri.port.takeIf { it > 0 } ?: if (type == "http") 80 else 443).toString(),
+        val defaultPort = when (type) {
+            "socks5" -> 1080
+            "ssh" -> 22
+            "http" -> if (tls) 443 else 80
+            else -> 443
+        }
+        val fields = mutableListOf(
+            "server" to host, "port" to (uri.port.takeIf { it > 0 } ?: defaultPort).toString(),
             "username" to userInfo.substringBefore(':', ""),
             "password" to userInfo.substringAfter(':', ""),
-        ).filter { it.second.isNotBlank() })
+        )
+        if (tls) fields += "tls" to "true"
+        return ProxyYaml(name(uri.fragment, host), type, fields.filter { it.second.isNotBlank() })
     }
 
-    private fun base64(value: String): String? = runCatching {
-        val padded = value.replace('-', '+').replace('_', '/').let { it + "=".repeat((4 - it.length % 4) % 4) }
-        Base64.decode(padded, Base64.DEFAULT).toString(StandardCharsets.UTF_8)
+    private fun decodeBase64Bytes(value: String): ByteArray? = runCatching {
+        val normalized = value.replace("\\s".toRegex(), "").replace('-', '+').replace('_', '/')
+        val pad = (4 - normalized.length % 4) % 4
+        val padded = if (pad == 0) normalized else normalized + "=".repeat(pad)
+        Base64.decode(padded, Base64.DEFAULT)
     }.getOrNull()
+
+    private fun base64(value: String): String? =
+        decodeBase64Bytes(value)?.toString(StandardCharsets.UTF_8)
+
+    private fun queryParam(rawQuery: String, key: String): String? {
+        if (rawQuery.isBlank()) return null
+        for (pair in rawQuery.split('&')) {
+            val eq = pair.indexOf('=')
+            val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
+            if (Uri.decode(rawKey) == key) {
+                return if (eq >= 0) Uri.decode(pair.substring(eq + 1)) else ""
+            }
+        }
+        return null
+    }
+
+    private fun splitCsv(raw: String?): List<String> =
+        raw?.split(',')?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
+
+    private fun parseOptionalFlag(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {
+        "1", "true" -> true
+        "0", "false" -> false
+        else -> null
+    }
+
+    private fun allowInsecureFlag(uri: Uri): Boolean? {
+        val keys = listOf("insecure", "allowInsecure", "allow_insecure")
+        val values = keys.mapNotNull { uri.getQueryParameter(it) }
+        return when {
+            values.any { parseOptionalFlag(it) == true } -> true
+            values.any { parseOptionalFlag(it) == false } -> false
+            else -> null
+        }
+    }
 
     /**
      * Fragment values from [Uri.getFragment] arrive already decoded — decoding
@@ -358,9 +558,15 @@ object MihomoSubscriptionDecoder {
     /** Mihomo rejects duplicate proxy names, so repeated nodes get a suffix. */
     private fun List<ProxyYaml>.dedupeNames(): List<ProxyYaml> {
         val counts = HashMap<String, Int>()
+        val used = HashSet<String>()
         return map { proxy ->
-            val seen = counts.merge(proxy.name, 1) { _, added -> added }
-            if (seen == 1) proxy else proxy.copy(name = "${proxy.name} ${seen}")
+            var seen = counts.merge(proxy.name, 1, Int::plus) ?: 1
+            var candidate = if (seen == 1) proxy.name else "${proxy.name} $seen"
+            while (!used.add(candidate)) {
+                seen = counts.merge(proxy.name, 1, Int::plus) ?: (seen + 1)
+                candidate = "${proxy.name} $seen"
+            }
+            if (candidate == proxy.name) proxy else proxy.copy(name = candidate)
         }
     }
 
@@ -368,7 +574,7 @@ object MihomoSubscriptionDecoder {
         val name: String,
         val type: String,
         val fields: List<Pair<String, String>>,
-        /** Keys whose value is a YAML list rather than a scalar, e.g. `alpn`. */
+        /** Keys (possibly dotted) whose value is a YAML list rather than a scalar, e.g. `alpn`. */
         val lists: List<Pair<String, List<String>>> = emptyList(),
     ) {
         override fun toString(): String {
@@ -376,20 +582,16 @@ object MihomoSubscriptionDecoder {
             val root = LinkedHashMap<String, Any>()
             insert(root, listOf("type"), type)
             fields.forEach { (key, value) -> insert(root, key.split('.'), value) }
+            lists.forEach { (key, values) -> insert(root, key.split('.'), values) }
             return buildString {
                 appendLine("  - name: ${name.yaml()}")
                 emit(root, 2)
-                lists.forEach { (key, values) ->
-                    // The proxy's own field level (emit uses four spaces under
-                    // the item marker), or the key lands on the proxies block.
-                    appendLine("    $key: [${values.joinToString(", ") { it.yaml() }}]")
-                }
             }
         }
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun insert(map: LinkedHashMap<String, Any>, path: List<String>, value: String) {
+    private fun insert(map: LinkedHashMap<String, Any>, path: List<String>, value: Any) {
         if (path.size == 1) {
             map[path[0]] = value
             return
@@ -399,21 +601,61 @@ object MihomoSubscriptionDecoder {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun StringBuilder.emit(map: Map<String, Any>, depth: Int) {
+    private fun StringBuilder.emit(map: Map<String, Any>, depth: Int, prefix: String = "") {
         val pad = "  ".repeat(depth)
         map.forEach { (key, value) ->
-            if (value is String) {
-                appendLine("$pad$key: ${scalar(value)}")
-            } else {
-                appendLine("$pad$key:")
-                emit(value as Map<String, Any>, depth + 1)
+            val fullKey = if (prefix.isEmpty()) key else "$prefix.$key"
+            val renderedKey = if (SAFE_YAML_KEY.matches(key)) key else key.yaml()
+            when (value) {
+                is String -> appendLine("$pad$renderedKey: ${scalar(fullKey, value)}")
+                is List<*> -> appendLine("$pad$renderedKey: [${value.joinToString(", ") { it.toString().yaml() }}]")
+                else -> {
+                    appendLine("$pad$renderedKey:")
+                    emit(value as Map<String, Any>, depth + 1, fullKey)
+                }
             }
         }
     }
 
-    /** Numbers and booleans must stay unquoted or Mihomo rejects the whole config. */
-    private fun scalar(value: String): String =
-        if (value == "true" || value == "false" || value.matches(Regex("-?\\d+")) || value.matches(Regex("\\[\\d+(,\\d+)*]"))) value else value.yaml()
+    private val INT_KEYS = setOf("port", "alterId", "mtu")
+    private val BOOL_KEYS = setOf(
+        "udp", "tls", "skip-cert-verify", "disable-sni",
+        "ws-opts.v2ray-http-upgrade",
+        "plugin-opts.tls", "plugin-opts.mux", "plugin-opts.skip-cert-verify",
+    )
+    private val INT_REGEX = Regex("-?\\d+")
+    private val INT_LIST_REGEX = Regex("\\[\\d+(,\\d+)*]")
+    private val SAFE_YAML_KEY = Regex("[A-Za-z0-9_-]+")
 
-    private fun String.yaml(): String = "'${replace("'", "''")}'"
+    /** Only genuine numeric/boolean/reserved fields stay unquoted; all other scalars are YAML strings. */
+    private fun scalar(fullKey: String, value: String): String = when {
+        fullKey in INT_KEYS && value.matches(INT_REGEX) -> value
+        fullKey in BOOL_KEYS && (value == "true" || value == "false") -> value
+        fullKey == "reserved" && value.matches(INT_LIST_REGEX) -> value
+        else -> value.yaml()
+    }
+
+    private fun String.yaml(): String {
+        val needsDoubleQuote = any { it.code < 0x20 || it.code == 0x7f || it == '\u0085' || it == '\u2028' || it == '\u2029' }
+        if (!needsDoubleQuote) return "'${replace("'", "''")}'"
+        return buildString(length + 4) {
+            append('"')
+            for (ch in this@yaml) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    '\u0000' -> append("\\0")
+                    else -> if (ch.code < 0x20 || ch.code == 0x7f || ch == '\u0085' || ch == '\u2028' || ch == '\u2029') {
+                        append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+            append('"')
+        }
+    }
 }

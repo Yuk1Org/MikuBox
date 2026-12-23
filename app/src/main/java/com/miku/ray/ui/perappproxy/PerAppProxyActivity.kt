@@ -278,7 +278,7 @@ class PerAppProxyActivity : BaseActivity() {
 
     private fun selectProxyApp(content: String, force: Boolean): Boolean {
         try {
-            val apps = adapter?.apps ?: return false
+            val apps = appsAll ?: return false
             val proxyApps = content.ifEmpty { Utils.readTextFromAssets(v2RayApplication, "proxy_package_name") }
             if (proxyApps.isEmpty()) return false
 
@@ -290,9 +290,17 @@ class PerAppProxyActivity : BaseActivity() {
             }
             if (matchedPackages.isEmpty()) return false
 
-            viewModel.clear()
-            if (matchedPackages.isNotEmpty()) {
+            if (isBypassMode) {
+                viewModel.clear()
                 viewModel.addAll(matchedPackages)
+            } else {
+                val selectedInContent = apps
+                    .filter { inProxyApps(proxyApps, it.packageName, force) }
+                    .map { it.packageName }
+                    .toSet()
+                val existing = viewModel.getAll()
+                viewModel.clear()
+                viewModel.addAll(existing - selectedInContent + matchedPackages)
             }
             refreshData()
         } catch (e: Exception) {

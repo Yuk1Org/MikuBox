@@ -570,6 +570,76 @@ class UiFeedbackAndWeatherTest {
     }
 
     @Test
+    fun perAppProxyClipboardImportAfterSearchPreservesHiddenSelection() {
+        val prefixPkg = PackageInfo().apply {
+            packageName = "com.foo.bar"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.foo.bar"
+                nonLocalizedLabel = "Only Prefix"
+            }
+        }
+        val longerPkg = PackageInfo().apply {
+            packageName = "com.foo.bar.extra"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.foo.bar.extra"
+                nonLocalizedLabel = "Other App"
+            }
+        }
+        Shadows.shadowOf(context.packageManager).installPackage(prefixPkg)
+        Shadows.shadowOf(context.packageManager).installPackage(longerPkg)
+        val activity = Robolectric.buildActivity(PerAppProxyActivity::class.java).setup().get()
+        val recycler = activity.findViewById<RecyclerView>(R.id.recycler_view)
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            recycler.adapter != null && recycler.adapter!!.itemCount >= 3
+        }
+        val preloaded = (recycler.adapter as? com.miku.ray.ui.perappproxy.PerAppProxyAdapter)
+            ?.apps
+            ?.firstOrNull { it.packageName == "com.foo.bar.extra" }
+            ?: error("Selected fixture app should be loaded")
+        preloaded.let { app ->
+            (recycler.adapter as? com.miku.ray.ui.perappproxy.PerAppProxyAdapter)?.let { adapter ->
+                val holder = adapter.onCreateViewHolder(FrameLayout(activity), adapter.getItemViewType(1))
+                val index = adapter.apps.indexOf(app)
+                @Suppress("UNCHECKED_CAST")
+                (adapter as RecyclerView.Adapter<RecyclerView.ViewHolder>)
+                    .onBindViewHolder(holder, index + 1)
+                holder.itemView.performClick()
+            }
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(
+            "Fixture app should be selected before filtering",
+            setOf("com.foo.bar.extra"),
+            MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET).orEmpty(),
+        )
+        val optionsMenu = MenuBuilder(activity)
+        activity.onCreateOptionsMenu(optionsMenu)
+        val searchView = optionsMenu.findItem(R.id.search_view)?.actionView as? androidx.appcompat.widget.SearchView
+            ?: error("SearchView must be present")
+        searchView.onActionViewExpanded()
+        searchView.setQuery("Only Prefix", false)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val filtered = (recycler.adapter as? com.miku.ray.ui.perappproxy.PerAppProxyAdapter)?.apps?.map { it.packageName }.orEmpty()
+        assertTrue("Search should keep matching apps: $filtered", "com.foo.bar" in filtered)
+        assertFalse("Search should hide the non-matching selected app: $filtered", "com.foo.bar.extra" in filtered)
+
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("packages", "false\ncom.foo.bar"))
+        val menu = MenuBuilder(activity)
+        val importItem = menu.add(0, R.id.import_proxy_app, 0, "import")
+        assertTrue(activity.onOptionsItemSelected(importItem))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val selected = MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET).orEmpty()
+        assertEquals(
+            "Importing while filtered must preserve hidden selections and add the visible match",
+            setOf("com.foo.bar", "com.foo.bar.extra"),
+            selected,
+        )
+    }
+
+    @Test
     fun mainActivityOnDestroyDismissesBothProgressDialogs() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = controller.get()

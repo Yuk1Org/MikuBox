@@ -28,3 +28,8 @@ slow or blocked provider therefore freezes the UI and risks an ANR.
   metadata queries under `Dispatchers.IO`; `UiSettingsActivity` resolves the
   custom-font display name inside the IO block. Focused and related regression
   suites passed (`/tmp/ticket-40-green3.log`, `/tmp/ticket-40-regression3.log`).
+- CI note: run `51398605365` passed all new and regression tests; its single
+  failure was an existing Robolectric JPEG decode heap spike in
+  `UiFeedbackAndWeatherTest` (`java.lang.OutOfMemoryError` inside
+  `MemoryCacheImageInputStream`), unrelated to this change. A follow-up commit
+  will reduce the remaining test memory pressure so CI is green.

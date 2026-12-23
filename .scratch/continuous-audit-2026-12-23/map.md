@@ -7,7 +7,7 @@
 
 ## Key Decisions-so-far
 
-- Accepted findings are split into vertical tickets `01`–`39`; each ticket must be claimed before work and closed with red→green evidence.
+- Accepted findings are split into vertical tickets `01`–`41`; each ticket must be claimed before work and closed with red→green evidence.
 - Profile operations use the canonical `MihomoProfileStore`; MMKV remains a list/mirror layer, not a second source of truth.
 - Traffic baselines reset at actual core/session boundaries, not before a debounced restart request.
 
@@ -56,3 +56,4 @@
 - [x] [38](issues/38-theme-export-unbounded-read.md)
 - [x] [39](issues/39-bounded-asset-imports.md)
 - [x] [40](issues/40-main-thread-provider-reads.md)
+- [x] [41](issues/41-subscription-main-thread-io.md)

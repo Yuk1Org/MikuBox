@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import androidx.fragment.app.FragmentHostCallback
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
 import androidx.recyclerview.widget.RecyclerView
 import com.miku.ray.AngApplication
 import com.miku.ray.MikuProfiles
@@ -253,6 +255,11 @@ class SchemesAndSubRefreshTest {
         )
 
         val activity = allocateActivity(SubSettingActivity::class.java)
+        writeField(
+            activity,
+            "lifecycleRegistry",
+            LifecycleRegistry(activity).apply { currentState = Lifecycle.State.RESUMED },
+        )
 
         val recycler = RecyclerView(context)
         val emptyState = View(context)
@@ -279,6 +286,7 @@ class SchemesAndSubRefreshTest {
         ).apply { isAccessible = true }
 
         setAutoUpdate.invoke(activity, profile.id, false)
+        waitUntil { !MikuSubscriptions.list().single { it.id == profile.id }.autoUpdate }
         val afterDisable = MikuSubscriptions.list().single { it.id == profile.id }
         assertFalse(afterDisable.autoUpdate)
         assertEquals(0L, afterDisable.intervalMinutes)
@@ -289,6 +297,7 @@ class SchemesAndSubRefreshTest {
         )
 
         setAutoUpdate.invoke(activity, profile.id, true)
+        waitUntil { MikuSubscriptions.list().single { it.id == profile.id }.autoUpdate }
         val afterEnable = MikuSubscriptions.list().single { it.id == profile.id }
         assertTrue(afterEnable.autoUpdate)
         assertTrue(afterEnable.intervalMinutes >= 15L)
@@ -297,6 +306,15 @@ class SchemesAndSubRefreshTest {
             "Re-enabling auto-update must preserve updateWhenConnectedOnly",
             afterEnable.updateWhenConnectedOnly,
         )
+    }
+
+    private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) return
+            Thread.sleep(20L)
+        }
     }
 
     @Test

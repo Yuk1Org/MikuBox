@@ -16,6 +16,8 @@ import com.google.android.material.textfield.TextInputLayout
 import com.miku.ray.MikuSubscriptions
 import com.miku.ray.R
 import com.miku.ray.ui.base.HelperBaseActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Add or edit a Clash subscription.
@@ -39,6 +41,7 @@ class SubEditActivity : HelperBaseActivity() {
             ?: intent.getStringExtra("profileId")?.takeIf { it.isNotBlank() }
 
     private var saving = false
+    private var groupResolved = false
 
     private lateinit var name: AppCompatEditText
     private lateinit var url: AppCompatEditText
@@ -104,11 +107,11 @@ class SubEditActivity : HelperBaseActivity() {
             R.id.allow_insecure_url,
         )
 
-        selectedGroup = savedInstanceState?.getString("groupId")
-            ?: subscriptionId?.let { com.miku.ray.MikuProfiles.impl?.get(it)?.groupId }
+        val restoredGroup = savedInstanceState?.getString("groupId")
+        selectedGroup = restoredGroup
             ?: intent.getStringExtra("groupId")?.takeIf { it.isNotBlank() }
             ?: com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID
-        load()
+        load(restoredGroup)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -120,7 +123,10 @@ class SubEditActivity : HelperBaseActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == 0x6d02) {
-            com.miku.ray.ui.server.ProfileGroupPicker.choose(this, selectedGroup) { selectedGroup = it.id }
+            com.miku.ray.ui.server.ProfileGroupPicker.choose(this, selectedGroup) {
+                selectedGroup = it.id
+                groupResolved = true
+            }
             return true
         }
         if (item.itemId == MENU_SAVE) {
@@ -130,31 +136,57 @@ class SubEditActivity : HelperBaseActivity() {
         return super.onOptionsItemSelected(item)
     }
 
-    private fun load() {
-        val existing = subscriptionId
-            ?.let { id -> MikuSubscriptions.list().firstOrNull { it.id == id } }
-            ?: run {
-                // Match the deep-link importer's defaults (auto-update on,
-                // 24 hours): a manually created subscription used to start
-                // disabled with a blank interval, so the same source reached
-                // the scheduler differently depending on the entry door.
-                interval.setText((24 * 60L).toString())
-                autoUpdate.setText(entryForBool(true), false)
-                throughProxy.setText(entryForBool(false), false)
-                updateWhenConnectedOnly.setText(entryForBool(false), false)
-                return
+    private fun load(restoredGroup: String?) {
+        val id = subscriptionId
+        if (id == null) {
+            groupResolved = true
+            applyDefaults()
+            return
+        }
+        lifecycleScope.launch {
+            val (existing, groupId) = withContext(Dispatchers.IO) {
+                val existing = MikuSubscriptions.list().firstOrNull { it.id == id }
+                val savedGroup = if (restoredGroup == null) {
+                    com.miku.ray.MikuProfiles.impl?.get(id)?.groupId
+                } else {
+                    null
+                }
+                existing to savedGroup
             }
-        name.setText(existing.name)
-        url.setText(existing.url)
-        interval.setText(existing.intervalMinutes.toString())
-        autoUpdate.setText(entryForBool(existing.autoUpdate), false)
-        throughProxy.setText(entryForBool(existing.throughProxy), false)
-        updateWhenConnectedOnly.setText(entryForBool(existing.updateWhenConnectedOnly), false)
+            groupId?.takeIf { it.isNotBlank() }?.let {
+                selectedGroup = it
+                groupResolved = true
+            }
+            if (restoredGroup != null || groupId != null) groupResolved = true
+            if (existing == null) {
+                applyDefaults()
+            } else {
+                name.setText(existing.name)
+                url.setText(existing.url)
+                interval.setText(existing.intervalMinutes.toString())
+                autoUpdate.setText(entryForBool(existing.autoUpdate), false)
+                throughProxy.setText(entryForBool(existing.throughProxy), false)
+                updateWhenConnectedOnly.setText(entryForBool(existing.updateWhenConnectedOnly), false)
+            }
+        }
+    }
+
+    private fun applyDefaults() {
+        // Match the deep-link importer's defaults (auto-update on,
+        // 24 hours): a manually created subscription used to start
+        // disabled with a blank interval, so the same source reached
+        // the scheduler differently depending on the entry door.
+        interval.setText((24 * 60L).toString())
+        autoUpdate.setText(entryForBool(true), false)
+        throughProxy.setText(entryForBool(false), false)
+        updateWhenConnectedOnly.setText(entryForBool(false), false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("savedSubscriptionId", subscriptionId)
-        outState.putString("groupId", selectedGroup)
+        if (groupResolved || intent.getStringExtra("groupId") != null) {
+            outState.putString("groupId", selectedGroup)
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -174,14 +206,16 @@ class SubEditActivity : HelperBaseActivity() {
         showLoading()
         lifecycleScope.launch {
             try {
-                val fetched = MikuSubscriptions.saveAndRefresh(
-                    subscriptionId, title, address, automatic, minutes, proxy, onlyWhenConnected,
-                    onSaved = {
-                        intent.putExtra("subId", it)
-                        com.miku.ray.MikuProfiles.impl?.moveToGroup(it, selectedGroup)
-                        com.miku.ray.handler.SettingsChangeManager.makeSetupGroupTab()
-                    },
-                )
+                val fetched = withContext(Dispatchers.IO) {
+                    MikuSubscriptions.saveAndRefresh(
+                        subscriptionId, title, address, automatic, minutes, proxy, onlyWhenConnected,
+                        onSaved = { savedId ->
+                            intent.putExtra("subId", savedId)
+                            com.miku.ray.MikuProfiles.impl?.moveToGroup(savedId, selectedGroup)
+                            com.miku.ray.handler.SettingsChangeManager.makeSetupGroupTab()
+                        },
+                    )
+                }
                 if (fetched) finish()
                 else android.widget.Toast.makeText(this@SubEditActivity,
                     // The gate in MihomoSubscriptionUpdater skips the fetch

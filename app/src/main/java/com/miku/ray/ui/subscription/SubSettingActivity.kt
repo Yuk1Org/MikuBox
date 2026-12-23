@@ -101,15 +101,21 @@ class SubSettingActivity : HelperBaseActivity() {
     }
 
     private fun reload() {
-        val all = MikuSubscriptions.list()
-        val visible = if (query.isEmpty()) {
-            all
-        } else {
-            all.filter { it.name.contains(query, true) || it.url.contains(query, true) }
+        val requestedQuery = query
+        lifecycleScope.launch {
+            val all = withContext(Dispatchers.IO) { MikuSubscriptions.list() }
+            if (requestedQuery != query) return@launch
+            val visible = if (requestedQuery.isEmpty()) {
+                all
+            } else {
+                all.filter {
+                    it.name.contains(requestedQuery, true) || it.url.contains(requestedQuery, true)
+                }
+            }
+            adapter.submit(visible)
+            emptyState.isVisible = all.isEmpty()
+            recycler.isVisible = all.isNotEmpty()
         }
-        adapter.submit(visible)
-        emptyState.isVisible = all.isEmpty()
-        recycler.isVisible = all.isNotEmpty()
     }
 
     private fun openEditor(id: String?) {
@@ -120,17 +126,21 @@ class SubSettingActivity : HelperBaseActivity() {
 
     /** Off is stored as "no schedule", which is what the updater keys off. */
     private fun setAutoUpdate(id: String, enabled: Boolean) {
-        val current = MikuSubscriptions.list().firstOrNull { it.id == id } ?: return
-        MikuSubscriptions.upsert(
-            id = id,
-            name = current.name,
-            url = current.url,
-            autoUpdate = enabled,
-            intervalMinutes = if (enabled) current.intervalMinutes.coerceAtLeast(DEFAULT_INTERVAL_MINUTES) else 0L,
-            throughProxy = current.throughProxy,
-            updateWhenConnectedOnly = current.updateWhenConnectedOnly,
-        )
-        reload()
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                val current = MikuSubscriptions.list().firstOrNull { it.id == id } ?: return@withContext
+                MikuSubscriptions.upsert(
+                    id = id,
+                    name = current.name,
+                    url = current.url,
+                    autoUpdate = enabled,
+                    intervalMinutes = if (enabled) current.intervalMinutes.coerceAtLeast(DEFAULT_INTERVAL_MINUTES) else 0L,
+                    throughProxy = current.throughProxy,
+                    updateWhenConnectedOnly = current.updateWhenConnectedOnly,
+                )
+            }
+            reload()
+        }
     }
 
     private fun confirmRemove(id: String, name: String) {
@@ -144,8 +154,10 @@ class SubSettingActivity : HelperBaseActivity() {
         val dialog = MaterialAlertDialogBuilder(this)
             .setView(binding.root)
             .setPositiveButton(R.string.del_button_dialog_comfirm) { _, _ ->
-                MikuSubscriptions.remove(id)
-                reload()
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { MikuSubscriptions.remove(id) }
+                    reload()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
@@ -163,9 +175,9 @@ class SubSettingActivity : HelperBaseActivity() {
     }
 
     private fun refreshAll() {
-        val ids = MikuSubscriptions.list().map { it.id }
-        if (ids.isEmpty()) return
         lifecycleScope.launch {
+            val ids = withContext(Dispatchers.IO) { MikuSubscriptions.list().map { it.id } }
+            if (ids.isEmpty()) return@launch
             val results = withContext(Dispatchers.IO) { ids.map { MikuSubscriptions.refresh(it) } }
             val message = if (results.all { it }) {
                 R.string.title_alerter_success

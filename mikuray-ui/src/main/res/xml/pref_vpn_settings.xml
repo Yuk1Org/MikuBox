@@ -11,7 +11,9 @@
         <EditTextPreference android:dialogMessage="@string/title_pref_vpn_mtu_tip" android:icon="@drawable/rmx_design_ruler_line" android:inputType="number" android:key="pref_vpn_mtu" android:summary="1500" android:title="@string/title_pref_vpn_mtu" app:dialogIcon="@drawable/rmx_design_ruler_line" app:layout="@layout/uwu_mid" />
         <EditTextPreference android:key="tun.dns-hijack" android:title="@string/mihomo_dns_hijack" android:icon="@drawable/rmx_route_line" app:layout="@layout/uwu_mid" />
         <EditTextPreference android:key="tun.udp-timeout" android:title="@string/mihomo_udp_timeout" android:icon="@drawable/rmx_time_line" app:layout="@layout/uwu_mid" />
-        <EditTextPreference android:key="tun.icmp-timeout" android:title="@string/mihomo_icmp_timeout" android:icon="@drawable/rmx_time_line" app:layout="@layout/uwu_bot" />
+        <EditTextPreference android:key="tun.icmp-timeout" android:title="@string/mihomo_icmp_timeout" android:icon="@drawable/rmx_time_line" app:layout="@layout/uwu_mid" />
+        <ListPreference android:icon="@drawable/rmx_global_line" android:key="tun.endpoint-independent-nat" android:title="@string/mihomo_endpoint_independent_nat" app:layout="@layout/uwu_mid" />
+        <ListPreference android:icon="@drawable/rmx_system_shield_check_line" android:key="tun.disable-icmp-forwarding" android:title="@string/mihomo_disable_icmp_forwarding" app:layout="@layout/uwu_bot" />
         <Preference android:title="@string/mihomo_section_vpn_routing" android:selectable="false" app:layout="@layout/uwu_section_title" />
         <ListPreference android:defaultValue="1" android:entries="@array/vpn_bypass_lan" android:entryValues="@array/vpn_bypass_lan_value" android:icon="@drawable/rmx_node_tree" android:key="pref_vpn_bypass_lan" android:summary="%s" android:title="@string/mihomo_vpn_route_mode" app:dialogIcon="@drawable/rmx_node_tree" app:layout="@layout/uwu_top" />
         <EditTextPreference android:key="vpn.route-address" android:title="@string/mihomo_route_addresses" android:icon="@drawable/rmx_node_tree" app:layout="@layout/uwu_mid" />

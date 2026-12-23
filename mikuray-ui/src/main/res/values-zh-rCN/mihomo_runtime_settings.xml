@@ -15,6 +15,8 @@
     <string name="mihomo_dns_hijack_hint">以空格或换行分隔，例如 any:53 tcp://any:53。清空关闭劫持；关闭时应使用可达的 VPN DNS 服务器。重新连接后生效。</string>
     <string name="mihomo_udp_timeout">TUN UDP 超时（秒）</string>
     <string name="mihomo_icmp_timeout">TUN ICMP 超时（秒）</string>
+    <string name="mihomo_endpoint_independent_nat">端点独立 NAT（TUN）</string>
+    <string name="mihomo_disable_icmp_forwarding">禁用 ICMP 转发（TUN）</string>
     <string name="mihomo_preview_core">路由模式、端口、局域网访问、嗅探、DNS 解析、Fake-IP 与 Geo 数据源</string>
     <string name="mihomo_preview_vpn">IPv6、保持唤醒、DNS 劫持、TUN 栈、VPN 路由、MTU、分应用代理与超时</string>
     <string name="mihomo_preview_advanced">TCP 并发、统一延迟、进程查找、Geo 低内存、TLS、连接保活、配置覆写脚本与应用诊断</string>

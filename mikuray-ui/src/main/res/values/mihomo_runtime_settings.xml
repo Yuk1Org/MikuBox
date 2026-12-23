@@ -15,6 +15,8 @@
     <string name="mihomo_dns_hijack_hint">Separate entries with spaces or newlines, e.g. any:53 tcp://any:53. Clear to disable hijacking; use a reachable VPN DNS server when disabled. Reconnect to apply.</string>
     <string name="mihomo_udp_timeout">TUN UDP timeout (seconds)</string>
     <string name="mihomo_icmp_timeout">TUN ICMP timeout (seconds)</string>
+    <string name="mihomo_endpoint_independent_nat">Endpoint-independent NAT (TUN)</string>
+    <string name="mihomo_disable_icmp_forwarding">Disable ICMP forwarding (TUN)</string>
     <string name="mihomo_preview_core">Routing mode, ports, LAN access, sniffing, DNS resolvers, Fake-IP and Geo data sources</string>
     <string name="mihomo_preview_vpn">IPv6, keep awake, DNS hijacking, TUN stack, VPN routes, MTU, per-app proxy and timeouts</string>
     <string name="mihomo_preview_advanced">TCP concurrency, unified delay, process lookup, low-memory Geo loader, TLS, keep-alive, configuration scripts and app diagnostics</string>

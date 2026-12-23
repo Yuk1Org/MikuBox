@@ -55,7 +55,10 @@ class ProxyMemberAdapter(
     /** Repaints one row after its probe returned. */
     fun updateProbe(name: String, value: Int) {
         val index = members.indexOfFirst { it.name == name }
-        if (index >= 0) notifyItemChanged(index)
+        if (index >= 0) {
+            members = members.toMutableList().also { it[index] = it[index].copy(probed = value) }
+            notifyItemChanged(index)
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder =

@@ -1488,6 +1488,8 @@ yang kamu butuhin."</string>
     <string name="mihomo_geo_standard">Pemuat standar</string>
     <string name="mihomo_global_exit">Keluar global: %1$s</string>
     <string name="mihomo_icmp_timeout">Batas waktu ICMP TUN (detik)</string>
+    <string name="mihomo_endpoint_independent_nat">NAT independen endpoint (TUN)</string>
+    <string name="mihomo_disable_icmp_forwarding">Nonaktifkan penerusan ICMP (TUN)</string>
     <string name="mihomo_invalid_value">Nilai di luar rentang yang diizinkan</string>
     <string name="mihomo_ipv6_inbound">Masuk IPv6</string>
     <string name="mihomo_mode_direct">Langsung</string>

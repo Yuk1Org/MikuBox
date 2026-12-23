@@ -26,6 +26,7 @@ import com.miku.ray.core.LauncherManager
 import com.miku.ray.databinding.FragmentGroupServerBinding
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
+import com.miku.ray.ui.server.ServerAnytlsActivity
 import com.miku.ray.ui.server.ServerCustomConfigActivity
 import com.miku.ray.ui.server.ServerGroupActivity
 import com.miku.ray.ui.server.ServerHysteria2Activity
@@ -349,6 +350,10 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
 
             EConfigType.HYSTERIA2 -> {
                 ownerActivity.startActivity(intent.setClass(ownerActivity, ServerHysteria2Activity::class.java))
+            }
+
+            EConfigType.ANYTLS -> {
+                ownerActivity.startActivity(intent.setClass(ownerActivity, ServerAnytlsActivity::class.java))
             }
 
             else -> {

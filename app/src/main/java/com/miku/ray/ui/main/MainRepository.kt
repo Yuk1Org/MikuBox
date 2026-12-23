@@ -138,8 +138,65 @@ class MainRepository(
     override fun updateConfigViaSubAll(): SubscriptionUpdateResult =
         if (com.miku.ray.MikuProfiles.impl != null) com.miku.ray.MikuSubscriptions.refreshAll() else AngConfigManager.updateConfigViaSubAll()
 
-    override fun updateConfigViaSub(subscriptionCache: SubscriptionCache): SubscriptionUpdateResult =
-        if (com.miku.ray.MikuProfiles.impl != null) com.miku.ray.MikuSubscriptions.refreshAll() else AngConfigManager.updateConfigViaSub(subscriptionCache)
+    override fun updateConfigViaSub(subscriptionCache: SubscriptionCache): SubscriptionUpdateResult {
+        if (com.miku.ray.MikuProfiles.impl == null) {
+            return AngConfigManager.updateConfigViaSub(subscriptionCache)
+        }
+        if (!subscriptionCache.subscription.enabled) {
+            return SubscriptionUpdateResult(skipCount = 1)
+        }
+        return try {
+            val target = findTargetSubscription(subscriptionCache, com.miku.ray.MikuSubscriptions.list())
+                ?: return SubscriptionUpdateResult(skipCount = 1)
+            if (com.miku.ray.MikuSubscriptions.refresh(target.id)) {
+                SubscriptionUpdateResult(configCount = 1, successCount = 1)
+            } else {
+                SubscriptionUpdateResult(configCount = 1, failureCount = 1)
+            }
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "Failed to update subscription ${subscriptionCache.guid}", e)
+            SubscriptionUpdateResult(configCount = 1, failureCount = 1)
+        }
+    }
+
+    // Gson deserialization can inject nulls into non-null Kotlin String fields.
+    @Suppress("UNNECESSARY_SAFE_CALL")
+    private fun findTargetSubscription(
+        subscriptionCache: SubscriptionCache,
+        subscriptions: List<com.miku.ray.MikuSubscriptions.Subscription>,
+    ): com.miku.ray.MikuSubscriptions.Subscription? {
+        val guid = subscriptionCache.guid?.trim().orEmpty()
+        if (guid.isNotEmpty()) {
+            subscriptions.firstOrNull { it.id.trim() == guid }?.let { return it }
+        }
+        val url = subscriptionCache.subscription.url?.trim().orEmpty()
+        val remarks = subscriptionCache.subscription.remarks?.trim().orEmpty()
+        if (url.isNotEmpty()) {
+            val byUrl = subscriptions.filter { it.url.trim() == url }
+            if (byUrl.size == 1) {
+                val candidate = byUrl.first()
+                if (remarks.isNotEmpty() && candidate.name.trim() != remarks) {
+                    return null
+                }
+                return candidate
+            }
+            if (byUrl.size > 1) {
+                val byName = if (remarks.isNotEmpty()) {
+                    byUrl.filter { it.name.trim() == remarks }
+                } else {
+                    emptyList()
+                }
+                if (byName.size == 1) {
+                    return byName.first()
+                }
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "Ambiguous subscription URL match for '$url' (matches=${byUrl.size}, remarks='$remarks')",
+                )
+            }
+        }
+        return null
+    }
 
     override fun shareNonCustomConfigsToClipboard(guids: List<String>): Int =
         AngConfigManager.shareNonCustomConfigsToClipboard(app, guids)

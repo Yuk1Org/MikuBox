@@ -16,7 +16,7 @@
     <string name="mihomo_udp_timeout">TUN UDP 超时（秒）</string>
     <string name="mihomo_icmp_timeout">TUN ICMP 超时（秒）</string>
     <string name="mihomo_preview_core">路由模式、端口、局域网访问、嗅探、DNS 解析、Fake-IP 与 Geo 数据源</string>
-    <string name="mihomo_preview_vpn">IPv6、保持唤醒、DNS 劫持、TUN 栈、VPN 路由、MTU、分应用代理、超时与按需连接</string>
+    <string name="mihomo_preview_vpn">IPv6、保持唤醒、DNS 劫持、TUN 栈、VPN 路由、MTU、分应用代理与超时</string>
     <string name="mihomo_preview_advanced">TCP 并发、统一延迟、进程查找、Geo 低内存、TLS、连接保活、配置覆写脚本与应用诊断</string>
     <string name="mihomo_route_profile">使用配置中的包含路由</string>
     <string name="mihomo_route_public">绕过私有网络</string>
@@ -43,4 +43,5 @@
     <string name="mihomo_allow_bypass">允许应用绕过 VPN · vpn.allow-bypass</string>
     <string name="mihomo_ipv6_inbound">接管 IPv6 流量 · vpn.ipv6-inbound</string>
     <string name="mihomo_proxy_exclusions">系统代理绕过域名 · vpn.proxy-exclusions</string>
+    <string name="mihomo_script_select_profile">请先选择已下载的配置。</string>
 </resources>

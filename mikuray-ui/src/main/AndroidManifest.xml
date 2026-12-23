@@ -2920,24 +2920,17 @@
         </activity-alias>
 
         <activity
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleTask"
             android:name="com.miku.ray.ui.main.MainActivity">
 
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
-            </intent-filter>
             <!-- MikuBox deviation from upstream MikuRay (2026-10-02): the two
-                 VIEW intent-filters for .mikutheme/.mikubackup files and the
-                 theme/backup MIME types were removed. MikuBox's app manifest
-                 forces this activity to exported=false, so those filters were
-                 unreachable dead config in release builds (any external
-                 "Open with" entry died at resolution). Note the QS tile
-                 settings filter above is equally unreachable while the
-                 activity stays non-exported — SystemUI cannot resolve it; a
-                 dedicated exported relay activity is the fix if either entry
-                 is ever wanted. Re-syncing this file from upstream restores
-                 the removed filters. -->
+                 VIEW intent-filters for .mikutheme/.mikubackup files, the
+                 theme/backup MIME types, and the QS_TILE_PREFERENCES filter
+                 were removed because this activity stays non-exported. Quick
+                 Settings tile preferences now live on the exported relay
+                 com.mikubox.mihomo.service.TilePreferencesActivity. Re-syncing
+                 this file from upstream restores the removed filters. -->
 
             <meta-data
                 android:name="android.app.shortcuts"
@@ -3040,9 +3033,6 @@
             android:exported="false"
             android:name="com.miku.ray.ui.userasset.UserAssetUrlActivity"
             android:windowSoftInputMode="stateUnchanged|adjustResize" />
-        <activity
-            android:exported="false"
-            android:name="com.miku.ray.ui.ScannerActivity" />
         <!--
             No android:process here or on the Tasker receiver below, unlike
             MikuRay: its tunnel ran in :daemon, but MikuBox's VPN service and its
@@ -3065,6 +3055,11 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:name="com.miku.ray.ui.shortcut.ScStopActivity"
+            android:theme="@style/AppThemeDayNight.NoActionBar.Translucent" />
+        <activity
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:name="com.miku.ray.ui.shortcut.ScScannerActivity"
             android:theme="@style/AppThemeDayNight.NoActionBar.Translucent" />
         <activity
             android:exported="false"

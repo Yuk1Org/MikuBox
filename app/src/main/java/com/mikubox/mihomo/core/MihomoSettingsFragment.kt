@@ -236,10 +236,19 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
 
     fun bindAdvanced() {
         AutomationPreferences.bindScript(fragment)
-        choice("external-controller", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.controller(ctx).toString()) { CoreOverrides.setController(ctx, it.toInt()) }
+        choice("external-controller", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.controller(ctx).toString()) {
+            val mode = it.toInt()
+            CoreOverrides.setController(ctx, mode)
+            if (mode == CoreOverrides.ON) {
+                fragment.findPreference<EditTextPreference>("external-controller.address")?.text = CoreOverrides.controllerAddress(ctx)
+                fragment.findPreference<EditTextPreference>("external-controller.secret")?.text = CoreOverrides.controllerSecret(ctx)
+            }
+        }
         text("external-controller.address", CoreOverrides.controllerAddress(ctx), { it.substringAfterLast(':').toIntOrNull() in 1..65535 && it.substringBeforeLast(':').isNotBlank() }) { CoreOverrides.setControllerAddress(ctx, it) }
         text("external-controller.secret", CoreOverrides.controllerSecret(ctx), { it.isNotBlank() }) { CoreOverrides.setControllerSecret(ctx, it) }
-        fragment.findPreference<EditTextPreference>("external-controller.secret")?.summaryProvider = Preference.SummaryProvider<EditTextPreference> { "••••••" }
+        fragment.findPreference<EditTextPreference>("external-controller.secret")?.summaryProvider = Preference.SummaryProvider<EditTextPreference> {
+            if (it.text.isNullOrBlank()) getString(R.string.mihomo_follow_profile) else "••••••"
+        }
 
         toggle("unified-delay", MihomoCoreSettings.unifiedDelay(ctx)) { MihomoCoreSettings.setUnifiedDelay(ctx, it) }
         toggle("tcp-concurrent", MihomoCoreSettings.tcpConcurrent(ctx)) { MihomoCoreSettings.setTcpConcurrent(ctx, it) }
@@ -252,6 +261,7 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         text("keep-alive-interval", CoreOverrides.keepAliveInterval(ctx).takeIf { it > 0 }?.toString().orEmpty(), { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setKeepAliveInterval(ctx, it.toIntOrNull() ?: 0) }
         if (android.os.Build.VERSION.SDK_INT < 29) fragment.findPreference<Preference>("find-process-mode")?.apply {
             isEnabled = false
+            summaryProvider = null
             summary = getString(R.string.mihomo_process_requirement)
         }
         choice("global-client-fingerprint", CoreOverrides.ClientFingerprint.entries.map { it.name }, CoreOverrides.ClientFingerprint.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, CoreOverrides.clientFingerprint(ctx).name) { CoreOverrides.setClientFingerprint(ctx, CoreOverrides.ClientFingerprint.valueOf(it)) }

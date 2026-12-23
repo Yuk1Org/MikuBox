@@ -1530,7 +1530,7 @@
     <string name="mihomo_performance">Производительность и подключения Mihomo</string>
     <string name="mihomo_preview_advanced">Параллельный TCP, единая задержка, поиск процессов, экономный загрузчик Geo, TLS, keep-alive, сценарии конфигурации и диагностика приложения</string>
     <string name="mihomo_preview_core">Режим маршрутизации, порты, доступ в LAN, сниффинг, DNS-серверы, Fake-IP и источники Geo-данных</string>
-    <string name="mihomo_preview_vpn">IPv6, удержание пробуждения, перехват DNS, стек TUN, маршруты VPN, MTU, по-приложенный прокси, тайм-ауты и подключение по требованию</string>
+    <string name="mihomo_preview_vpn">IPv6, удержание пробуждения, перехват DNS, стек TUN, маршруты VPN, MTU, по-приложенный прокси и тайм-ауты</string>
     <string name="mihomo_process_always">Всегда определять процесс</string>
     <string name="mihomo_process_requirement">Требуется Android 10 или новее и активный VPN</string>
     <string name="mihomo_process_strict">Определять, когда того требуют правила процессов</string>
@@ -1562,6 +1562,7 @@
     <string name="mihomo_script_rename">Переименовать</string>
     <string name="mihomo_script_result">Результат сценария (до переопределений настроек)</string>
     <string name="mihomo_script_save">Проверить и сохранить</string>
+    <string name="mihomo_script_select_profile">Сначала выберите загруженный профиль.</string>
     <string name="mihomo_script_summary">Применяется к профилям, наследующим глобальный сценарий, до переопределений настроек. Ошибка прерывает подключение.</string>
     <string name="mihomo_script_test">Предпросмотр результата</string>
     <string name="mihomo_section_adv_controller">Внешний контроллер</string>

@@ -1515,7 +1515,7 @@ yang kamu butuhin."</string>
     <string name="mihomo_performance">Kinerja dan koneksi Mihomo</string>
     <string name="mihomo_preview_advanced">Konkurensi TCP, delay terpadu, pencarian proses, pemuat Geo hemat memori, TLS, keep-alive, skrip konfigurasi dan diagnostik aplikasi</string>
     <string name="mihomo_preview_core">Mode routing, port, akses LAN, sniffing, resolver DNS, Fake-IP dan sumber data Geo</string>
-    <string name="mihomo_preview_vpn">IPv6, tetap bangun, pembajakan DNS, stack TUN, rute VPN, MTU, proxy per aplikasi, batas waktu dan koneksi sesuai permintaan</string>
+    <string name="mihomo_preview_vpn">IPv6, tetap bangun, pembajakan DNS, stack TUN, rute VPN, MTU, proxy per aplikasi dan batas waktu</string>
     <string name="mihomo_process_always">Selalu cari tahu proses</string>
     <string name="mihomo_process_requirement">Butuh Android 10 atau lebih baru dan VPN aktif</string>
     <string name="mihomo_process_strict">Cari tahu saat rule proses memintanya</string>
@@ -1547,6 +1547,7 @@ yang kamu butuhin."</string>
     <string name="mihomo_script_rename">Ganti nama</string>
     <string name="mihomo_script_result">Hasil skrip (sebelum override pengaturan)</string>
     <string name="mihomo_script_save">Validasi dan simpan</string>
+    <string name="mihomo_script_select_profile">Pilih profil yang sudah diunduh terlebih dahulu.</string>
     <string name="mihomo_script_summary">Berlaku untuk profil yang mewarisi skrip global, sebelum override pengaturan. Kesalahan menghentikan koneksi.</string>
     <string name="mihomo_script_test">Pratinjau hasil</string>
     <string name="mihomo_section_adv_controller">Kontroler eksternal</string>

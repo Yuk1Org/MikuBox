@@ -1,6 +1,7 @@
 package com.miku.ray.ui.preference.activity
 
 import com.miku.ray.remixicon.R as RemixR
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -24,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import com.miku.ray.ui.preference.preferencesearch.SearchConfiguration
 import com.miku.ray.ui.preference.preferencesearch.SearchPreferenceActionView
 import com.miku.ray.ui.preference.preferencesearch.SearchPreferenceFragment
 import com.miku.ray.ui.preference.preferencesearch.SearchPreferenceResult
@@ -113,23 +115,38 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
         refreshSearchBarChip()
     }
 
+    companion object {
+        internal fun configureSearch(configuration: SearchConfiguration, context: Context) {
+            configuration.apply {
+                setHistoryEnabled(true)
+                setBreadcrumbsEnabled(true)
+                setFragmentContainerViewId(R.id.settings_container)
+                index(R.xml.pref_ui_settings).addBreadcrumb(context.getString(R.string.title_ui_settings))
+                index(R.xml.pref_ui_home).addBreadcrumb(context.getString(R.string.title_ui_home))
+                index(R.xml.pref_ui_banner).addBreadcrumb(context.getString(R.string.title_ui_banner))
+                index(R.xml.pref_ui_alerts).addBreadcrumb(context.getString(R.string.title_ui_alerts))
+                index(R.xml.pref_about_update).addBreadcrumb(context.getString(R.string.title_about_update))
+                index(R.xml.pref_vpn_settings).addBreadcrumb(context.getString(R.string.title_vpn_settings))
+                index(R.xml.pref_core_settings).addBreadcrumb(context.getString(R.string.title_core_settings))
+                index(R.xml.pref_advanced_settings).addBreadcrumb(context.getString(R.string.title_advanced))
+                ignorePreference("on_demand")
+                ignorePreference("on-demand.enabled")
+                ignorePreference("on-demand.WIFI")
+                ignorePreference("on-demand.CELLULAR")
+                ignorePreference("on-demand.ETHERNET")
+                ignorePreference("on-demand.OTHER")
+                ignorePreference("on-demand.excluded")
+                ignorePreference("on-demand.permission")
+                ignorePreference(AppConfig.PREF_IS_BOOTED)
+            }
+        }
+    }
+
     private fun setupSearchActionView() {
         searchActionView = findViewById(R.id.search_action_view)
         btnClearHistory = findViewById(R.id.btn_clear_history)
         searchActionView.setActivity(this)
-        searchActionView.getSearchConfiguration().apply {
-            setHistoryEnabled(true)
-            setBreadcrumbsEnabled(true)
-            setFragmentContainerViewId(R.id.settings_container)
-            index(R.xml.pref_ui_settings).addBreadcrumb(R.string.title_ui_settings)
-            index(R.xml.pref_ui_home).addBreadcrumb(R.string.title_ui_home)
-            index(R.xml.pref_ui_banner).addBreadcrumb(R.string.title_ui_banner)
-            index(R.xml.pref_ui_alerts).addBreadcrumb(R.string.title_ui_alerts)
-            index(R.xml.pref_about_update).addBreadcrumb(R.string.title_about_update)
-            index(R.xml.pref_vpn_settings).addBreadcrumb(R.string.title_vpn_settings)
-            index(R.xml.pref_core_settings).addBreadcrumb(R.string.title_core_settings)
-            index(R.xml.pref_advanced_settings).addBreadcrumb(R.string.title_advanced)
-        }
+        configureSearch(searchActionView.getSearchConfiguration(), this)
 
         btnClearHistory.setOnClickListener {
             currentSearchFragment()?.clearHistory()

@@ -9,6 +9,7 @@
         app:sectionIcon="@drawable/rmx_system_notification_badge_line">
 
         <androidx.preference.SwitchPreferenceCompat
+            android:defaultValue="true"
             android:icon="@drawable/rmx_speed_line"
             android:key="pref_speed_enabled"
             android:summary="@string/summary_pref_speed_enabled"

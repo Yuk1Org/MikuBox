@@ -7,12 +7,11 @@ import android.content.Context
 import com.miku.ray.AppConfig
 import com.miku.ray.MikuCoreBridge
 import com.miku.ray.dto.OutboundTrafficStat
-import com.miku.ray.extension.toSpeedString
-import com.miku.ray.extension.toTrafficString
 import com.miku.ray.handler.ExitIpSnapshot
 import com.miku.ray.handler.TrafficController
 import com.mikubox.mihomo.core.MihomoCore
-import com.mikubox.mihomo.core.filterLeafTrafficStats
+import com.mikubox.mihomo.core.MihomoTrafficDelta
+import com.mikubox.mihomo.core.MikuRayCoreBridge
 import com.mikubox.mihomo.core.resolveTrafficGroupNames
 import com.mikubox.mihomo.service.MikuVpnService
 import com.mikubox.mihomo.service.notifyConnectionSound
@@ -29,6 +28,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.xmlpull.v1.XmlPullParser
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,31 +37,35 @@ import java.util.concurrent.atomic.AtomicInteger
 class TrafficAndAlertsTest {
 
     private lateinit var context: Context
-    private lateinit var defaultAlertBoolPref: (String, Boolean) -> Boolean
-    private lateinit var defaultConnectionSoundHandler: (Context, Boolean) -> Unit
+    private lateinit var originalLocale: Locale
 
     @Before
     fun setUp() {
+        originalLocale = Locale.getDefault()
+        Locale.setDefault(Locale.US)
         context = RuntimeEnvironment.getApplication()
         TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
+        MikuRayCoreBridge.invalidateTrafficGroupCache()
         ExitIpSnapshot.invalidate()
-        val probe = Robolectric.buildService(MikuVpnService::class.java).create().get()
-        defaultAlertBoolPref = probe.alertBoolPref
-        defaultConnectionSoundHandler = probe.connectionSoundHandler
     }
 
     @After
     fun tearDown() {
         TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
+        MikuRayCoreBridge.trafficDeltaProvider = { MihomoTrafficDelta.take() }
+        MikuRayCoreBridge.proxiesProvider = { MihomoCore.proxies() }
+        MikuRayCoreBridge.groupOrderProvider = { MihomoCore.groupOrder() }
+        MikuRayCoreBridge.invalidateTrafficGroupCache()
         ExitIpSnapshot.invalidate()
         MikuCoreBridge.install(InertBridge)
+        Locale.setDefault(originalLocale)
     }
 
     @Test
     fun multiHopChainTrafficIsCountedOnceAcrossCoreBridgeSeam() {
-        val fakeStats = """
+        val rawStats = """
             GLOBAL,uplink,1000
             GLOBAL,downlink,2000
             SELECT,uplink,1000
@@ -73,11 +78,18 @@ class TrafficAndAlertsTest {
             direct,downlink,400
             block,uplink,999
         """.trimIndent()
-        val groupNames = setOf("GLOBAL", "SELECT", "AUTO")
-        val filtered = filterLeafTrafficStats(fakeStats, groupNames)
-        MikuCoreBridge.install(object : MikuCoreBridge.Impl by InertBridge {
-            override fun outboundTrafficStats(): String = filtered
-        })
+        val proxyLoads = AtomicInteger(0)
+        MikuRayCoreBridge.trafficDeltaProvider = { rawStats }
+        MikuRayCoreBridge.proxiesProvider = {
+            proxyLoads.incrementAndGet()
+            mapOf(
+                "GLOBAL" to MihomoCore.Proxy("GLOBAL", "Selector", "SELECT", listOf("SELECT", "HK-01"), 0, true),
+                "SELECT" to MihomoCore.Proxy("SELECT", "Selector", "AUTO", listOf("AUTO"), 0, true),
+                "HK-01" to MihomoCore.Proxy("HK-01", "Shadowsocks", null, emptyList(), 42, true),
+            )
+        }
+        MikuRayCoreBridge.groupOrderProvider = { listOf("SELECT", "AUTO") }
+        MikuCoreBridge.install(MikuRayCoreBridge)
 
         var recorded: List<Long>? = null
         TrafficController.setListener(object : TrafficController.Listener {
@@ -95,10 +107,36 @@ class TrafficAndAlertsTest {
         val result = TrafficController.dispatchTick(now = 4_000L)
         assertNotNull(result)
         assertEquals(listOf(1_000L, 2_000L, 300L, 400L, 3_000L), recorded)
+        assertEquals(1, proxyLoads.get())
+
+        // Cached group names are reused until explicitly invalidated.
+        TrafficController.dispatchTick(now = 7_000L)
+        assertEquals(1, proxyLoads.get())
+
+        // After invalidation, a newly introduced group name is fetched and filtered.
+        MikuRayCoreBridge.proxiesProvider = {
+            proxyLoads.incrementAndGet()
+            mapOf(
+                "GLOBAL" to MihomoCore.Proxy("GLOBAL", "Selector", "NEW_GROUP", listOf("NEW_GROUP", "HK-01"), 0, true),
+                "NEW_GROUP" to MihomoCore.Proxy("NEW_GROUP", "URLTest", "HK-01", listOf("HK-01"), 0, true),
+                "HK-01" to MihomoCore.Proxy("HK-01", "Shadowsocks", null, emptyList(), 42, true),
+            )
+        }
+        MikuRayCoreBridge.groupOrderProvider = { listOf("NEW_GROUP") }
+        MikuRayCoreBridge.trafficDeltaProvider = {
+            """
+                NEW_GROUP,uplink,750
+                HK-01,uplink,750
+            """.trimIndent()
+        }
+        MikuRayCoreBridge.invalidateTrafficGroupCache()
+        val afterInvalidation = TrafficController.dispatchTick(now = 10_000L)
+        assertEquals(2, proxyLoads.get())
+        assertEquals(750L, afterInvalidation!!.first.proxyUplink)
     }
 
     @Test
-    fun trafficControllerExcludesGroupTagsAndSumsDistinctLeafNodes() {
+    fun trafficControllerExcludesGroupTagsNormalizesBuiltinsAndSumsLeaves() {
         val stats = listOf(
             OutboundTrafficStat("GLOBAL", AppConfig.UPLINK, 2_000L),
             OutboundTrafficStat("SELECT", AppConfig.UPLINK, 2_000L),
@@ -107,9 +145,11 @@ class TrafficAndAlertsTest {
             OutboundTrafficStat("JP-01", AppConfig.UPLINK, 1_000L),
             OutboundTrafficStat("HK-01", AppConfig.DOWNLINK, 500L),
             OutboundTrafficStat("JP-01", AppConfig.DOWNLINK, 700L),
-            OutboundTrafficStat(AppConfig.TAG_DIRECT, AppConfig.UPLINK, 250L),
-            OutboundTrafficStat(AppConfig.TAG_DIRECT, AppConfig.DOWNLINK, 350L),
-            OutboundTrafficStat(AppConfig.TAG_BLOCKED, AppConfig.UPLINK, 999L),
+            OutboundTrafficStat("DIRECT", AppConfig.UPLINK, 250L),
+            OutboundTrafficStat("direct", AppConfig.DOWNLINK, 350L),
+            OutboundTrafficStat("REJECT", AppConfig.UPLINK, 999L),
+            OutboundTrafficStat("REJECT-DROP", AppConfig.DOWNLINK, 888L),
+            OutboundTrafficStat(AppConfig.TAG_BLOCKED, AppConfig.UPLINK, 777L),
         )
         val totals = TrafficController.aggregateOutboundStats(
             stats = stats,
@@ -139,7 +179,7 @@ class TrafficAndAlertsTest {
     }
 
     @Test
-    fun sameMillisecondTicksProducePositiveIntervalAndFiniteSpeeds() {
+    fun sameMillisecondTicksProducePositiveIntervalAndExactGuardedSpeeds() {
         var firstInterval = 0L
         var secondInterval = 0L
         TrafficController.setGroupTagsProvider { setOf("GLOBAL", "SELECT") }
@@ -168,16 +208,9 @@ class TrafficAndAlertsTest {
         assertEquals(500L, first.first.proxyUplink)
         assertEquals(500L, second.first.proxyUplink)
 
-        val zeroSpeed = TrafficController.computeSpeedBps(bytes = 0L, intervalMs = 0L)
-        val finiteSpeed = TrafficController.computeSpeedBps(bytes = 1_000L, intervalMs = 0L)
-        val negativeWindowSpeed = TrafficController.computeSpeedBps(bytes = 1_000L, intervalMs = -50L)
-        assertEquals(0L, zeroSpeed)
-        assertTrue(finiteSpeed > 0L && finiteSpeed < Long.MAX_VALUE)
-        assertTrue(negativeWindowSpeed > 0L && negativeWindowSpeed < Long.MAX_VALUE)
-
-        val text = TrafficController.formatSpeedText(upBytes = 1_000L, downBytes = 0L, intervalMs = 0L)
-        assertFalse(text.contains("Infinity", ignoreCase = true))
-        assertFalse(text.contains("NaN", ignoreCase = true))
+        assertEquals(0L, TrafficController.computeSpeedBps(bytes = 0L, intervalMs = 0L))
+        assertEquals(1_000_000L, TrafficController.computeSpeedBps(bytes = 1_000L, intervalMs = 0L))
+        assertEquals(1_000_000L, TrafficController.computeSpeedBps(bytes = 1_000L, intervalMs = -50L))
     }
 
     @Test
@@ -203,23 +236,13 @@ class TrafficAndAlertsTest {
 
         val notification = postedNotification()
         val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-        val expectedSession = service.getString(
-            R.string.vpn_notification_session,
-            1024L.toTrafficString(),
-            2048L.toTrafficString(),
-        )
-        val forbiddenTotals = service.getString(
-            R.string.vpn_notification_session,
-            (500L * 1024L * 1024L).toTrafficString(),
-            (900L * 1024L * 1024L).toTrafficString(),
-        )
-        assertTrue("Expected session line '$expectedSession' in '$bigText'", bigText.contains(expectedSession))
-        assertFalse("Must not display process-lifetime totals '$forbiddenTotals' in '$bigText'", bigText.contains(forbiddenTotals))
+        assertTrue("Expected session line in '$bigText'", bigText.contains("Session ↑1.0 KB ↓2.0 KB"))
+        assertFalse("Must not display process-lifetime totals in '$bigText'", bigText.contains("Session ↑500.0 MB ↓900.0 MB"))
         assertEquals("Home", notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
     }
 
     @Test
-    fun alertPrefsControlSpeedTextGroupNameAndDirectTrafficVisibility() {
+    fun alertPrefsDefaultSpeedOnAndControlSpeedGroupAndDirectTraffic() {
         val traffic = MihomoCore.Traffic(
             uploadPerSecond = 0L,
             downloadPerSecond = 0L,
@@ -228,6 +251,21 @@ class TrafficAndAlertsTest {
             uploadSession = 4_096L,
             downloadSession = 8_192L,
         )
+
+        // 0. Preference XML and service default PREF_SPEED_ENABLED to true.
+        assertEquals("true", prefDefaultValueFromXml(AppConfig.PREF_SPEED_ENABLED))
+        val defaultPrefsService = createService(
+            prefs = emptyMap(),
+            profileName = "Tokyo",
+            groupName = "Work",
+            proxyUpBps = 1_000L,
+            proxyDownBps = 2_000L,
+            directUpBps = 300L,
+            directDownBps = 400L,
+        )
+        defaultPrefsService.updateStatsNotification(traffic, request = 0)
+        val defaultNotif = postedNotification()
+        assertEquals("↑1.3 KB/s ↓2.3 KB/s", defaultNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
 
         // 1. Speed disabled suppresses live speed text and direct traffic stats.
         val speedOff = createService(
@@ -245,15 +283,13 @@ class TrafficAndAlertsTest {
         )
         speedOff.updateStatsNotification(traffic, request = 0)
         val offNotif = postedNotification()
-        assertEquals(
-            speedOff.getString(R.string.vpn_notification_running),
-            offNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
-        )
+        assertEquals("Connected", offNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         val offBigText = offNotif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
         assertFalse(offBigText.contains("/s"))
-        assertFalse(offBigText.contains("${AppConfig.TAG_DIRECT}:"))
+        assertFalse(offBigText.contains("proxy:"))
+        assertFalse(offBigText.contains("direct:"))
 
-        // 2. Speed enabled + show group name + show direct traffic.
+        // 2. Speed enabled + show group name + show direct traffic stays consistent across collapsed and expanded views.
         val allOn = createService(
             prefs = mapOf(
                 AppConfig.PREF_SPEED_ENABLED to true,
@@ -270,11 +306,10 @@ class TrafficAndAlertsTest {
         allOn.updateStatsNotification(traffic, request = 0)
         val onNotif = postedNotification()
         assertEquals("Tokyo (Work)", onNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("↑1.3 KB/s ↓2.3 KB/s", onNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         val onBigText = onNotif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-        assertTrue(onBigText.contains("${AppConfig.TAG_PROXY}:"))
-        assertTrue(onBigText.contains(1_000L.toSpeedString()))
-        assertTrue(onBigText.contains("${AppConfig.TAG_DIRECT}:"))
-        assertTrue(onBigText.contains(300L.toSpeedString()))
+        assertTrue(onBigText.contains("proxy: ↑1.0 KB/s ↓2.0 KB/s"))
+        assertTrue(onBigText.contains("direct: ↑300.0 B/s ↓400.0 B/s"))
 
         // 3. Speed enabled + hide direct traffic omits direct stats from text and expanded body.
         val hideDirect = createService(
@@ -292,13 +327,11 @@ class TrafficAndAlertsTest {
         )
         hideDirect.updateStatsNotification(traffic, request = 0)
         val hideNotif = postedNotification()
-        val hideText = hideNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+        assertEquals("↑1.0 KB/s ↓2.0 KB/s", hideNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         val hideBigText = hideNotif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-        assertTrue(hideText.contains(1_000L.toSpeedString()))
-        assertFalse(hideText.contains(300L.toSpeedString()))
-        assertTrue(hideBigText.contains("${AppConfig.TAG_PROXY}:"))
-        assertFalse(hideBigText.contains("${AppConfig.TAG_DIRECT}:"))
-        assertFalse(hideBigText.contains(300L.toSpeedString()))
+        assertTrue(hideBigText.contains("proxy: ↑1.0 KB/s ↓2.0 KB/s"))
+        assertFalse(hideBigText.contains("direct:"))
+        assertFalse(hideBigText.contains("300.0 B/s"))
     }
 
     @Test
@@ -338,7 +371,7 @@ class TrafficAndAlertsTest {
     }
 
     @Test
-    fun vpnServiceTriggersConnectionSoundOnlyWhenEnabledAndTunnelActive() {
+    fun emitConnectionSoundRespectsSoundOnConnectPreference() {
         val events = mutableListOf<Boolean>()
         val service = createService(
             prefs = mapOf(AppConfig.PREF_SOUND_ON_CONNECT to true),
@@ -371,15 +404,29 @@ class TrafficAndAlertsTest {
         val service = Robolectric.buildService(MikuVpnService::class.java).create().get()
         service.alertBoolPref = { key, default -> prefs[key] ?: default }
         service.connectionSoundHandler = onSound ?: { _, _ -> }
-        service.setNotificationContextForTest(
-            profileName = profileName,
-            groupName = groupName,
-            proxyUpBps = proxyUpBps,
-            proxyDownBps = proxyDownBps,
-            directUpBps = directUpBps,
-            directDownBps = directDownBps,
+        service.activeProfileName = profileName
+        service.activeGroupName = groupName
+        service.trafficListener.onTraffic(
+            proxyUplink = proxyUpBps,
+            proxyDownlink = proxyDownBps,
+            directUplink = directUpBps,
+            directDownlink = directDownBps,
+            intervalMs = 1_000L,
         )
         return service
+    }
+
+    private fun prefDefaultValueFromXml(prefKey: String): String? {
+        val parser = context.resources.getXml(R.xml.pref_ui_alerts)
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.getAttributeValue(androidNs, "key") == prefKey) {
+                return parser.getAttributeValue(androidNs, "defaultValue")
+            }
+            event = parser.next()
+        }
+        return null
     }
 
     private fun postedNotification(): Notification {

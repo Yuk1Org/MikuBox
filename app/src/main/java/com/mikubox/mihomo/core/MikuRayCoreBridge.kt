@@ -125,10 +125,14 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
      * traffic loop from multiplying totals and speeds by chain depth.
      */
     override fun outboundTrafficStats(): String =
-        filterLeafTrafficStats(MihomoTrafficDelta.take(), trafficGroupNames())
+        filterLeafTrafficStats(trafficDeltaProvider(), trafficGroupNames())
 
     @Volatile
     private var cachedGroupNames: Set<String>? = null
+
+    internal var trafficDeltaProvider: () -> String = { MihomoTrafficDelta.take() }
+    internal var proxiesProvider: () -> Map<String, MihomoCore.Proxy> = { MihomoCore.proxies() }
+    internal var groupOrderProvider: () -> List<String> = { MihomoCore.groupOrder() }
 
     internal fun invalidateTrafficGroupCache() {
         cachedGroupNames = null
@@ -136,8 +140,8 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
 
     internal fun trafficGroupNames(): Set<String> {
         cachedGroupNames?.let { return it }
-        val proxies = runCatching { MihomoCore.proxies() }.getOrDefault(emptyMap())
-        val groupOrder = runCatching { MihomoCore.groupOrder() }.getOrDefault(emptyList())
+        val proxies = runCatching { proxiesProvider() }.getOrDefault(emptyMap())
+        val groupOrder = runCatching { groupOrderProvider() }.getOrDefault(emptyList())
         val resolved = resolveTrafficGroupNames(proxies, groupOrder)
         if (proxies.isNotEmpty()) {
             cachedGroupNames = resolved

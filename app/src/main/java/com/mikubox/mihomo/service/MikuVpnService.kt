@@ -100,15 +100,6 @@ class MikuVpnService : VpnService(), ServiceControl {
     )
 
     @Volatile
-    private var lastUpload = 0L
-
-    @Volatile
-    private var lastDownload = 0L
-
-    @Volatile
-    private var lastSampleAt = 0L
-
-    @Volatile
     private var exitIpDisplay: String? = null
 
     @Volatile private var exitIpFetchedAt = 0L
@@ -130,10 +121,10 @@ class MikuVpnService : VpnService(), ServiceControl {
      * null until then (the connecting notification falls back to the app name).
      */
     @Volatile
-    private var activeProfileName: String? = null
+    internal var activeProfileName: String? = null
 
     @Volatile
-    private var activeGroupName: String? = null
+    internal var activeGroupName: String? = null
 
     @Volatile
     private var lastProxyUpBps = 0L
@@ -153,7 +144,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         if (connected) SoundPlayer.playConnect(ctx) else SoundPlayer.playDisconnect(ctx)
     }
 
-    private val trafficListener = object : TrafficController.Listener {
+    internal val trafficListener = object : TrafficController.Listener {
         override fun onTraffic(
             proxyUplink: Long,
             proxyDownlink: Long,
@@ -478,9 +469,6 @@ class MikuVpnService : VpnService(), ServiceControl {
                     VpnController.onTunnelConnected(this@MikuVpnService)
                     // Fresh baselines for the notification's speed line, and the
                     // first beat lands immediately so the readout is not blank.
-                    lastUpload = 0L
-                    lastDownload = 0L
-                    lastSampleAt = 0L
                     lastProxyUpBps = 0L
                     lastProxyDownBps = 0L
                     lastDirectUpBps = 0L
@@ -656,34 +644,10 @@ class MikuVpnService : VpnService(), ServiceControl {
         }
     }
 
-    internal fun setNotificationContextForTest(
-        profileName: String?,
-        groupName: String?,
-        proxyUpBps: Long,
-        proxyDownBps: Long,
-        directUpBps: Long,
-        directDownBps: Long,
-    ) {
-        activeProfileName = profileName
-        activeGroupName = groupName
-        lastProxyUpBps = proxyUpBps
-        lastProxyDownBps = proxyDownBps
-        lastDirectUpBps = directUpBps
-        lastDirectDownBps = directDownBps
-    }
-
     internal fun updateStatsNotification(traffic: MihomoCore.Traffic, request: Int) {
-        val now = SystemClock.elapsedRealtime()
-        val sample = notificationSpeed(
-            lastUpload, lastDownload, lastSampleAt,
-            traffic.uploadTotal, traffic.downloadTotal, now,
-        )
         if (generation.get() != request) return
-        lastUpload = traffic.uploadTotal
-        lastDownload = traffic.downloadTotal
-        lastSampleAt = now
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        val speedEnabled = alertBoolPref(AppConfig.PREF_SPEED_ENABLED, false)
+        val speedEnabled = alertBoolPref(AppConfig.PREF_SPEED_ENABLED, true)
         val hideDirectTraffic = alertBoolPref(AppConfig.PREF_HIDE_DIRECT_TRAFFIC_NOTIFICATION, false)
         val showGroupName = alertBoolPref(AppConfig.PREF_SHOW_GROUP_NAME_NOTIFICATION, false)
         val baseTitle = activeProfileName?.takeIf { it.isNotBlank() } ?: getString(R.string.app_name)
@@ -695,8 +659,6 @@ class MikuVpnService : VpnService(), ServiceControl {
             speedEnabled = speedEnabled,
             hideDirectTraffic = hideDirectTraffic,
             connectedText = getString(R.string.vpn_notification_running),
-            totalUpBps = sample.upBps,
-            totalDownBps = sample.downBps,
             proxyUpBps = lastProxyUpBps,
             proxyDownBps = lastProxyDownBps,
             directUpBps = lastDirectUpBps,
@@ -756,7 +718,7 @@ class MikuVpnService : VpnService(), ServiceControl {
     private fun restartVpn() {
         if (tunFd == MihomoCore.NO_TUN) return
         LogUtil.i(message = "restarting the core for changed settings")
-        stopCore()
+        stopCore(playDisconnectSound = false)
         // Both calls run on the same executor, so the start can never overtake the
         // stop and the old core is always shut down first.
         startVpn()
@@ -782,7 +744,7 @@ class MikuVpnService : VpnService(), ServiceControl {
     }
 
     /** Tears the tunnel and the core down, leaving the service itself alive. */
-    private fun stopCore() {
+    private fun stopCore(playDisconnectSound: Boolean = true) {
         // Read before the flags are cleared: a stop that had no tunnel to stop
         // must not tell the UI that a connection ended.
         val hadTunnel = tunFd != MihomoCore.NO_TUN
@@ -793,15 +755,20 @@ class MikuVpnService : VpnService(), ServiceControl {
         starting = false
         running = false
         startedAtMillis = 0L
+        lastProxyUpBps = 0L
+        lastProxyDownBps = 0L
+        lastDirectUpBps = 0L
+        lastDirectDownBps = 0L
         // Nothing left to poll once the core is going down, and a beat that
         // outlived the tunnel would keep asking a stopped core for counters.
         checkpointHandler.removeCallbacks(rowTrafficRefresh)
         checkpointHandler.removeCallbacks(notificationStatsUpdate)
+        TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
         com.mikubox.mihomo.core.MikuRayCoreBridge.invalidateTrafficGroupCache()
         if (hadTunnel) {
             CoreServiceManager.announceTunnelStopped(this)
-            emitConnectionSound(connected = false)
+            if (playDisconnectSound) emitConnectionSound(connected = false)
         }
         checkpointHandler.removeCallbacks(trafficCheckpoint)
         releaseWakeLock()
@@ -1258,8 +1225,6 @@ internal fun buildStatsNotificationContent(
     speedEnabled: Boolean,
     hideDirectTraffic: Boolean,
     connectedText: String,
-    totalUpBps: Long,
-    totalDownBps: Long,
     proxyUpBps: Long,
     proxyDownBps: Long,
     directUpBps: Long,
@@ -1284,7 +1249,7 @@ internal fun buildStatsNotificationContent(
     val contentText = if (hideDirectTraffic) {
         formatSpeeds(proxyUpBps, proxyDownBps)
     } else {
-        formatSpeeds(totalUpBps, totalDownBps)
+        formatSpeeds(proxyUpBps + directUpBps, proxyDownBps + directDownBps)
     }
     val statsLines = buildList {
         add("${AppConfig.TAG_PROXY}: ${formatSpeeds(proxyUpBps, proxyDownBps)}")

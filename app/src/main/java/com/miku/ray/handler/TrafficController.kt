@@ -1,7 +1,9 @@
 package com.miku.ray.handler
 
 import android.app.Service
+import android.os.SystemClock
 import com.miku.ray.AppConfig
+import java.util.Locale
 import com.miku.ray.util.SearchBarChipMode
 import com.miku.ray.core.CoreServiceManager
 import com.miku.ray.core.PolicyGroupTrafficRegistry
@@ -22,6 +24,7 @@ object TrafficController {
     private const val QUERY_INTERVAL_MS = 3000L
     private const val BUILTIN_GLOBAL_GROUP = "GLOBAL"
 
+    // Public across the :mikuray-ui -> :app module boundary for MikuVpnService and its unit tests.
     data class TrafficTotals(
         val proxyUplink: Long,
         val proxyDownlink: Long,
@@ -76,7 +79,7 @@ object TrafficController {
         LogUtil.i(AppConfig.TAG, "TrafficController: stopped")
     }
 
-    fun normalizeIntervalMs(lastTick: Long, now: Long): Long =
+    private fun normalizeIntervalMs(lastTick: Long, now: Long): Long =
         if (lastTick == 0L) QUERY_INTERVAL_MS else (now - lastTick).coerceAtLeast(1L)
 
     fun computeSpeedBps(bytes: Long, intervalMs: Long): Long {
@@ -86,7 +89,7 @@ object TrafficController {
         return if (speed.isFinite()) speed.toLong().coerceAtLeast(0L) else 0L
     }
 
-    fun formatSpeedText(upBytes: Long, downBytes: Long, intervalMs: Long): String {
+    private fun formatSpeedText(upBytes: Long, downBytes: Long, intervalMs: Long): String {
         val upSpeed = computeSpeedBps(upBytes, intervalMs)
         val downSpeed = computeSpeedBps(downBytes, intervalMs)
         return "↑ ${upSpeed.toSpeedString()}  ↓ ${downSpeed.toSpeedString()}"
@@ -104,26 +107,31 @@ object TrafficController {
 
         stats.forEach { stat ->
             if (stat.value <= 0L) return@forEach
+            val normalizedTag = when (stat.tag.uppercase(Locale.ROOT)) {
+                "DIRECT" -> AppConfig.TAG_DIRECT
+                "REJECT", "REJECT-DROP" -> AppConfig.TAG_BLOCKED
+                else -> stat.tag
+            }
             when {
-                stat.tag == AppConfig.TAG_DIRECT -> {
+                normalizedTag == AppConfig.TAG_DIRECT -> {
                     when (stat.direction) {
                         AppConfig.UPLINK -> directUplink += stat.value
                         AppConfig.DOWNLINK -> directDownlink += stat.value
                     }
                 }
 
-                stat.tag == AppConfig.TAG_BLOCKED -> Unit
+                normalizedTag == AppConfig.TAG_BLOCKED -> Unit
 
                 // Connection chains record the same bytes on every hop (groups + leaf).
                 // Only leaf nodes contribute to proxy totals and speeds.
-                stat.tag == BUILTIN_GLOBAL_GROUP || stat.tag in groupTags -> Unit
+                normalizedTag == BUILTIN_GLOBAL_GROUP || normalizedTag in groupTags -> Unit
 
                 else -> {
                     when (stat.direction) {
                         AppConfig.UPLINK -> proxyUplink += stat.value
                         AppConfig.DOWNLINK -> proxyDownlink += stat.value
                     }
-                    PolicyGroupTrafficRegistry.guidForTag(stat.tag)?.let { memberGuid ->
+                    PolicyGroupTrafficRegistry.guidForTag(normalizedTag)?.let { memberGuid ->
                         val entry = memberTraffic.getOrPut(memberGuid) { LongArray(2) }
                         when (stat.direction) {
                             AppConfig.UPLINK -> entry[0] += stat.value
@@ -144,7 +152,7 @@ object TrafficController {
     }
 
     fun dispatchTick(
-        now: Long = System.currentTimeMillis(),
+        now: Long = SystemClock.elapsedRealtime(),
         statsProvider: () -> List<OutboundTrafficStat> = CoreServiceManager::queryAllOutboundTrafficStats,
         groupTags: Set<String> = groupTagsProvider?.invoke().orEmpty(),
     ): Pair<TrafficTotals, Long>? {

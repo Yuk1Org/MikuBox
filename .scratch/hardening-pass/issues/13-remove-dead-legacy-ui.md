@@ -1,7 +1,7 @@
 # 13: Remove unreferenced legacy UI classes
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## What to build
@@ -21,7 +21,12 @@ Double-check via repo-wide search before deleting each file that nothing in `app
 
 ## Acceptance criteria
 
-- [ ] All 8 dead classes are removed cleanly with zero dangling references.
-- [ ] `:app:testDebugUnitTest`, `:app:lintDebug`, and `python3 tools/locale-coverage.py --ci` stay green.
+- [x] All 8 dead classes are removed cleanly with zero dangling references.
+- [x] `:app:testDebugUnitTest`, `:app:lintDebug`, and `python3 tools/locale-coverage.py --ci` stay green.
 
 ## Comments
+- Two-axis review: Spec and Standards passed with no findings; dead classes confirmed zero references across Kotlin/Java/XML/manifest/tests. Child branch refs renamed to anonymous `ticket-*` names before merge.
+
+## Answer
+
+Merged anonymously into `chore/setup-agent-skills` at `1166046` (commit `575c1da`, `Yuk1Org <admin@yuk1.org>`). Verified green after merge: `./gradlew :app:testDebugUnitTest :app:testMihomoBridge --console=plain` (152/152), `./gradlew :app:lintDebug :app:assembleDebug --console=plain` (`BUILD SUCCESSFUL`), and `python3 tools/locale-coverage.py --ci` (`locale coverage OK`).

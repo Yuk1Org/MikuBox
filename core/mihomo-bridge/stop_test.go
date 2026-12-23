@@ -5,6 +5,9 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/metacubex/mihomo/listener"
+	listenerconfig "github.com/metacubex/mihomo/listener/config"
 )
 
 func TestStopClosesMixedTCPAndUDPListeners(t *testing.T) {
@@ -26,7 +29,14 @@ func TestStopClosesMixedTCPAndUDPListeners(t *testing.T) {
 			t.Fatalf("listener did not start: %v", err)
 		}
 		conn.Close()
+		// A closed Android fd is routinely reused by the next VPN session. Leaving
+		// the old config enabled makes Mihomo skip creating that next TUN listener.
+		previousTun := listenerconfig.Tun{Enable: true, Device: "MikuBox", FileDescriptor: 94}
+		listener.LastTunConf = previousTun
 		MihomoStop()
+		if listener.LastTunConf.Enable || listener.LastTunConf.Equal(previousTun) {
+			t.Fatal("shutdown retained an enabled TUN config; reused fd would skip startup")
+		}
 		conn, err = net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
 			conn.Close()

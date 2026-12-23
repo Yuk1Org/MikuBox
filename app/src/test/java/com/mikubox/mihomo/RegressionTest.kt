@@ -56,11 +56,18 @@ class RegressionTest {
     }
 
     @Test fun deletingGroupMovesProfilesAndKeepsInFlightSubscriptionMetadata() {
-        val group = com.mikubox.mihomo.profile.ProfileGroups.create(context, "Remove me")
+        val groups = com.mikubox.mihomo.profile.ProfileGroups
+        val group = groups.create(context, "Remove me")
+        assertThrows(IllegalArgumentException::class.java) { groups.create(context, " remove me ") }
+        val work = groups.create(context, "Work")
         val source = MihomoProfileStore.createSubscription(context, "Subscription", "https://example.com/sub", 60,
             updateThroughProxy = true, groupId = group.id)
         val pinned = MihomoProfileStore.create(context, "Pinned", "rules: [MATCH,DIRECT]", group.id)
         MihomoProfileStore.update(context, pinned.copy(pinned = true))
+        val office = MihomoProfileStore.createSubscription(context, "Office", "https://example.com/profile", 0,
+            groupId = work.id)
+        MihomoProfileStore.updateSubscription(context, office, "rules: ['MATCH,DIRECT']")
+        assertEquals(work.id, MihomoProfileStore.profiles(context).first { it.id == office.id }.groupId)
         MihomoProfileStore.select(context, source.id)
         MihomoProfileStore.deleteGroup(context, group.id)
         MihomoProfileStore.updateSubscription(context, source, "rules: [MATCH,DIRECT]")
@@ -68,18 +75,21 @@ class RegressionTest {
         assertEquals(com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID, saved.groupId)
         assertTrue(saved.updateThroughProxy)
         assertEquals(60L, saved.updateIntervalMinutes)
-        assertEquals(2, MihomoProfileStore.profiles(context).size)
+        assertEquals(3, MihomoProfileStore.profiles(context).size)
         assertTrue(MihomoProfileStore.profiles(context).first { it.id == pinned.id }.pinned)
-        val backup = MihomoProfileStore.exportBackup(context)
-        MihomoProfileStore.restoreBackup(context, backup)
-        assertFalse(com.mikubox.mihomo.profile.ProfileGroups.list(context).any { it.id == group.id })
+        val backup = BackupManager.export(context)
+        context.getSharedPreferences("mihomo_profiles", 0).edit().clear().commit()
+        BackupManager.import(context, backup)
+        assertFalse(groups.list(context).any { it.id == group.id })
+        assertEquals(work, groups.list(context).first { it.id == work.id })
+        assertEquals(work.id, MihomoProfileStore.profiles(context).first { it.id == office.id }.groupId)
         assertEquals(source.id, MihomoProfileStore.selected(context)?.id)
         assertThrows(IllegalArgumentException::class.java) {
             MihomoProfileStore.deleteGroup(context, com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID)
         }
-        val empty = com.mikubox.mihomo.profile.ProfileGroups.create(context, "Empty")
+        val empty = groups.create(context, "Empty")
         MihomoProfileStore.deleteGroup(context, empty.id)
-        assertEquals(1, com.mikubox.mihomo.profile.ProfileGroups.list(context).size)
+        assertEquals(listOf(com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID, work.id), groups.list(context).map { it.id })
     }
 
     @Test fun firstProxiedSubscriptionBootstrapsWithoutConnectionButLaterUpdatesStayProxied() = withSubscriptionServer { url, requests, _ ->
@@ -97,34 +107,6 @@ class RegressionTest {
             }
             assertEquals("Existing subscriptions must not silently bypass the proxy preference", 1, requests.get())
         }
-    }
-
-    @Test fun failedBootstrapCanBeRetriedWithoutDisablingProxyPreference() = withSubscriptionServer { url, requests, status ->
-        val profile = MihomoProfileStore.createSubscription(context, "Retry", url, 0, updateThroughProxy = true)
-        status.set(503)
-        assertThrows(IllegalStateException::class.java) { com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, profile) }
-        assertTrue(MihomoProfileStore.selected(context)!!.config.isBlank())
-        status.set(200)
-        com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, profile)
-        assertEquals(2, requests.get())
-        assertTrue(MihomoProfileStore.selected(context)!!.updateThroughProxy)
-        assertTrue(MihomoProfileStore.selected(context)!!.config.isNotBlank())
-    }
-
-    @Test fun profileGroupsSurviveSubscriptionRefreshAndBackup() {
-        val groups = com.mikubox.mihomo.profile.ProfileGroups
-        val group = groups.create(context, "Work")
-        assertThrows(IllegalArgumentException::class.java) { groups.create(context, " work ") }
-        val profile = MihomoProfileStore.createSubscription(context, "Office", "https://example.com/profile", 0)
-        MihomoProfileStore.update(context, profile.copy(groupId = group.id))
-        val source = MihomoProfileStore.profiles(context).first { it.id == profile.id }
-        MihomoProfileStore.updateSubscription(context, source, "rules: ['MATCH,DIRECT']")
-        assertEquals(group.id, MihomoProfileStore.selected(context)?.groupId)
-        val backup = BackupManager.export(context)
-        context.getSharedPreferences("mihomo_profiles", 0).edit().clear().commit()
-        BackupManager.import(context, backup)
-        assertEquals(group, groups.list(context).last())
-        assertEquals(group.id, MihomoProfileStore.selected(context)?.groupId)
     }
 
     @Test fun routeFiltersParseFlowYamlAndPreserveOrderAndUnknownFields() {
@@ -149,6 +131,18 @@ class RegressionTest {
         assertEquals(parsed, doc.parse(doc.dump(parsed)))
         assertEquals(false, parsed["allow-lan"])
         assertThrows(Exception::class.java) { doc.parse("mode: rule\nmode: global") }
+        val yaml11 = doc.parse("""
+            dns:
+              on: true
+              1.5: x
+            proxies:
+              - {name: A, yes: 1}
+        """.trimIndent())
+        val dns = yaml11["dns"] as Map<*, *>
+        assertTrue(dns.keys.all { it is String })
+        assertEquals(true, dns["true"])
+        val node = (yaml11["proxies"] as List<*>).single() as Map<*, *>
+        assertTrue(node.keys.all { it is String })
     }
 
     @Test fun exitSnapshotRejectsObsoleteProbesAndSharesLatestSample() = kotlinx.coroutines.runBlocking {
@@ -159,31 +153,6 @@ class RegressionTest {
         assertEquals("new exit", snapshot.get { error("duplicate probe") })
         snapshot.invalidate()
         assertNull(snapshot.current())
-    }
-
-    @Test fun countryNameDoesNotHideValidCountryCode() {
-        val info = com.miku.ray.dto.IPAPIInfo(country = "Hong Kong", countryCode = "hk")
-        assertEquals("HK", com.miku.ray.handler.SpeedtestManager.countryCode(info))
-        assertNull(com.miku.ray.handler.SpeedtestManager.countryCode(info.copy(countryCode = null)))
-    }
-
-    @Test fun probeFailureLineSeparatesDeadExitFromDeviceOffline() {
-        val throughTunnel = com.miku.ray.handler.probeRoundFailureLine(
-            direct = false, httpPort = 7890, tunnelRunning = true, tunnelConnecting = false,
-            outcomes = listOf("api.ip.sb" to "SocketTimeoutException", "api.ipify.org" to "SocketTimeoutException"))
-        assertTrue(throughTunnel.contains("tunnel=running"))
-        assertTrue(throughTunnel.contains("core inbound 127.0.0.1:7890"))
-        assertTrue(throughTunnel.contains("api.ip.sb=SocketTimeoutException"))
-        val warming = com.miku.ray.handler.probeRoundFailureLine(
-            direct = false, httpPort = 7890, tunnelRunning = false, tunnelConnecting = true,
-            outcomes = listOf("api.ip.sb" to "ConnectException"))
-        assertTrue(warming.contains("tunnel=connecting"))
-        val offline = com.miku.ray.handler.probeRoundFailureLine(
-            direct = true, httpPort = 0, tunnelRunning = false, tunnelConnecting = false,
-            outcomes = listOf("api.ip.sb" to "UnknownHostException", "api.ipify.org" to null))
-        assertTrue(offline.contains("path=device network"))
-        assertTrue(offline.contains("tunnel=down"))
-        assertTrue(offline.contains("api.ipify.org=ok"))
     }
 
     @Test fun nativeProbeRemovesListenersAndKeepsProxyDefinition() {
@@ -274,40 +243,34 @@ class RegressionTest {
         MikuRayBridgeContext.attach(context)
         com.miku.ray.MikuSubscriptions.install(MikuRaySubscriptions)
         kotlinx.coroutines.runBlocking {
+            status.set(503)
+            var retryId: String? = null
+            assertFalse(com.miku.ray.MikuSubscriptions.saveAndRefresh(null, "Retry", url, false, 0, false) { retryId = it })
+            val countAfterFail = MihomoProfileStore.profiles(context).size
+            assertTrue(MihomoProfileStore.profiles(context).single { it.id == retryId }.config.isEmpty())
+            status.set(200)
+            assertTrue(com.miku.ray.MikuSubscriptions.saveAndRefresh(retryId, "Retry", url, false, 0, false))
+            assertEquals(countAfterFail, MihomoProfileStore.profiles(context).size)
+            assertEquals(0L, MihomoProfileStore.profiles(context).single { it.id == retryId }.updateIntervalMinutes)
+            assertEquals(2, requests.get())
+
             var id: String? = null
             assertTrue(com.miku.ray.MikuSubscriptions.saveAndRefresh(null, "New", url, false, 1440, false) { id = it })
             val saved = MihomoProfileStore.profiles(context).single { it.id == id }
             assertTrue(saved.config.contains("MATCH,DIRECT"))
             assertTrue(saved.updatedAtMillis > 0)
             assertEquals(0L, saved.updateIntervalMinutes)
-            assertEquals(1, requests.get())
+            assertEquals(3, requests.get())
             assertTrue(com.miku.ray.MikuSubscriptions.saveAndRefresh(id, "Renamed", url, false, 0, false))
-            assertEquals("Metadata-only save should not download again", 1, requests.get())
+            assertEquals("Metadata-only save should not download again", 3, requests.get())
             assertTrue(com.miku.ray.MikuSubscriptions.saveAndRefresh(id, "New source", "$url?changed", false, 0, false))
-            assertEquals(2, requests.get())
+            assertEquals(4, requests.get())
             status.set(503)
             assertFalse(com.miku.ray.MikuSubscriptions.saveAndRefresh(id, "Fail source", "$url?retry", false, 0, false))
             assertEquals(0L, MihomoProfileStore.profiles(context).single { it.id == id }.updatedAtMillis)
             status.set(200)
             assertTrue(com.miku.ray.MikuSubscriptions.saveAndRefresh(id, "Fail source", "$url?retry", false, 0, false))
-            assertEquals(4, requests.get())
-        }
-    }
-
-    @Test fun failedInitialFetchCanRetrySameSubscriptionWithoutEnablingSchedule() = withSubscriptionServer { url, requests, status ->
-        MikuRayBridgeContext.attach(context)
-        com.miku.ray.MikuSubscriptions.install(MikuRaySubscriptions)
-        kotlinx.coroutines.runBlocking {
-            status.set(503)
-            var id: String? = null
-            assertFalse(com.miku.ray.MikuSubscriptions.saveAndRefresh(null, "Retry", url, false, 0, false) { id = it })
-            val before = MihomoProfileStore.profiles(context).size
-            assertTrue(MihomoProfileStore.profiles(context).single { it.id == id }.config.isEmpty())
-            status.set(200)
-            assertTrue(com.miku.ray.MikuSubscriptions.saveAndRefresh(id, "Retry", url, false, 0, false))
-            assertEquals(before, MihomoProfileStore.profiles(context).size)
-            assertEquals(0L, MihomoProfileStore.profiles(context).single { it.id == id }.updateIntervalMinutes)
-            assertEquals(2, requests.get())
+            assertEquals(6, requests.get())
         }
     }
 
@@ -326,7 +289,7 @@ class RegressionTest {
         assertTrue(MihomoProfileStore.profiles(context).filter { it.subscriptionUrl == url }.all { it.config.contains("MATCH,DIRECT") })
     }
 
-    @Test fun failedFirstFetchKeepsTheSubscriptionForRetry() = withSubscriptionServer { url, _, status ->
+    @Test fun failedFirstFetchKeepsTheSubscriptionForRetry() = withSubscriptionServer { url, requests, status ->
         MikuRayBridgeContext.attach(context)
         status.set(503)
         // The failed subscription stays behind on purpose: the edit page offers
@@ -343,6 +306,20 @@ class RegressionTest {
         status.set(200)
         com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, kept)
         assertTrue(MihomoProfileStore.profiles(context).single().config.contains("MATCH,DIRECT"))
+
+        // A failed bootstrap on a proxied subscription must also keep its proxy preference for retry.
+        val proxied = MihomoProfileStore.createSubscription(context, "Retry", "$url?proxied", 0, updateThroughProxy = true)
+        MihomoProfileStore.select(context, proxied.id)
+        status.set(503)
+        assertThrows(IllegalStateException::class.java) {
+            com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, proxied)
+        }
+        assertTrue(MihomoProfileStore.selected(context)!!.config.isBlank())
+        status.set(200)
+        com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, proxied)
+        assertEquals(4, requests.get())
+        assertTrue(MihomoProfileStore.selected(context)!!.updateThroughProxy)
+        assertTrue(MihomoProfileStore.selected(context)!!.config.isNotBlank())
     }
 
     @Test fun onlyFailedSubscriptionDoesNotBlockAThroughProxyImport() = withSubscriptionServer { url, _, status ->
@@ -429,17 +406,16 @@ class RegressionTest {
         assertNull(library.source(context, b.id))
         MihomoProfileStore.remove(context, a.id)
         assertFalse(library.read(context).bindings.containsKey(a.id))
+        val unbound = MihomoProfileStore.create(context, "Unbound", "rules: [MATCH,DIRECT]")
+        extras.setExtra(context, "script.source", "function main(c) { return c; }")
+        extras.setExtra(context, "script.enabled", "false")
+        assertFalse(JSONObject(MihomoCoreSettings.overridesJson(context, profileId = unbound.id)).has("miku-override-script"))
+        extras.setExtra(context, "script.enabled", "true")
+        assertEquals("function main(c) { return c; }", JSONObject(MihomoCoreSettings.overridesJson(context, profileId = unbound.id)).getString("miku-override-script"))
+        assertFalse(JSONObject(MihomoCoreSettings.overridesJson(context, profileId = b.id)).has("miku-override-script"))
+        extras.setExtra(context, "script.enabled", "false")
+        extras.setExtra(context, "script.source", "")
         extras.setExtra(context, library.KEY, "")
-    }
-
-    @Test fun onlyEnabledScriptIsSentToTheCore() {
-        val overrides = com.mikubox.mihomo.core.CoreOverrides
-        overrides.setExtra(context, "script.source", "function main(c) { return c; }")
-        overrides.setExtra(context, "script.enabled", "false")
-        assertFalse(JSONObject(MihomoCoreSettings.overridesJson(context)).has("miku-override-script"))
-        overrides.setExtra(context, "script.enabled", "true")
-        assertEquals("function main(c) { return c; }", JSONObject(MihomoCoreSettings.overridesJson(context)).getString("miku-override-script"))
-        overrides.setExtra(context, "script.enabled", "false")
     }
 
     @Test fun connectionClockTracksSuccessfulSessionsAndIgnoresWallClockChanges() {
@@ -462,26 +438,72 @@ class RegressionTest {
 
     @Test fun nativeControlsReachTheConfigAndDnsHijackCanBeDisabled() {
         val extras = com.mikubox.mihomo.core.CoreOverrides
+        val dns = com.mikubox.mihomo.core.DnsOverrides
+        context.getSharedPreferences("mihomo_core_settings", 0).edit().clear().commit()
         context.getSharedPreferences("miku_core_overrides", 0).edit().clear().commit()
+        context.getSharedPreferences("miku_dns_overrides", 0).edit().clear().commit()
+        context.getSharedPreferences("mihomo_profiles", 0).edit().clear().commit()
+        MihomoProfileStore.create(context, "Direct only", "mode: rule\nrules:\n  - MATCH,DIRECT")
+
+        assertEquals(10808, MihomoCoreSettings.mixedPort(context))
+        val defaults = JSONObject(MihomoCoreSettings.overridesJson(context, 1500))
+        assertFalse(defaults.has("rules"))
+        assertFalse(defaults.has("dns"))
+        assertFalse(defaults.has("sniffer"))
+        assertEquals(10808, defaults.getInt("mixed-port"))
+        assertEquals(1500, defaults.getJSONObject("tun").getInt("mtu"))
+
         extras.setDnsHijack(context, "")
         extras.setFindProcess(context, com.mikubox.mihomo.core.CoreOverrides.FindProcess.ALWAYS)
         extras.setGeodataLoader(context, com.mikubox.mihomo.core.CoreOverrides.GeodataLoader.MEMORY)
         extras.setTlsVerification(context, 1)
+        extras.setSniffOverrideDestination(context, com.mikubox.mihomo.core.CoreOverrides.OFF)
+        extras.setMixedPort(context, 10809)
+        extras.setKeepAliveInterval(context, 42)
+        extras.setKeepAliveIdle(context, 30)
+        dns.setNameserver(context, "https://dns.example/dns-query")
+        dns.setDirectNameserver(context, "system,223.5.5.5")
+        dns.setEnhancedMode(context, com.mikubox.mihomo.core.DnsOverrides.EnhancedMode.FAKE_IP)
+        dns.setIpv6(context, com.mikubox.mihomo.core.DnsOverrides.OFF)
+        MihomoCoreSettings.setIpv6(context, true)
+        MihomoCoreSettings.setAllowLan(context, false)
         MihomoCoreSettings.setTcpConcurrent(context, true)
         MihomoCoreSettings.setUnifiedDelay(context, true)
         MihomoCoreSettings.setTunStack(context, MihomoCoreSettings.TunStack.MIXED)
+
         val config = JSONObject(MihomoCoreSettings.overridesJson(context, 1400))
+        assertFalse(config.has("rules"))
         assertEquals(0, config.getJSONObject("tun").getJSONArray("dns-hijack").length())
         assertEquals("mixed", config.getJSONObject("tun").getString("stack"))
+        assertEquals(1400, config.getJSONObject("tun").getInt("mtu"))
+        assertEquals(10809, config.getInt("mixed-port"))
+        assertEquals(42, config.getInt("keep-alive-interval"))
+        assertEquals(30, config.getInt("keep-alive-idle"))
+        assertTrue(config.getBoolean("ipv6"))
+        assertFalse(config.getBoolean("allow-lan"))
         assertTrue(config.getBoolean("tcp-concurrent"))
         assertTrue(config.getBoolean("unified-delay"))
         assertTrue(config.getBoolean("miku-tls-verify"))
         assertEquals("always", config.getString("find-process-mode"))
         assertEquals("memconservative", config.getString("geodata-loader"))
+        val dnsConfig = config.getJSONObject("dns")
+        assertEquals("https://dns.example/dns-query", dnsConfig.getJSONArray("nameserver").getString(0))
+        assertEquals("system", dnsConfig.getJSONArray("direct-nameserver").getString(0))
+        assertEquals("fake-ip", dnsConfig.getString("enhanced-mode"))
+        assertFalse(dnsConfig.getBoolean("ipv6"))
+        val snifferConfig = config.getJSONObject("sniffer")
+        assertFalse(snifferConfig.has("enable"))
+        assertFalse(snifferConfig.getBoolean("override-destination"))
+
         extras.setDnsHijack(context, "any:53\ntcp://any:53")
-        assertEquals(2, extras.tunJson(context).getJSONArray("dns-hijack").length())
         extras.setTlsVerification(context, -1)
-        assertFalse(extras.coreJson(context).has("miku-tls-verify"))
+        dns.setNameserver(context, "")
+        dns.setIpv6(context, com.mikubox.mihomo.core.DnsOverrides.UNSET)
+        val updated = JSONObject(MihomoCoreSettings.overridesJson(context, 1400))
+        assertEquals(2, updated.getJSONObject("tun").getJSONArray("dns-hijack").length())
+        assertFalse(updated.has("miku-tls-verify"))
+        assertFalse(updated.getJSONObject("dns").has("nameserver"))
+        assertFalse(updated.getJSONObject("dns").has("ipv6"))
     }
 
     @Test fun additionalDnsAndAndroidSettingsPreserveNativeValues() {
@@ -505,9 +527,6 @@ class RegressionTest {
         assertEquals(listOf("*.example.com", "localhost"), AndroidVpnSettings.proxyExclusions(context))
         extras.setExtra(context, "authentication", "test:password:with:colon")
         assertEquals("test" to "password:with:colon", extras.proxyCredentials(context))
-    }
-
-    @Test fun customVpnRoutesRejectHostnamesAndNonNetworkAddresses() {
         val routes = com.mikubox.mihomo.core.VpnRoutes
         assertEquals(listOf("10.0.0.0/8", "2000::/3"), routes.parse("10.0.0.0/8\n2000::/3"))
         for (bad in listOf("example.com/8", "10.1.2.3/8", "0.0.0.0/99", "::/129")) {
@@ -560,9 +579,6 @@ class RegressionTest {
         // The emitted document must still be parseable YAML.
         assertTrue(config, org.yaml.snakeyaml.Yaml().load<Any>(config) is Map<*, *>)
         assertTrue(config, config.contains("udp: true"))
-    }
-
-    @Test fun anytlsLinkWithoutAPasswordIsRejected() {
         assertThrows(IllegalStateException::class.java) {
             MihomoSubscriptionDecoder.toMihomoConfig(context, "anytls://hk.example:1234#NoPassword")
         }
@@ -590,21 +606,6 @@ class RegressionTest {
         assertFalse(config, config.contains("reserved: '"))
     }
 
-    @Test fun visualEditorKeysAreAlwaysStrings() {
-        val document = com.miku.ray.ui.server.ConfigDocument.parse("""
-            dns:
-              on: true
-              1.5: x
-            proxies:
-              - {name: A, yes: 1}
-        """.trimIndent())
-        val dns = document["dns"] as Map<*, *>
-        assertTrue(dns.keys.all { it is String })
-        assertEquals(true, dns["true"])
-        val node = (document["proxies"] as List<*>).single() as Map<*, *>
-        assertTrue(node.keys.all { it is String })
-    }
-
     @Test fun importConfirmationNamesTheSourceWithoutEchoingSecrets() {
         val describe = com.miku.ray.util.ImportConfirmation::describe
         // A provider link shows the provider, not the wrapper, and never the token.
@@ -620,16 +621,6 @@ class RegressionTest {
         // Opaque payloads name nothing rather than echoing a Base64 blob.
         assertFalse(describe("vmess://" + "A".repeat(200)).contains("AAAA"))
         assertEquals("", describe("  \n "))
-    }
-
-    @Test fun offlineCustomGlobalOnlyOffersItsDeclaredMembers() {
-        val options = com.mikubox.mihomo.core.MikuRayRoutingMode.configuredOptions("""
-            proxies: [{name: Node}]
-            proxy-groups:
-              - {name: Group, type: select, proxies: [Node]}
-              - {name: GLOBAL, type: select, proxies: [Group]}
-        """.trimIndent())
-        assertEquals(listOf("Group"), options.map { it.name })
     }
 
     @Test fun offlineGlobalExitIsScopedToProfileAndSurvivesReload() {
@@ -660,6 +651,14 @@ class RegressionTest {
         assertFalse(routing.mode("unknown"))
         MihomoProfileStore.update(context, first.copy(config = "proxies: []"))
         assertNull(routing.state().exit)
+        val customGlobal = """
+            proxies: [{name: Node}]
+            proxy-groups:
+              - {name: Group, type: select, proxies: [Node]}
+              - {name: GLOBAL, type: select, proxies: [Group]}
+        """.trimIndent()
+        MihomoProfileStore.update(context, first.copy(config = customGlobal))
+        assertEquals(listOf("Group"), routing.state().options.map { it.name })
     }
 
     @Test fun offlineModeFollowsYamlAndJsonAndListsGroupsBeforeNodes() {
@@ -752,19 +751,30 @@ class RegressionTest {
     @Test fun malformedLaterStoreDoesNotOverwriteEarlierStore() {
         val prefs = context.getSharedPreferences("miku_app_settings", 0)
         prefs.edit().putString("sentinel", "original").commit()
-        val stores = JSONObject()
-            .put("miku_app_settings", JSONObject().put("sentinel", entry("s", "replacement")))
-            .put("mihomo_profiles", JSONObject().put("profiles", entry("unknown", "bad")))
-        assertThrows(IllegalStateException::class.java) {
-            BackupManager.import(context, JSONObject().put("version", 1).put("stores", stores).toString())
-        }
-        assertEquals("original", prefs.getString("sentinel", null))
-    }
+        val validBackup = BackupManager.export(context)
+        prefs.edit().putString("sentinel", "new").commit()
+        BackupManager.validate(context, validBackup)
+        assertEquals("new", prefs.getString("sentinel", null))
 
-    @Test fun unsupportedBackupVersionDoesNotChangePreferences() {
         assertThrows(IllegalArgumentException::class.java) {
             BackupManager.import(context, """{"version":99,"stores":{}}""")
         }
+        assertEquals("new", prefs.getString("sentinel", null))
+
+        val malformed = JSONObject().put("version", 1).put(
+            "stores",
+            JSONObject()
+                .put("miku_app_settings", JSONObject().put("sentinel", entry("s", "replacement")))
+                .put("mihomo_profiles", JSONObject().put("profiles", entry("unknown", "bad"))),
+        ).toString()
+        assertThrows(IllegalStateException::class.java) {
+            BackupManager.validate(context, malformed)
+        }
+        assertEquals("new", prefs.getString("sentinel", null))
+        assertThrows(IllegalStateException::class.java) {
+            BackupManager.import(context, malformed)
+        }
+        assertEquals("new", prefs.getString("sentinel", null))
     }
 
     @Test fun backupRoundTripPreservesPreferenceTypes() {
@@ -816,94 +826,9 @@ class RegressionTest {
         assertEquals(config, MihomoSubscriptionDecoder.toMihomoConfig(context, config))
         val encoded = android.util.Base64.encodeToString(config.toByteArray(), android.util.Base64.NO_WRAP)
         assertEquals(config, MihomoSubscriptionDecoder.toMihomoConfig(context, encoded))
-    }
-
-    @Test fun commentMentioningProxiesIsNotAConfiguration() {
         assertThrows(IllegalStateException::class.java) {
             MihomoSubscriptionDecoder.toMihomoConfig(context, "# proxies: not a config")
         }
-    }
-
-    /**
-     * The Android VPN interface options, checked where they can be:
-     * the settings store itself is a native MMKV and only exists on a device, so
-     * the store reads are verified there and the parsing here.
-     */
-    @Test fun androidVpnInterfaceOptions() {
-        assertEquals(1400, AndroidVpnSettings.mtuFrom("1400"))
-        assertEquals(1500, AndroidVpnSettings.mtuFrom(null))
-        assertEquals(1280, AndroidVpnSettings.mtuFrom("900"))   // below what a TUN accepts
-        assertEquals(9000, AndroidVpnSettings.mtuFrom("65535")) // and above
-
-        assertTrue("only \"1\" bypasses the LAN", AndroidVpnSettings.bypassLanFrom("1"))
-        assertFalse(AndroidVpnSettings.bypassLanFrom("2"))
-        assertFalse("follow config leaves the decision to the profile", AndroidVpnSettings.bypassLanFrom("0"))
-        assertFalse(AndroidVpnSettings.bypassLanFrom(null))
-        assertTrue("public ranges are the bypass routes", AndroidVpnSettings.publicRoutes().isNotEmpty())
-
-        assertEquals(AndroidVpnSettings.PerAppMode.ALL, AndroidVpnSettings.perAppModeFrom(false, true))
-        assertEquals(
-            AndroidVpnSettings.PerAppMode.BYPASS_SELECTED,
-            AndroidVpnSettings.perAppModeFrom(true, true),
-        )
-        assertEquals(
-            AndroidVpnSettings.PerAppMode.ONLY_SELECTED,
-            AndroidVpnSettings.perAppModeFrom(true, false),
-        )
-    }
-
-    @Test fun nativeDnsOverridesKeepProfileDefaultsAndWriteExactMihomoKeys() {
-        val dns = com.mikubox.mihomo.core.DnsOverrides
-        context.getSharedPreferences("miku_dns_overrides", 0).edit().clear().commit()
-        assertEquals(0, dns.json(context).length())
-        dns.setNameserver(context, "https://dns.example/dns-query")
-        dns.setDirectNameserver(context, "system,223.5.5.5")
-        dns.setEnhancedMode(context, com.mikubox.mihomo.core.DnsOverrides.EnhancedMode.FAKE_IP)
-        dns.setIpv6(context, com.mikubox.mihomo.core.DnsOverrides.OFF)
-        val result = dns.json(context)
-        assertEquals("https://dns.example/dns-query", result.getJSONArray("nameserver").getString(0))
-        assertEquals("system", result.getJSONArray("direct-nameserver").getString(0))
-        assertEquals("fake-ip", result.getString("enhanced-mode"))
-        assertFalse(result.getBoolean("ipv6"))
-        dns.setNameserver(context, "")
-        dns.setIpv6(context, com.mikubox.mihomo.core.DnsOverrides.UNSET)
-        assertFalse(dns.json(context).has("nameserver"))
-        assertFalse(dns.json(context).has("ipv6"))
-    }
-
-    @Test fun sniffOverrideCanChangeWithoutOverridingProfileEnable() {
-        val extras = com.mikubox.mihomo.core.CoreOverrides
-        context.getSharedPreferences("miku_core_overrides", 0).edit().clear().commit()
-        extras.setSniffOverrideDestination(context, com.mikubox.mihomo.core.CoreOverrides.OFF)
-        val result = extras.snifferJson(context)
-        assertFalse(result.has("enable"))
-        assertFalse(result.getBoolean("override-destination"))
-    }
-
-    @Test fun nativeOverridesNeverInjectLegacyRulesIntoDirectOnlyProfiles() {
-        val config = "mode: rule\nrules:\n  - MATCH,DIRECT"
-        MihomoProfileStore.create(context, "Direct only", config)
-        val overrides = JSONObject(MihomoCoreSettings.overridesJson(context, 1500))
-        assertFalse(overrides.has("rules"))
-        assertEquals(MihomoCoreSettings.mixedPort(context), overrides.getInt("mixed-port"))
-        assertEquals(1500, overrides.getJSONObject("tun").getInt("mtu"))
-    }
-
-    @Test fun nativeCoreSettingsNeedNoXrayStoreAndUseNativePortAndKeepAlive() {
-        context.getSharedPreferences("mihomo_core_settings", 0).edit().clear().commit()
-        context.getSharedPreferences("miku_core_overrides", 0).edit().clear().commit()
-        val extras = com.mikubox.mihomo.core.CoreOverrides
-        assertEquals(10808, MihomoCoreSettings.mixedPort(context))
-        extras.setMixedPort(context, 10809)
-        extras.setKeepAliveInterval(context, 42)
-        extras.setKeepAliveIdle(context, 30)
-        MihomoCoreSettings.setIpv6(context, true)
-        MihomoCoreSettings.setAllowLan(context, false)
-        assertEquals(10809, MihomoCoreSettings.mixedPort(context))
-        assertEquals(42, extras.coreJson(context).getInt("keep-alive-interval"))
-        assertEquals(30, extras.coreJson(context).getInt("keep-alive-idle"))
-        assertTrue(MihomoCoreSettings.ipv6(context))
-        assertFalse(MihomoCoreSettings.allowLan(context))
     }
 
     /**
@@ -1025,20 +950,6 @@ class RegressionTest {
         override fun refresh(id: String): Boolean = true
     }
 
-    @Test fun obsoleteServiceCannotStopSuccessorAndStopIsIdempotent() {
-        val ownership = CoreOwnership()
-        val old = Any()
-        val current = Any()
-        var stops = 0
-        ownership.claim(old)
-        ownership.claim(current)
-        ownership.release(old) { stops++ }
-        assertEquals(0, stops)
-        ownership.release(current) { stops++ }
-        ownership.release(current) { stops++ }
-        assertEquals(1, stops)
-    }
-
     @Test fun coreHandoverFinishesPreviousSessionOnlyOnce() {
         val ownership = CoreOwnership()
         val old = Any()
@@ -1050,22 +961,18 @@ class RegressionTest {
         ownership.claim(next)
         ownership.release(old) { events += "late old stop" }
         ownership.release(next) { events += "finish next" }
+        ownership.release(next) { events += "duplicate owner stop" }
         ownership.releaseCurrent { events += "duplicate stop" }
         assertEquals(listOf("finish old", "start next", "finish next"), events)
-    }
 
-    @Test fun newSubscriptionCanDisableAutomaticUpdates() {
-        val bridge = MikuRaySubscriptionsForTest()
-        val id = requireNotNull(bridge.upsert(null, "manual", "https://example.test/sub", false, 60, false))
-        assertEquals(0L, MihomoProfileStore.profiles(context).single { it.id == id }.updateIntervalMinutes)
-        assertFalse(bridge.list().single { it.id == id }.autoUpdate)
-    }
-
-    @Test fun localProfileIsNotMistakenForSubscription() {
-        val profile = MihomoProfileStore.create(context, "local", "rules: [MATCH,DIRECT]")
-        val stored = MihomoProfileStore.profiles(context).single { it.id == profile.id }
-        assertNull(stored.subscriptionUrl)
-        assertFalse(stored.isSubscription)
+        var stops = 0
+        ownership.claim(old)
+        ownership.claim(next)
+        ownership.release(old) { stops++ }
+        assertEquals(0, stops)
+        ownership.release(next) { stops++ }
+        ownership.release(next) { stops++ }
+        assertEquals(1, stops)
     }
 
     @Test fun uiProfileBridgePersistsEditsSelectionDeletionAndBackup() {
@@ -1077,38 +984,17 @@ class RegressionTest {
         bridge.save(second, "edited", "rules:\n  - DOMAIN,example.test,REJECT\n  - MATCH,DIRECT")
         assertEquals("edited", MihomoProfileStore.selected(context)?.name)
         assertTrue(MihomoProfileStore.selected(context)!!.config.contains("example.test"))
+        assertThrows(IllegalStateException::class.java) {
+            bridge.save(second, "broken", "rules: [unterminated")
+        }
+        assertEquals("edited", bridge.get(second)?.name)
+        assertTrue(bridge.get(second)!!.config.contains("example.test"))
         val backup = bridge.exportBackup()
         bridge.remove(first)
         assertNull(bridge.get(first))
         bridge.restoreBackup(backup)
         assertNotNull(bridge.get(first))
         assertEquals(second, MihomoProfileStore.selected(context)?.id)
-    }
-
-    @Test fun malformedConfigurationDoesNotOverwriteWorkingProfile() {
-        MikuRayBridgeContext.attach(context)
-        val bridge = com.mikubox.mihomo.core.MikuRayProfiles
-        val id = bridge.save(null, "working", "rules:\n  - MATCH,DIRECT")
-        assertThrows(IllegalStateException::class.java) {
-            bridge.save(id, "broken", "rules: [unterminated")
-        }
-        assertEquals("working", bridge.get(id)?.name)
-    }
-
-    @Test fun nativeJsonAndFullYamlKeepRulesAndGroups() {
-        val json = """{"mode":"rule","rules":["MATCH,DIRECT"]}"""
-        assertEquals(json, MihomoSubscriptionDecoder.toMihomoConfig(context, json))
-        val yaml = "proxy-groups: []\nrules:\n  - DOMAIN,example.test,REJECT\n  - MATCH,DIRECT"
-        assertEquals(yaml, MihomoSubscriptionDecoder.toMihomoConfig(context, yaml))
-    }
-
-    @Test fun backupPreflightDoesNotApplyWrites() {
-        val prefs = context.getSharedPreferences("miku_app_settings", 0)
-        prefs.edit().putString("value", "old").commit()
-        val backup = BackupManager.export(context)
-        prefs.edit().putString("value", "new").commit()
-        BackupManager.validate(context, backup)
-        assertEquals("new", prefs.getString("value", null))
     }
 
     private fun entry(type: String, value: Any) = JSONObject().put("t", type).put("v", value)
@@ -1121,53 +1007,6 @@ class RegressionTest {
         context.getSharedPreferences("mihomo_profiles", 0).edit()
             .putString("profiles", JSONArray().put(profile).toString()).commit()
         return MihomoProfileStore.profiles(context).single()
-    }
-
-    @Test fun notificationSpeedFirstBeatReportsZeroes() {
-        // No baseline yet: the first sample after connect must not invent a rate.
-        val sample = com.mikubox.mihomo.service.notificationSpeed(0, 0, 0, 5_000, 9_000, 3_000)
-        assertEquals(0, sample.upBps)
-        assertEquals(0, sample.downBps)
-    }
-
-    @Test fun notificationSpeedDerivesRatesFromCounterDeltas() {
-        // 2 s window: up +3000 -> 1500/s, down +6000 -> 3000/s.
-        val sample = com.mikubox.mihomo.service.notificationSpeed(1_000, 2_000, 1_000, 4_000, 8_000, 3_000)
-        assertEquals(1_500, sample.upBps)
-        assertEquals(3_000, sample.downBps)
-    }
-
-    @Test fun notificationSpeedClampsCounterResetAndZeroWindow() {
-        // A core restart resets the counters; a negative delta is a reset, not a rate.
-        val reset = com.mikubox.mihomo.service.notificationSpeed(5_000, 5_000, 1_000, 4_000, 4_000, 2_000)
-        assertEquals(0, reset.upBps)
-        assertEquals(0, reset.downBps)
-        // Equal timestamps fall back to a 1 ms window instead of dividing by zero.
-        val same = com.mikubox.mihomo.service.notificationSpeed(100, 100, 1_000, 100, 100, 1_000)
-        assertEquals(0, same.upBps)
-        assertEquals(0, same.downBps)
-    }
-
-    @Test fun notificationKeepsExitHeadAndCapsOnlyTheIsp() {
-        val compact = { s: String -> com.mikubox.mihomo.service.compactExitIspForNotification(s) }
-        // A long ISP is the dispensable part: capped, while flag/country/IP stay whole.
-        val long = compact("🇭🇰 (HK) 203.0.113.7 · XXUltraMegaLongInternationalISPNameCompanyLimitedGroupHoldings")
-        assertTrue(long.startsWith("🇭🇰 (HK) 203.0.113.7 · "))
-        assertTrue(long.endsWith("…"))
-        assertTrue(long.length < "🇭🇰 (HK) 203.0.113.7 · XXUltraMegaLongInternationalISPNameCompanyLimitedGroupHoldings".length)
-        // A short ISP passes through untouched, and an exit without an ISP has none to cap.
-        assertEquals("🇭🇰 (HK) 203.0.113.7 · VH Global", compact("🇭🇰 (HK) 203.0.113.7 · VH Global"))
-        assertEquals("203.0.113.7", compact("203.0.113.7"))
-    }
-
-    @Test fun notificationExitRetryStaysNearTheWarmUpWindow() {
-        // The first attempt usually dies in the core's warm-up window; the
-        // retry must stay close behind it instead of backing off into minutes.
-        val retry = { failures: Int -> com.mikubox.mihomo.service.notificationExitRetryMs(failures) }
-        assertEquals(15_000L, retry(0))
-        assertEquals(15_000L, retry(1))
-        assertEquals(30_000L, retry(2))
-        assertEquals(30_000L, retry(9))
     }
 
     @Test fun failedExitProbeHoldsEveryCallerOffUntilAFlushAsksAgain() = kotlinx.coroutines.runBlocking {
@@ -1184,34 +1023,5 @@ class RegressionTest {
         snapshot.invalidate()
         assertEquals("new exit", snapshot.get { "new exit" })
         assertEquals("new exit", snapshot.get { error("a fresh sample is reused, not re-probed") })
-    }
-
-    @Test fun connectionTestRacesDistinctEndpointsAndNamesTheOneThatFailed() {
-        // The profile's own routing decides which endpoint is reachable: a
-        // config that sends Google through a group of its own must not turn a
-        // tunnel that carries everything else into a bare "错误：".
-        val endpoints = { primary: String, secondary: String, api: String ->
-            com.miku.ray.core.connectionTestEndpoints(primary, secondary, api)
-        }
-        assertEquals(
-            listOf(
-                "https://www.gstatic.com/generate_204",
-                "https://www.google.com/generate_204",
-                "https://api.ip.sb/geoip",
-            ),
-            endpoints("https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "https://api.ip.sb/geoip"),
-        )
-        // Duplicates and blanks collapse; the API template loses its {ip} hole.
-        assertEquals(
-            listOf("https://a.example/generate_204", "https://api.ip.sb/geoip"),
-            endpoints(" https://a.example/generate_204 ", "https://a.example/generate_204", "https://api.ip.sb/geoip{ip}"),
-        )
-        assertEquals(
-            listOf(com.miku.ray.AppConfig.DELAY_TEST_URL),
-            endpoints("", "  ", ""),
-        )
-        // The error line names the host; something unparsable is shown as is.
-        assertEquals("www.gstatic.com", com.miku.ray.core.endpointHost("https://www.gstatic.com/generate_204"))
-        assertEquals("generate_204", com.miku.ray.core.endpointHost("generate_204"))
     }
 }

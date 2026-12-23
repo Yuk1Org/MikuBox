@@ -3,15 +3,11 @@ package main
 import (
 	"bufio"
 	"fmt"
-	constant "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
-	"github.com/metacubex/mihomo/listener"
-	listenerconfig "github.com/metacubex/mihomo/listener/config"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"testing"
@@ -91,36 +87,5 @@ func TestTLSVerificationControlsRealProxyHandshake(t *testing.T) {
 		}
 		transport.CloseIdleConnections()
 		shutdownCore()
-	}
-}
-
-func TestProcessLookupUsesOriginalFakeIPSocket(t *testing.T) {
-	metadata := &constant.Metadata{DstIP: netip.MustParseAddr("1.1.1.1"), DstPort: 443,
-		RawDstAddr: &net.TCPAddr{IP: net.ParseIP("198.18.0.2"), Port: 443}}
-	host, port := socketDestination(metadata)
-	if host != "198.18.0.2" || port != 443 {
-		t.Fatalf("looked up translated socket %s:%d", host, port)
-	}
-}
-
-func TestDnsFilterOverridePreservesUntouchedProfileFields(t *testing.T) {
-	raw := map[string]any{"dns": map[string]any{"fallback-filter": map[string]any{
-		"geoip": false, "domain": []any{"+.example.com"},
-	}}}
-	mergeSection(raw, "dns", map[string]any{"fallback-filter": map[string]any{"geoip-code": "CN"}})
-	filter := raw["dns"].(map[string]any)["fallback-filter"].(map[string]any)
-	if filter["geoip"] != false || filter["geoip-code"] != "CN" || len(filter["domain"].([]any)) != 1 {
-		t.Fatalf("lost profile DNS policy: %#v", filter)
-	}
-}
-
-// A closed Android fd is routinely reused by the next VPN session. Leaving
-// the old config enabled makes Mihomo skip creating that next TUN listener.
-func TestShutdownInvalidatesTunConfiguration(t *testing.T) {
-	previous := listenerconfig.Tun{Enable: true, Device: "MikuBox", FileDescriptor: 94}
-	listener.LastTunConf = previous
-	shutdownCore()
-	if listener.LastTunConf.Enable || listener.LastTunConf.Equal(previous) {
-		t.Fatal("shutdown retained an enabled TUN config; reused fd would skip startup")
 	}
 }

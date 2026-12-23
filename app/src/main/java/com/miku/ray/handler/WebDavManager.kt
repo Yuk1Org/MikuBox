@@ -2,6 +2,7 @@ package com.miku.ray.handler
 
 import com.miku.ray.AppConfig
 import com.miku.ray.dto.entities.WebDavConfig
+import com.miku.ray.ui.backup.BackupManager
 import com.miku.ray.util.LogUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,6 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
@@ -74,12 +76,40 @@ object WebDavManager {
                     return@withContext false
                 }
 
+                val contentLength = resp.body?.contentLength() ?: -1L
+                if (contentLength > BackupManager.MAX_BACKUP_FILE_BYTES) {
+                    LogUtil.e(AppConfig.TAG, "WebDAV download exceeded size limit: $remote ($contentLength bytes)")
+                    return@withContext false
+                }
                 val stream = resp.body?.byteStream() ?: return@withContext false
-                stream.use { input ->
-                    destFile.parentFile?.mkdirs()
-                    FileOutputStream(destFile).use { fos ->
-                        input.copyTo(fos)
+                val parentDir = destFile.absoluteFile.parentFile?.apply { mkdirs() }
+                val tmpDest = File(parentDir, "${destFile.name}.part_${System.nanoTime()}")
+                try {
+                    stream.use { input ->
+                        FileOutputStream(tmpDest).use { fos ->
+                            val buffer = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val toRead = minOf(
+                                    buffer.size.toLong(),
+                                    (BackupManager.MAX_BACKUP_FILE_BYTES - total) + 1L,
+                                ).toInt()
+                                val read = input.read(buffer, 0, toRead)
+                                if (read == -1) break
+                                total += read
+                                if (total > BackupManager.MAX_BACKUP_FILE_BYTES) {
+                                    throw IOException("WebDAV download exceeded the size limit.")
+                                }
+                                fos.write(buffer, 0, read)
+                            }
+                        }
                     }
+                    if (!tmpDest.renameTo(destFile)) {
+                        tmpDest.copyTo(destFile, overwrite = true)
+                        tmpDest.delete()
+                    }
+                } finally {
+                    if (tmpDest.exists()) tmpDest.delete()
                 }
 
                 LogUtil.i(AppConfig.TAG, "WebDAV download success: $remote")

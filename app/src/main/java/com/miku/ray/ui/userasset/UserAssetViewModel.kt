@@ -28,6 +28,36 @@ internal data class UserAssetUiState(
 )
 
 class UserAssetViewModel : ViewModel() {
+    companion object {
+        const val GEOIP_METADB = "geoip.metadb"
+
+        private val RESERVED_MIHOMO_FILES = setOf(
+            "config.yaml",
+            "cache.db",
+            "core.log",
+            "core-stderr.log",
+        )
+
+        fun sanitizeAssetFileName(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            if (
+                trimmed.indexOf('\u0000') >= 0 ||
+                trimmed.indexOf('/') >= 0 ||
+                trimmed.indexOf('\\') >= 0 ||
+                trimmed == "." ||
+                trimmed == ".."
+            ) {
+                return null
+            }
+            val lower = trimmed.lowercase(java.util.Locale.ROOT)
+            if (lower in RESERVED_MIHOMO_FILES || lower.endsWith(".part")) {
+                return null
+            }
+            return trimmed
+        }
+    }
+
     private val builtInGeoFiles = listOf(
         AppConfig.GEOSITE_DAT,
         AppConfig.GEOIP_DAT,
@@ -44,7 +74,8 @@ class UserAssetViewModel : ViewModel() {
             val snapshot = buildAssetList(MmkvManager.decodeAssetUrls(), geoFilesSource)
             val files = extDir.listFiles().orEmpty().associateBy { it.name }
             val metadata = snapshot.mapNotNull { asset ->
-                files[asset.assetUrl.remarks]?.let { file ->
+                val safeName = sanitizeAssetFileName(asset.assetUrl.remarks)
+                safeName?.let { files[it] }?.let { file ->
                     asset.guid to AssetFileMetadata(file.length(), file.lastModified())
                 }
             }.toMap()
@@ -60,19 +91,24 @@ class UserAssetViewModel : ViewModel() {
     ): List<AssetUrlCache> {
         val savedAssets = decodedAssets ?: emptyList()
         val builtInItems = builtInGeoFiles
-        .filter { geoFile -> savedAssets.none { it.assetUrl.remarks == geoFile } }
-        .map {
-            AssetUrlCache(
-                Utils.getUuid(),
-                AssetUrlItem(
-                    it,
-                    String.format(AppConfig.GITHUB_DOWNLOAD_URL, geoFilesSource).concatUrl(it),
-                    locked = true
+            .filter { geoFile -> savedAssets.none { it.assetUrl.remarks == geoFile } }
+            .map {
+                AssetUrlCache(
+                    Utils.getUuid(),
+                    AssetUrlItem(
+                        it,
+                        String.format(AppConfig.GITHUB_DOWNLOAD_URL, geoFilesSource).concatUrl(it),
+                        locked = true
+                    )
                 )
-            )
+            }
+        val bundledMetadb = if (savedAssets.none { it.assetUrl.remarks == GEOIP_METADB }) {
+            listOf(AssetUrlCache(Utils.getUuid(), AssetUrlItem(GEOIP_METADB, "file", locked = true)))
+        } else {
+            emptyList()
         }
 
-        return (builtInItems + savedAssets).map { cache ->
+        return (builtInItems + bundledMetadb + savedAssets).map { cache ->
             if (cache.assetUrl.remarks == AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT) {
                 cache.copy(
                     assetUrl = cache.assetUrl.copy(
@@ -97,6 +133,7 @@ class UserAssetViewModel : ViewModel() {
 
         snapshot.forEach { cache ->
             val item = cache.assetUrl
+            if (item.url.isBlank() || item.url == "file") return@forEach
             val portsToTry = if (httpPort == 0) listOf(0) else listOf(httpPort, 0)
             if (portsToTry.any { tryDownload(item, extDir, it, proxyUsername, proxyPassword) }) {
                 successCount++
@@ -115,8 +152,28 @@ class UserAssetViewModel : ViewModel() {
         proxyUsername: String? = null,
         proxyPassword: String? = null
     ): Boolean {
-        val targetTemp = File(extDir, item.remarks + "_temp")
-        val target = File(extDir, item.remarks)
+        if (item.url.isBlank() || item.url == "file") return false
+        val safeName = sanitizeAssetFileName(item.remarks) ?: return false
+        if (!extDir.exists() && !extDir.mkdirs()) return false
+        val canonicalDir = runCatching { extDir.canonicalFile }.getOrNull() ?: return false
+        val target = File(extDir, safeName)
+        if (runCatching { target.canonicalFile.parentFile }.getOrNull() != canonicalDir) {
+            return false
+        }
+        val targetTemp = try {
+            File.createTempFile("miku_asset_", ".tmp", extDir)
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "Failed to create temp file for geo asset: $safeName", e)
+            return false
+        }
+        if (
+            runCatching { targetTemp.canonicalFile.parentFile }.getOrNull() != canonicalDir ||
+            runCatching { targetTemp.canonicalFile == target.canonicalFile }.getOrDefault(true)
+        ) {
+            targetTemp.delete()
+            return false
+        }
+        var moved = false
         try {
             if (
                 HttpUtil.downloadToFile(
@@ -130,11 +187,15 @@ class UserAssetViewModel : ViewModel() {
                     targetTemp
                 )
             ) {
-                targetTemp.renameTo(target)
-                return true
+                moved = targetTemp.renameTo(target)
+                return moved
             }
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to download geo file: ${item.remarks}", e)
+            LogUtil.e(AppConfig.TAG, "Failed to download geo file: $safeName", e)
+        } finally {
+            if (!moved) {
+                targetTemp.delete()
+            }
         }
         return false
     }

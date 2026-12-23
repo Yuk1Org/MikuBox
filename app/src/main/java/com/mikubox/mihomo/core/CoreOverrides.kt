@@ -229,6 +229,25 @@ object CoreOverrides {
     fun tlsVerification(context: Context): Int = tri(context, "tls_verification")
     fun setTlsVerification(context: Context, value: Int) = putTri(context, "tls_verification", value)
 
+    private val GEO_SOURCE_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+
+    /**
+     * Maps a configured GitHub `owner/repo` geo-data source to Mihomo's
+     * `geox-url` section. Returns null when unset or malformed so profiles keep
+     * their own URLs (or Mihomo's defaults). Only `geoip` and `geosite` are
+     * emitted because the v2ray-rules-dat repositories do not publish `mmdb`.
+     */
+    fun geoxUrlJson(source: String?): JSONObject? {
+        val repo = source?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!GEO_SOURCE_PATTERN.matches(repo)) return null
+        val repoName = repo.substringAfter('/')
+        if (repoName == "." || repoName == ".." || repoName.contains("..")) return null
+        val base = String.format(com.miku.ray.AppConfig.GITHUB_DOWNLOAD_URL, repo)
+        return JSONObject()
+            .put("geoip", "$base/${com.miku.ray.AppConfig.GEOIP_DAT}")
+            .put("geosite", "$base/${com.miku.ray.AppConfig.GEOSITE_DAT}")
+    }
+
     /** Core-wide keys, merged over the profile's own settings. */
     fun coreJson(context: Context): JSONObject = JSONObject().apply {
         extra(context, "hosts").takeIf(String::isNotBlank)?.let { put("hosts", JSONObject(it)) }

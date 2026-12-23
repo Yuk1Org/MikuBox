@@ -260,7 +260,7 @@ object Utils {
         if (context == null) return ""
 
         return try {
-            context.getDir(AppConfig.DIR_ASSETS, Context.MODE_PRIVATE).absolutePath
+            File(context.filesDir, "mihomo").apply { mkdirs() }.absolutePath
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to get user asset path", e)
             ""

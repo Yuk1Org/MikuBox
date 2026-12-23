@@ -546,7 +546,7 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 					if verify, ok := value.(bool); ok {
 						applyTLSVerification(raw, verify)
 					}
-				case "tun", "dns", "sniffer":
+				case "tun", "dns", "sniffer", "geox-url":
 					mergeSection(raw, key, value)
 				default:
 					raw[key] = value

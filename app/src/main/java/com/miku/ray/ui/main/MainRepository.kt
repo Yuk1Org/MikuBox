@@ -138,8 +138,41 @@ class MainRepository(
     override fun updateConfigViaSubAll(): SubscriptionUpdateResult =
         if (com.miku.ray.MikuProfiles.impl != null) com.miku.ray.MikuSubscriptions.refreshAll() else AngConfigManager.updateConfigViaSubAll()
 
-    override fun updateConfigViaSub(subscriptionCache: SubscriptionCache): SubscriptionUpdateResult =
-        if (com.miku.ray.MikuProfiles.impl != null) com.miku.ray.MikuSubscriptions.refreshAll() else AngConfigManager.updateConfigViaSub(subscriptionCache)
+    override fun updateConfigViaSub(subscriptionCache: SubscriptionCache): SubscriptionUpdateResult {
+        if (com.miku.ray.MikuProfiles.impl == null) {
+            return AngConfigManager.updateConfigViaSub(subscriptionCache)
+        }
+        if (!subscriptionCache.subscription.enabled) {
+            return SubscriptionUpdateResult(skipCount = 1)
+        }
+        val target = findTargetSubscription(subscriptionCache, com.miku.ray.MikuSubscriptions.list())
+            ?: return SubscriptionUpdateResult(skipCount = 1)
+        return if (com.miku.ray.MikuSubscriptions.refresh(target.id)) {
+            SubscriptionUpdateResult(configCount = 1, successCount = 1)
+        } else {
+            SubscriptionUpdateResult(failureCount = 1)
+        }
+    }
+
+    private fun findTargetSubscription(
+        subscriptionCache: SubscriptionCache,
+        subscriptions: List<com.miku.ray.MikuSubscriptions.Subscription>,
+    ): com.miku.ray.MikuSubscriptions.Subscription? {
+        val guid = subscriptionCache.guid.trim()
+        if (guid.isNotEmpty()) {
+            subscriptions.firstOrNull { it.id == guid }?.let { return it }
+        }
+        val url = subscriptionCache.subscription.url.trim()
+        val remarks = subscriptionCache.subscription.remarks.trim()
+        if (url.isNotEmpty()) {
+            val byUrl = subscriptions.filter { it.url == url }
+            if (byUrl.size == 1) return byUrl.first()
+            if (byUrl.size > 1 && remarks.isNotEmpty()) {
+                return byUrl.singleOrNull { it.name == remarks }
+            }
+        }
+        return null
+    }
 
     override fun shareNonCustomConfigsToClipboard(guids: List<String>): Int =
         AngConfigManager.shareNonCustomConfigsToClipboard(app, guids)

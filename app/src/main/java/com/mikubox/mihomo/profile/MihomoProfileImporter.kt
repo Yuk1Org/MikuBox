@@ -45,7 +45,7 @@ object MihomoProfileImporter {
             )
         }
         if (uri.scheme?.lowercase() in setOf("ss", "ssr", "vmess", "vless", "trojan",
-                "socks", "socks5", "hysteria", "hysteria2", "hy2", "tuic", "ssh")) {
+                "socks", "socks5", "hysteria", "hysteria2", "hy2", "tuic", "anytls", "wireguard", "ssh")) {
             return importConfig(context, uri.fragment ?: context.getString(R.string.profile_imported_default_name), uri.toString(), groupId)
         }
         // Any other URI is a document pointing at the YAML itself; the URI string

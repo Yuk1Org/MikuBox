@@ -128,6 +128,7 @@ class SubSettingActivity : HelperBaseActivity() {
             autoUpdate = enabled,
             intervalMinutes = if (enabled) current.intervalMinutes.coerceAtLeast(DEFAULT_INTERVAL_MINUTES) else 0L,
             throughProxy = current.throughProxy,
+            updateWhenConnectedOnly = current.updateWhenConnectedOnly,
         )
         reload()
     }

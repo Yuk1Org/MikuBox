@@ -223,15 +223,9 @@ object HttpUtil {
         if (httpPort != 0) {
             builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(LOOPBACK, httpPort)))
             if (!proxyUsername.isNullOrBlank() && !proxyPassword.isNullOrBlank()) {
-                builder.proxyAuthenticator { _, response ->
-                    if (response.request.header("Proxy-Authorization") != null) {
-                        null
-                    } else {
-                        response.request.newBuilder()
-                        .header("Proxy-Authorization", Credentials.basic(proxyUsername, proxyPassword))
-                        .build()
-                    }
-                }
+                builder.proxyAuthenticator(
+                    ProxyAuthenticator.basic(Credentials.basic(proxyUsername, proxyPassword)),
+                )
             }
         }
 

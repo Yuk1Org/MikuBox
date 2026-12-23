@@ -7,7 +7,7 @@
 
 ## Key Decisions-so-far
 
-- Accepted findings are split into vertical tickets `01`–`32`; each ticket must be claimed before work and closed with red→green evidence.
+- Accepted findings are split into vertical tickets `01`–`33`; each ticket must be claimed before work and closed with red→green evidence.
 - Profile operations use the canonical `MihomoProfileStore`; MMKV remains a list/mirror layer, not a second source of truth.
 - Traffic baselines reset at actual core/session boundaries, not before a debounced restart request.
 
@@ -48,3 +48,4 @@
 - [x] [30](issues/30-per-app-exact-package-match.md)
 - [x] [31](issues/31-locked-user-asset-delete.md)
 - [x] [32](issues/32-drag-reorder-invalid-state.md)
+- [x] [33](issues/33-proxy-auth-origin-407-leak.md)

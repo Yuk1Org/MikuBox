@@ -15,6 +15,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.miku.ray.util.LogUtil
+import com.miku.ray.util.ProxyAuthenticator
 import com.mikubox.mihomo.R
 import com.mikubox.mihomo.core.CoreOverrides
 import com.mikubox.mihomo.core.MihomoCore
@@ -219,15 +220,7 @@ object MihomoSubscriptionUpdater {
             .proxy(proxy)
             .apply {
                 if (basicAuth != null) {
-                    proxyAuthenticator { _, response ->
-                        if (response.request.header("Proxy-Authorization") != null) {
-                            null
-                        } else {
-                            response.request.newBuilder()
-                                .header("Proxy-Authorization", basicAuth)
-                                .build()
-                        }
-                    }
+                    proxyAuthenticator(ProxyAuthenticator.basic(basicAuth))
                 }
             }
             .build()

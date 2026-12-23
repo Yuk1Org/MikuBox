@@ -1,6 +1,7 @@
 package com.mikubox.mihomo.core
 
 import com.miku.ray.MikuCoreBridge
+import com.miku.ray.util.ProxyAuthenticator
 import com.mikubox.mihomo.profile.MihomoProfileStore
 import com.mikubox.mihomo.profile.MihomoTrafficStore
 import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
@@ -130,15 +131,7 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
                 if (testUrl.trimStart().startsWith("http://", ignoreCase = true)) {
                     requestBuilder.header("Proxy-Authorization", basic)
                 }
-                builder.proxyAuthenticator { _, response ->
-                    if (response.request.header("Proxy-Authorization") != null) {
-                        null
-                    } else {
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", basic)
-                            .build()
-                    }
-                }
+                builder.proxyAuthenticator(ProxyAuthenticator.basic(basic))
             }
             val call = builder.build().newCall(requestBuilder.build())
             val latch = java.util.concurrent.CountDownLatch(1)

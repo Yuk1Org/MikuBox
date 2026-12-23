@@ -7,6 +7,7 @@ import com.miku.ray.dto.UrlContentRequest
 import com.miku.ray.util.HttpUtil
 import com.miku.ray.util.JsonUtil
 import com.miku.ray.util.LogUtil
+import com.miku.ray.util.ProxyAuthenticator
 import com.miku.ray.util.Utils
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -211,15 +212,7 @@ object SpeedtestManager {
                 if (builtUrl.scheme == "http") {
                     requestBuilder.header("Proxy-Authorization", basic)
                 }
-                builder.proxyAuthenticator { _, response ->
-                    if (response.request.header("Proxy-Authorization") != null) {
-                        null
-                    } else {
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", basic)
-                            .build()
-                    }
-                }
+                builder.proxyAuthenticator(ProxyAuthenticator.basic(basic))
             }
         }
         val call = builder.build().newCall(requestBuilder.build())

@@ -1,0 +1,334 @@
+package com.mikubox.mihomo
+
+import android.app.Application
+import android.content.Context
+import com.miku.ray.AppConfig
+import com.miku.ray.MikuSettings
+import com.miku.ray.util.ProxyAuthenticator
+import com.mikubox.mihomo.core.CoreOverrides
+import com.mikubox.mihomo.profile.MihomoProfileStore
+import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
+import com.tencent.mmkv.MMKV
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.security.KeyStore
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    sdk = [31],
+    application = Application::class,
+    shadows = [ShadowAuthMmkv::class, ShadowMikuVpnServiceCompanion::class, ShadowTestVpnService::class, ShadowTestActivityCompat::class],
+)
+class ProxyAuthLeakTest {
+    private lateinit var context: Application
+    private var previousSettings: MikuSettings.Impl? = null
+
+    @Before
+    fun setup() {
+        context = RuntimeEnvironment.getApplication()
+        previousSettings = MikuSettings.impl
+        ShadowAuthMmkv.reset()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        MikuSettings.impl = null
+    }
+
+    @After
+    fun tearDown() {
+        MikuSettings.impl = previousSettings
+        ShadowAuthMmkv.reset()
+    }
+
+    private fun setVpnRunning(running: Boolean) {
+        val field = com.mikubox.mihomo.service.MikuVpnService::class.java.getDeclaredField("running")
+        field.isAccessible = true
+        field.setBoolean(null, running)
+    }
+
+    private fun installProxy(port: Int) {
+        MikuSettings.impl = object : MikuSettings.Impl {
+            override fun selectedProfileId(): String? = MihomoProfileStore.selected(context)?.id
+            override fun vpnFragment() = error("unused")
+            override fun advancedFragment() = error("unused")
+            override fun coreFragment() = error("unused")
+            override fun proxyCredentials(): Pair<String, String>? = CoreOverrides.proxyCredentials(context)
+            override fun mixedPort(): Int = port
+        }
+    }
+
+    @Test
+    fun origin407OnAuthenticatedHttpsTunnelMustNotReceiveProxyCredentials() {
+        val creds = "alice:s3cret"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        CoreOverrides.setExtra(context, "authentication", creds)
+        setVpnRunning(true)
+
+        val (sslContext, trustManager) = createSelfSignedTlsPair()
+        val origin = sslContext.serverSocketFactory.createServerSocket(
+            0, 8, InetAddress.getByName("127.0.0.1"),
+        ) as SSLServerSocket
+        val originSawProxyAuth = AtomicBoolean(false)
+        val originHandled = CountDownLatch(1)
+        val originWorker = Thread {
+            while (!origin.isClosed) {
+                val accepted = try {
+                    origin.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                try {
+                    accepted.use { sock ->
+                        val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
+                        if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
+                            originSawProxyAuth.set(true)
+                        }
+                        val out = sock.getOutputStream()
+                        out.write(
+                            (
+                                "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                                    "Proxy-Authenticate: Basic realm=\"origin\"\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.flush()
+                        originHandled.countDown()
+                    }
+                } catch (_: IOException) {
+                    // closed
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            startConnectProxy(expectedToken, origin.localPort).use { proxy ->
+                installProxy(proxy.port)
+                val tlsClient = OkHttpClient.Builder()
+                    .sslSocketFactory(sslContext.socketFactory, trustManager)
+                    .build()
+                val result = runCatching {
+                    MihomoSubscriptionUpdater.fetch(
+                        context = context,
+                        initialUrl = "https://127.0.0.1:${origin.localPort}/config.yaml",
+                        throughProxy = true,
+                        baseClient = tlsClient,
+                    )
+                }
+                assertTrue("Origin must receive the tunneled request", originHandled.await(5, TimeUnit.SECONDS))
+                assertTrue("407 response should fail the fetch", result.isFailure)
+                assertFalse(
+                    "Proxy-Authorization must not be replayed to the HTTPS origin server",
+                    originSawProxyAuth.get(),
+                )
+            }
+        } finally {
+            origin.close()
+            originWorker.join(2_000)
+        }
+    }
+
+    @Test
+    fun proxyAuthenticatorOnlyRetriesConnectChallenges() {
+        val authenticator = ProxyAuthenticator.basic("Basic alice")
+        val connect = Request.Builder()
+            .url("https://example.test/")
+            .method("CONNECT", null)
+            .build()
+        val connectChallenge = Response.Builder()
+            .request(connect)
+            .protocol(Protocol.HTTP_1_1)
+            .code(407)
+            .message("Proxy Authentication Required")
+            .build()
+        assertEquals(
+            "Basic alice",
+            authenticator.authenticate(null, connectChallenge)?.header("Proxy-Authorization"),
+        )
+
+        val originChallenge = Response.Builder()
+            .request(Request.Builder().url("https://example.test/").get().build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(407)
+            .message("Proxy Authentication Required")
+            .build()
+        assertTrue(
+            "An origin 407 inside the tunnel must not trigger proxy credentials",
+            authenticator.authenticate(null, originChallenge)?.header("Proxy-Authorization") == null,
+        )
+
+        val getRequest = Request.Builder().url("http://example.test/").get().build()
+        val getChallenge = Response.Builder()
+            .request(getRequest)
+            .protocol(Protocol.HTTP_1_1)
+            .code(407)
+            .message("Proxy Authentication Required")
+            .build()
+        assertTrue(
+            "Non-CONNECT requests must not receive proxy credentials",
+            authenticator.authenticate(null, getChallenge) == null,
+        )
+    }
+
+    private class ConnectProxyHandle(
+        private val server: ServerSocket,
+        private val sockets: MutableList<Socket>,
+        private val worker: Thread,
+    ) : AutoCloseable {
+        val port: Int get() = server.localPort
+
+        override fun close() {
+            server.close()
+            synchronized(sockets) {
+                sockets.forEach { runCatching { it.close() } }
+                sockets.clear()
+            }
+            worker.join(2_000)
+        }
+    }
+
+    private fun startConnectProxy(expectedToken: String, targetPort: Int): ConnectProxyHandle {
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val sockets = Collections.synchronizedList(mutableListOf<Socket>())
+        val worker = Thread {
+            while (!server.isClosed) {
+                val client = try {
+                    server.accept()
+                } catch (_: SocketException) {
+                    break
+                }
+                sockets.add(client)
+                Thread {
+                    try {
+                        client.use { sock ->
+                            val input = sock.getInputStream()
+                            val out = sock.getOutputStream()
+                            val lines = readHttpHeaderBlock(input) ?: return@use
+                            if (!lines.first().startsWith("CONNECT ", ignoreCase = true)) return@use
+                            val auth = lines.drop(1)
+                                .firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
+                                ?.substringAfter(':')?.trim()
+                            if (auth != expectedToken) {
+                                out.write(
+                                    "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                        .toByteArray(Charsets.ISO_8859_1),
+                                )
+                                out.flush()
+                                return@use
+                            }
+                            out.write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                            out.flush()
+                            sock.soTimeout = 0
+                            val upstream = Socket("127.0.0.1", targetPort)
+                            sockets.add(upstream)
+                            try {
+                                upstream.use { target ->
+                                    val c2o = Thread {
+                                        pipe(input, target.getOutputStream())
+                                        runCatching { target.shutdownOutput() }
+                                    }.apply { isDaemon = true; start() }
+                                    pipe(target.getInputStream(), out)
+                                    runCatching { sock.shutdownOutput() }
+                                    c2o.join(5_000)
+                                }
+                            } finally {
+                                sockets.remove(upstream)
+                            }
+                        }
+                    } catch (_: IOException) {
+                        // closed
+                    } finally {
+                        sockets.remove(client)
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+        return ConnectProxyHandle(server, sockets, worker)
+    }
+
+    private fun readHttpHeaderBlock(input: InputStream): List<String>? {
+        val bytes = ArrayList<Int>(256)
+        while (bytes.size < 16_384) {
+            val b = input.read()
+            if (b == -1) return null
+            bytes.add(b)
+            val n = bytes.size
+            if (n >= 4 && bytes[n - 4] == 13 && bytes[n - 3] == 10 && bytes[n - 2] == 13 && bytes[n - 1] == 10) {
+                return String(bytes.toIntArray().map { it.toByte() }.toByteArray(), Charsets.ISO_8859_1)
+                    .split("\r\n").filter { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    private fun pipe(input: InputStream, output: OutputStream) {
+        try {
+            val buf = ByteArray(4096)
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                output.write(buf, 0, read)
+                output.flush()
+            }
+        } catch (_: IOException) {
+            // closed
+        }
+    }
+
+    private fun createSelfSignedTlsPair(): Pair<SSLContext, X509TrustManager> {
+        val keystoreFile = File.createTempFile("mikubox-proxy407-", ".p12", context.cacheDir)
+        keystoreFile.delete()
+        val keytool = File(System.getProperty("java.home"), "bin/keytool").absolutePath
+        val pass = "changeit".toCharArray()
+        try {
+            val process = ProcessBuilder(
+                keytool, "-genkeypair", "-alias", "test", "-keyalg", "RSA", "-keysize", "2048",
+                "-storetype", "PKCS12", "-keystore", keystoreFile.absolutePath,
+                "-storepass", "changeit", "-dname", "CN=127.0.0.1",
+                "-ext", "SAN=ip:127.0.0.1", "-validity", "1",
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText()
+            check(process.waitFor() == 0) { "keytool failed: $output" }
+            val keyStore = KeyStore.getInstance("PKCS12")
+            keystoreFile.inputStream().use { keyStore.load(it, pass) }
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keyStore, pass) }
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keyStore) }
+            val trust = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val ctx = SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, arrayOf(trust), null) }
+            return ctx to trust
+        } finally {
+            keystoreFile.delete()
+        }
+    }
+}

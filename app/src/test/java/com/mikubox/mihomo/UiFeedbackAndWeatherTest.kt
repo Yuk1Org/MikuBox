@@ -665,10 +665,8 @@ class UiFeedbackAndWeatherTest {
                 latestSnackbarMessage(activity),
             )
 
-            // readBytesWithLimit stops immediately past AppConfig.MAX_SUBSCRIPTION_BYTES
-            val readBytes = MainActivity::class.java.getDeclaredMethod("readBytesWithLimit", InputStream::class.java, Long::class.java)
-                .apply { isAccessible = true }
-            val limit = AppConfig.MAX_SUBSCRIPTION_BYTES
+            // readBytesWithLimit stops immediately past the supplied cap
+            val limit = 64L * 1024L
             val bytesRead = AtomicLong(0L)
             val hugeStream = object : InputStream() {
                 override fun read(): Int {
@@ -681,16 +679,29 @@ class UiFeedbackAndWeatherTest {
                     return len
                 }
             }
-            val thrown = runCatching { readBytes.invoke(activity, hugeStream, limit) }.exceptionOrNull()
-            val cause = (thrown as? java.lang.reflect.InvocationTargetException)?.cause ?: thrown
+            val thrown = runCatching {
+                val method = MainActivity::class.java.getDeclaredMethod(
+                    "readBytesWithLimit",
+                    InputStream::class.java,
+                    java.lang.Long.TYPE,
+                ).apply { isAccessible = true }
+                method.invoke(activity, hugeStream, limit)
+            }.exceptionOrNull()?.let { error ->
+                (error as? java.lang.reflect.InvocationTargetException)?.cause ?: error
+            }
             assertTrue(
-                "Expected IOException for oversize stream but got $thrown; cause=$cause; stack=${cause?.stackTraceToString()}",
-                cause is java.io.IOException && cause.message?.contains("size limit") == true,
+                "Expected IOException for oversize stream but got $thrown",
+                thrown is java.io.IOException && thrown.message?.contains("size limit") == true,
             )
             assertTrue("Read too many bytes: ${bytesRead.get()}", bytesRead.get() <= limit + 1L)
 
             // Small valid stream round-trips cleanly
             val payload = "proxies: []\n".toByteArray(Charsets.UTF_8)
+            val readBytes = MainActivity::class.java.getDeclaredMethod(
+                "readBytesWithLimit",
+                InputStream::class.java,
+                java.lang.Long.TYPE,
+            ).apply { isAccessible = true }
             val readBack = readBytes.invoke(activity, ByteArrayInputStream(payload), limit) as ByteArray
             assertEquals("proxies: []\n", String(readBack, Charsets.UTF_8))
         }

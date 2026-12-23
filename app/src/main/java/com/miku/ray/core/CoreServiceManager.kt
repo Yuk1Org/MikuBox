@@ -30,6 +30,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONArray
 
 /**
  * The service-side core loop, on mihomo.
@@ -107,20 +108,46 @@ object CoreServiceManager {
         LogUtil.e(AppConfig.TAG, "start failed in ${source?.javaClass?.simpleName}: $message")
     }
 
-    /** Per-proxy totals in the `tag,direction,bytes` shape MikuRay's reader expects. */
+    /** Per-proxy traffic deltas from the JSON array payload (or legacy `tag,direction,bytes` lines). */
     fun queryAllOutboundTrafficStats(): List<OutboundTrafficStat> {
         val payload = runCatching { MikuCoreBridge.outboundTrafficStats() }.getOrDefault("")
         if (payload.isBlank()) return emptyList()
 
+        val trimmed = payload.trim()
+        if (trimmed.startsWith("[{") || trimmed == "[]") {
+            val array = runCatching { JSONArray(trimmed) }.getOrNull()
+            if (array != null) {
+                val result = ArrayList<OutboundTrafficStat>(array.length())
+                for (index in 0 until array.length()) {
+                    val entry = array.optJSONObject(index) ?: continue
+                    val tag = entry.optString("tag")
+                    val direction = entry.optString("direction")
+                    if (tag.isEmpty() || direction.isEmpty() || !entry.has("value") || entry.isNull("value")) continue
+                    val value = when (val rawValue = entry.opt("value")) {
+                        is Number -> rawValue.toLong()
+                        is String -> rawValue.trim().toLongOrNull() ?: continue
+                        else -> continue
+                    }
+                    result.add(OutboundTrafficStat(tag = tag, direction = direction, value = value))
+                }
+                return result
+            }
+        }
+
         val result = ArrayList<OutboundTrafficStat>()
         payload.lineSequence().filter { it.isNotBlank() }.forEach { line ->
-            val parts = line.split(',', limit = 3)
-            if (parts.size < 3) return@forEach
-            val value = parts[2].trim().toLongOrNull() ?: return@forEach
+            val lastComma = line.lastIndexOf(',')
+            if (lastComma <= 0) return@forEach
+            val value = line.substring(lastComma + 1).trim().toLongOrNull() ?: return@forEach
+            val secondLastComma = line.lastIndexOf(',', lastComma - 1)
+            if (secondLastComma <= 0) return@forEach
+            val tag = line.substring(0, secondLastComma).trim()
+            val direction = line.substring(secondLastComma + 1, lastComma).trim()
+            if (tag.isEmpty() || direction.isEmpty()) return@forEach
             result.add(
                 OutboundTrafficStat(
-                    tag = parts[0].trim(),
-                    direction = parts[1].trim(),
+                    tag = tag,
+                    direction = direction,
                     value = value,
                 ),
             )

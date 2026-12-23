@@ -89,4 +89,5 @@ func setStderrFile(path string) {
 		return
 	}
 	unix.Dup2(int(file.Fd()), 2)
+	_ = file.Close()
 }

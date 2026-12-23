@@ -732,6 +732,7 @@ func effectiveSummary(raw map[string]any) map[string]any {
 	summary["geodata_loader"] = raw["geodata-loader"]
 	summary["geodata_mode"] = raw["geodata-mode"]
 	summary["client_fingerprint"] = raw["global-client-fingerprint"]
+	summary["keep_alive_idle"] = raw["keep-alive-idle"]
 	summary["keep_alive_interval"] = raw["keep-alive-interval"]
 	summary["disable_keep_alive"] = raw["disable-keep-alive"]
 	if sniffer, ok := raw["sniffer"].(map[string]any); ok {

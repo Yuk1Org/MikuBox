@@ -154,7 +154,8 @@ object WebDavManager {
                             LogUtil.w(AppConfig.TAG, "WebDAV MKCOL $mkUrl returned ${resp.code}")
                         }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    LogUtil.w(AppConfig.TAG, "WebDAV MKCOL $mkUrl failed: ${e.message}", e)
                 }
             }
         } catch (e: Exception) {

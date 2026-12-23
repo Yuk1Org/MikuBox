@@ -1,6 +1,8 @@
 package com.mikubox.mihomo.core
 
 import com.miku.ray.AppConfig
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Turns the core's session totals into the per-query deltas the vendored traffic
@@ -22,7 +24,7 @@ object MihomoTrafficDelta {
     /** Forgets the last-seen totals, so the next answer counts from zero. */
     fun reset() = synchronized(seen) { seen.clear() }
 
-    /** `tag,upload,bytes` lines, each a delta since the previous call. */
+    /** JSON array of `{"tag","direction","value"}` deltas since the previous call, or empty string. */
     fun take(): String = take(runCatching { MihomoCore.trafficByProxy() }.getOrDefault(emptyMap()))
 
     /**
@@ -31,24 +33,38 @@ object MihomoTrafficDelta {
      */
     fun take(current: Map<String, MihomoCore.ProxyTraffic>): String = synchronized(seen) {
         if (current.isEmpty()) return ""
-        buildString {
-            current.forEach { (name, counters) ->
-                val tag = tagFor(name)
-                val previous = seen[tag]
-                val upload = (counters.upload - (previous?.upload ?: 0L)).coerceAtLeast(0L)
-                val download = (counters.download - (previous?.download ?: 0L)).coerceAtLeast(0L)
-                // A tag first seen mid-session carries everything the core counted
-                // for it so far, which is what the caller has not been told yet.
-                if (previous == null) {
-                    seen[tag] = Counters(counters.upload, counters.download)
-                } else {
-                    previous.upload = counters.upload
-                    previous.download = counters.download
-                }
-                if (upload > 0L) appendLine("$tag,${AppConfig.UPLINK},$upload")
-                if (download > 0L) appendLine("$tag,${AppConfig.DOWNLINK},$download")
+        val array = JSONArray()
+        current.forEach { (name, counters) ->
+            val tag = tagFor(name)
+            val previous = seen[tag]
+            val upload = (counters.upload - (previous?.upload ?: 0L)).coerceAtLeast(0L)
+            val download = (counters.download - (previous?.download ?: 0L)).coerceAtLeast(0L)
+            // A tag first seen mid-session carries everything the core counted
+            // for it so far, which is what the caller has not been told yet.
+            if (previous == null) {
+                seen[tag] = Counters(counters.upload, counters.download)
+            } else {
+                previous.upload = counters.upload
+                previous.download = counters.download
+            }
+            if (upload > 0L) {
+                array.put(
+                    JSONObject()
+                        .put("tag", tag)
+                        .put("direction", AppConfig.UPLINK)
+                        .put("value", upload),
+                )
+            }
+            if (download > 0L) {
+                array.put(
+                    JSONObject()
+                        .put("tag", tag)
+                        .put("direction", AppConfig.DOWNLINK)
+                        .put("value", download),
+                )
             }
         }
+        return if (array.length() == 0) "" else array.toString()
     }
 
     /**

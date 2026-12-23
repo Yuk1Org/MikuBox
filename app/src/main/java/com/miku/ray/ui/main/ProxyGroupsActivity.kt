@@ -22,8 +22,7 @@ import com.miku.ray.handler.MmkvManager
 import com.miku.ray.ui.base.HelperBaseActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -127,6 +126,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
                 val index = (selected.tag as? Int) ?: return
                 if (index == current) return
                 current = index
+                probeJob?.cancel()
                 probes.clear()
                 renderMembers()
                 invalidateOptionsMenu()
@@ -156,7 +156,12 @@ class ProxyGroupsActivity : HelperBaseActivity() {
             )
         }
         if (sortByDelay) {
-            rows.sortBy { row -> row.probed?.takeIf { it >= 0 } ?: row.delay.takeIf { it >= 0 } ?: Int.MAX_VALUE }
+            rows.sortWith(
+                compareBy<ProxyMemberAdapter.Member>(
+                    { !it.automatic },
+                    { row -> row.probed?.takeIf { it >= 0 } ?: row.delay.takeIf { it >= 0 } ?: Int.MAX_VALUE },
+                ),
+            )
         }
         adapter.submit(
             rows,
@@ -254,16 +259,23 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     private fun pick(name: String) {
         val group = groups.getOrNull(current) ?: return
-        if (impl?.selectGroupMember(group.name, name, profileId) != true) {
-            snackbarError(R.string.mihomo_mode_failed, title = getString(R.string.title_alerter_error))
-            return
-        }
-        // Re-read instead of patching: live, the core is the truth about the
-        // selection (an automatic group may have re-chosen while we asked).
+        val impl = impl ?: return
         lifecycleScope.launch {
-            val fresh = withContext(Dispatchers.IO) { runCatching { impl?.groups(profileId) }.getOrNull() }
+            val selected = withContext(Dispatchers.IO) {
+                runCatching { impl.selectGroupMember(group.name, name, profileId) }.getOrDefault(false)
+            }
+            if (!selected) {
+                snackbarError(R.string.mihomo_mode_failed, title = getString(R.string.title_alerter_error))
+                return@launch
+            }
+            // Re-read instead of patching: live, the core is the truth about the
+            // selection (an automatic group may have re-chosen while we asked).
+            val fresh = withContext(Dispatchers.IO) { runCatching { impl.groups(profileId) }.getOrNull() }
                 ?.firstOrNull { it.name == group.name }
-            if (fresh != null) groups = groups.toMutableList().also { it[current] = fresh }
+            if (fresh != null) {
+                val index = groups.indexOfFirst { it.name == group.name }
+                if (index >= 0) groups = groups.toMutableList().also { it[index] = fresh }
+            }
             renderMembers()
         }
     }
@@ -273,20 +285,25 @@ class ProxyGroupsActivity : HelperBaseActivity() {
         val group = groups.getOrNull(current) ?: return
         val impl = impl ?: return
         if (probeJob?.isActive == true) return
+        val groupName = group.name
         val targets = group.members.map { it.name }
         targets.forEach { probes[it] = ProxyMemberAdapter.TESTING }
         renderMembers()
         probeJob = lifecycleScope.launch {
             val gate = Semaphore(PROBE_CONCURRENCY)
-            try {
-                targets.map { name ->
-                    async(Dispatchers.IO) { gate.withPermit { name to impl.delay(name) } }
-                }.awaitAll().forEach { (name, delay) ->
-                    probes[name] = delay
-                    adapter.updateProbe(name, delay)
+            coroutineScope {
+                targets.forEach { name ->
+                    launch {
+                        val delay = withContext(Dispatchers.IO) {
+                            gate.withPermit {
+                                runCatching { impl.delay(name) }.getOrDefault(-1)
+                            }
+                        }
+                        if (groups.getOrNull(current)?.name != groupName) return@launch
+                        probes[name] = delay
+                        renderMembers()
+                    }
                 }
-            } finally {
-                if (sortByDelay) renderMembers()
             }
         }
     }

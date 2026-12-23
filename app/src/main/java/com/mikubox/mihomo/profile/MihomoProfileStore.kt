@@ -155,10 +155,32 @@ object MihomoProfileStore {
         com.mikubox.mihomo.core.ScriptLibrary.removeProfile(context, profileId)
         synchronized(this) {
             val remaining = profiles(context).filterNot { it.id == profileId }
-            replaceProfiles(context, remaining)
+            val profileEditor = prefs(context).edit()
+                .putString(KEY_PROFILES, JSONArray().also { array -> remaining.forEach { array.put(it.toJson()) } }.toString())
+                .remove("routing:$profileId")
+                .remove("routing-policies:$profileId")
             if (prefs(context).getString(KEY_SELECTED, null) == profileId) {
-                prefs(context).edit().putString(KEY_SELECTED, remaining.firstOrNull()?.id).commit()
+                profileEditor.putString(KEY_SELECTED, remaining.firstOrNull()?.id)
             }
+            profileEditor.commit()
+
+            val routingChoices = context.getSharedPreferences("mihomo_routing_choices", Context.MODE_PRIVATE)
+            val groupPrefix = "group:$profileId:"
+            val routingEditor = routingChoices.edit()
+                .remove("exit:$profileId")
+                .remove("cache:$profileId")
+            routingChoices.all.keys.forEach { key ->
+                if (key.startsWith(groupPrefix)) routingEditor.remove(key)
+            }
+            routingEditor.commit()
+
+            val trafficPrefs = context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE)
+            val trafficPrefix = "$profileId."
+            val trafficEditor = trafficPrefs.edit()
+            trafficPrefs.all.keys.forEach { key ->
+                if (key.startsWith(trafficPrefix)) trafficEditor.remove(key)
+            }
+            trafficEditor.commit()
         }
         MihomoSubscriptionUpdater.reconfigure(context)
     }

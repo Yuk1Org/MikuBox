@@ -121,6 +121,13 @@ object MihomoCoreSettings {
             core.keys().forEach { key -> put(key, core.get(key)) }
         }
 
+        // Only emit geox-url when the user explicitly selected a valid source.
+        // Guard MMKV reads so early startup or unit tests without MMKV stay safe.
+        val geoSource = runCatching {
+            com.miku.ray.handler.MmkvManager.decodeSettingsString(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)
+        }.getOrNull()
+        CoreOverrides.geoxUrlJson(geoSource)?.let { put("geox-url", it) }
+
     }.toString()
 
     private inline fun <reified T : Enum<T>> enumOr(name: String?, fallback: T): T =

@@ -10,6 +10,7 @@
         <ListPreference android:key="mode" android:title="@string/mihomo_route_mode" android:icon="@drawable/rmx_route_line" app:layout="@layout/uwu_bot" />
         <Preference android:title="@string/mihomo_section_core_overrides" android:selectable="false" app:layout="@layout/uwu_section_title" />
         <ListPreference android:defaultValue="Loyalsoldier/v2ray-rules-dat" android:entries="@array/geo_files_sources_entries" android:entryValues="@array/geo_files_sources_values" android:icon="@drawable/rmx_download_cloud_2_line" android:key="pref_geo_files_sources" android:summary="%s" android:title="@string/asset_geo_files_sources" app:dialogIcon="@drawable/rmx_download_cloud_2_line" app:layout="@layout/uwu_top" />
+        <Preference android:icon="@drawable/rmx_device_database_2_line" android:key="pref_navigate_user_asset" android:summary="@string/subtitle_user_asset" android:title="@string/title_user_asset_setting" app:layout="@layout/uwu_mid" />
         <EditTextPreference android:key="hosts" android:title="@string/mihomo_extra_hosts" android:icon="@drawable/rmx_business_at_line" app:layout="@layout/uwu_mid" />
         <EditTextPreference android:key="global-ua" android:title="@string/mihomo_extra_global_ua" android:icon="@drawable/rmx_user_line" app:layout="@layout/uwu_mid" />
         <EditTextPreference android:key="authentication" android:title="@string/mihomo_extra_authentication" android:icon="@drawable/rmx_system_lock_password_line" app:layout="@layout/uwu_bot" />

@@ -169,13 +169,19 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
                 ?: com.miku.ray.AppConfig.GEO_FILES_SOURCES.first()
             summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
             setOnPreferenceChangeListener { _, newValue ->
-                com.miku.ray.handler.MmkvManager.encodeSettings(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES, newValue as String)
-                // Every other core setting funnels through applyChange so a
-                // connected tunnel rebuilds with the new value; this key was
-                // the one holdover that silently waited for the next reconnect.
-                applyChange(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)
+                val source = (newValue as? String)?.trim().orEmpty()
+                if (CoreOverrides.geoxUrlJson(source) == null) return@setOnPreferenceChangeListener false
+                val previous = com.miku.ray.handler.MmkvManager.decodeSettingsString(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)
+                com.miku.ray.handler.MmkvManager.encodeSettings(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES, source)
+                if (source != previous) {
+                    applyChange(com.miku.ray.AppConfig.PREF_GEO_FILES_SOURCES)
+                }
                 true
             }
+        }
+        fragment.findPreference<Preference>("pref_navigate_user_asset")?.setOnPreferenceClickListener {
+            fragment.startActivity(android.content.Intent(ctx, com.miku.ray.ui.userasset.UserAssetActivity::class.java))
+            true
         }
 
         toggle("allow-lan", MihomoCoreSettings.allowLan(ctx)) { MihomoCoreSettings.setAllowLan(ctx, it) }

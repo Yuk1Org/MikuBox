@@ -94,8 +94,10 @@ class UserAssetActivity : HelperBaseActivity(), AssetMenuBottomSheet.OnAssetMenu
 
             val assetId = Utils.getUuid()
             runCatching {
+                val safeName = UserAssetViewModel.sanitizeAssetFileName(getCursorName(uri) ?: uri.lastPathSegment)
+                    ?: throw IllegalArgumentException("Invalid asset file name")
                 val assetItem = AssetUrlItem(
-                    getCursorName(uri) ?: uri.toString(),
+                    safeName,
                     "file"
                 )
 
@@ -104,7 +106,7 @@ class UserAssetActivity : HelperBaseActivity(), AssetMenuBottomSheet.OnAssetMenu
                     snackbarDefault(R.string.msg_remark_is_duplicate, title = getString(R.string.title_alerter_info))
                 } else {
                     MmkvManager.encodeAsset(assetId, assetItem)
-                    copyFile(uri)
+                    copyFile(uri, safeName)
                 }
             }.onFailure {
                 snackbarError(
@@ -116,19 +118,39 @@ class UserAssetActivity : HelperBaseActivity(), AssetMenuBottomSheet.OnAssetMenu
         }
     }
 
-    private fun copyFile(uri: Uri): String {
-        val targetFile = File(extDir, getCursorName(uri) ?: uri.toString())
-        contentResolver.openInputStream(uri).use { inputStream ->
-            targetFile.outputStream().use { fileOut ->
-                inputStream?.copyTo(fileOut)
-                snackbarSuccess(
-                    getString(R.string.menu_item_add_file),
-                    title = getString(R.string.title_alerter_success)
-                )
-                refreshData()
+    private fun copyFile(uri: Uri, safeName: String): String {
+        if (!extDir.exists() && !extDir.mkdirs()) {
+            error("Unable to create asset directory")
+        }
+        val canonicalDir = extDir.canonicalFile
+        val targetFile = File(extDir, safeName)
+        val targetTemp = File(extDir, "${safeName}_temp")
+        check(
+            targetFile.canonicalFile.parentFile == canonicalDir &&
+                targetTemp.canonicalFile.parentFile == canonicalDir
+        ) { "Invalid asset target path" }
+        var moved = false
+        try {
+            val inputStream = contentResolver.openInputStream(uri)
+                ?: error("Unable to open selected asset")
+            inputStream.use { input ->
+                targetTemp.outputStream().use { fileOut ->
+                    input.copyTo(fileOut)
+                }
+            }
+            check(targetTemp.renameTo(targetFile)) { "Unable to replace asset file" }
+            moved = true
+            snackbarSuccess(
+                getString(R.string.menu_item_add_file),
+                title = getString(R.string.title_alerter_success)
+            )
+            refreshData()
+            return targetFile.path
+        } finally {
+            if (!moved && targetTemp.exists()) {
+                targetTemp.delete()
             }
         }
-        return targetFile.path
     }
 
     private fun getCursorName(uri: Uri): String? = try {
@@ -235,10 +257,13 @@ class UserAssetActivity : HelperBaseActivity(), AssetMenuBottomSheet.OnAssetMenu
             val asset = viewModel.uiState.value.assets.getOrNull(position)?.takeIf { it.guid == guid }
             ?: viewModel.uiState.value.assets.find { it.guid == guid }
             ?: return
-            val file = File(extDir, asset.assetUrl.remarks)
+            val safeName = UserAssetViewModel.sanitizeAssetFileName(asset.assetUrl.remarks)
+            val file = safeName?.let { File(extDir, it) }?.takeIf { candidate ->
+                runCatching { candidate.canonicalFile.parentFile == extDir.canonicalFile }.getOrDefault(false)
+            }
 
             showDeleteConfirmDialog(context = ownerActivity, messageRes = R.string.del_file_asset_dialog_comfirm_message) {
-                file.delete()
+                file?.delete()
                 MmkvManager.removeAssetUrl(guid)
                 initAssets()
                 snackbarSuccess(

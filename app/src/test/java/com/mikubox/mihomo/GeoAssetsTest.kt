@@ -1,0 +1,410 @@
+package com.mikubox.mihomo
+
+import android.app.Application
+import android.content.Context
+import android.os.Bundle
+import android.os.Looper
+import androidx.fragment.app.FragmentActivity
+import androidx.preference.ListPreference
+import androidx.preference.Preference
+import androidx.preference.PreferenceFragmentCompat
+import com.miku.ray.AppConfig
+import com.miku.ray.R
+import com.miku.ray.dto.entities.AssetUrlCache
+import com.miku.ray.dto.entities.AssetUrlItem
+import com.miku.ray.handler.MmkvManager
+import com.miku.ray.ui.userasset.UserAssetActivity
+import com.miku.ray.ui.userasset.UserAssetViewModel
+import com.miku.ray.util.Utils
+import com.mikubox.mihomo.core.MihomoCoreSettings
+import com.mikubox.mihomo.service.MikuVpnService
+import com.mikubox.mihomo.service.VpnController
+import com.tencent.mmkv.MMKV
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+@Implements(MMKV::class)
+class GeoShadowMmkv {
+    @RealObject
+    lateinit var realObject: MMKV
+
+    private fun store(): MutableMap<String, Any?> {
+        val id = instanceIds[realObject] ?: DEFAULT_ID
+        return stores.getOrPut(id) { mutableMapOf() }
+    }
+
+    @Implementation
+    fun allKeys(): Array<String> = store().keys.toTypedArray()
+
+    @Implementation
+    fun encode(key: String, value: String?): Boolean {
+        if (value == null) store().remove(key) else store()[key] = value
+        return true
+    }
+
+    @Implementation
+    fun encode(key: String, value: Boolean): Boolean {
+        store()[key] = value
+        return true
+    }
+
+    @Implementation
+    fun decodeString(key: String): String? = store()[key] as? String
+
+    @Implementation
+    fun decodeString(key: String, defaultValue: String?): String? =
+        (store()[key] as? String) ?: defaultValue
+
+    @Implementation
+    fun decodeBool(key: String, defaultValue: Boolean): Boolean =
+        (store()[key] as? Boolean) ?: defaultValue
+
+    companion object {
+        private const val DEFAULT_ID = "DEFAULT"
+        private val stores = mutableMapOf<String, MutableMap<String, Any?>>()
+        private val instanceIds = java.util.WeakHashMap<MMKV, String>()
+
+        fun reset() {
+            stores.values.forEach { it.clear() }
+        }
+
+        @JvmStatic
+        @Implementation
+        fun mmkvWithID(mmapID: String, mode: Int): MMKV {
+            val instance = Shadow.newInstanceOf(MMKV::class.java)
+            instanceIds[instance] = mmapID
+            stores.getOrPut(mmapID) { mutableMapOf() }
+            return instance
+        }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+// Dedicated instrumentedPackages marker forces an isolated Robolectric Sandbox
+// so MmkvManager's lazy MMKV singletons never leak GeoShadowMmkv into
+// BackupAndImportSecurityTest's ShadowMmkv (and vice versa).
+@Config(
+    sdk = [28],
+    application = Application::class,
+    shadows = [GeoShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.geo_sandbox"],
+)
+class GeoAssetsTest {
+    private lateinit var context: Context
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        GeoShadowMmkv.reset()
+        setServiceFlag("running", false)
+        setServiceFlag("starting", false)
+        VpnController.clearPendingRestart()
+        context.getSharedPreferences("mihomo_core_settings", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @After
+    fun tearDown() {
+        setServiceFlag("running", false)
+        setServiceFlag("starting", false)
+        VpnController.clearPendingRestart()
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS)
+        GeoShadowMmkv.reset()
+    }
+
+    @Test
+    fun prefGeoFilesSourcesEmitsGeoxUrlOnlyWhenConfiguredAndRejectsInvalidSources() {
+        val unset = JSONObject(MihomoCoreSettings.overridesJson(context))
+        assertFalse("geox-url must not be emitted when user has not selected a source", unset.has("geox-url"))
+
+        val russia = "runetfreedom/russia-v2ray-rules-dat"
+        MmkvManager.encodeSettings(AppConfig.PREF_GEO_FILES_SOURCES, russia)
+        val configured = JSONObject(MihomoCoreSettings.overridesJson(context))
+        assertTrue("geox-url must be emitted when PREF_GEO_FILES_SOURCES is set", configured.has("geox-url"))
+        val geox = configured.getJSONObject("geox-url")
+        assertEquals(
+            "https://github.com/$russia/releases/latest/download/geoip.dat",
+            geox.getString("geoip"),
+        )
+        assertEquals(
+            "https://github.com/$russia/releases/latest/download/geosite.dat",
+            geox.getString("geosite"),
+        )
+        assertFalse("Repos in GEO_FILES_SOURCES do not serve country.mmdb; omit mmdb", geox.has("mmdb"))
+
+        val defaultSource = "Loyalsoldier/v2ray-rules-dat"
+        MmkvManager.encodeSettings(AppConfig.PREF_GEO_FILES_SOURCES, defaultSource)
+        val switched = JSONObject(MihomoCoreSettings.overridesJson(context)).getJSONObject("geox-url")
+        assertEquals(
+            "https://github.com/$defaultSource/releases/latest/download/geoip.dat",
+            switched.getString("geoip"),
+        )
+        assertEquals(
+            "https://github.com/$defaultSource/releases/latest/download/geosite.dat",
+            switched.getString("geosite"),
+        )
+
+        for (invalid in listOf("", "   ", "../evil", "owner/..", "owner/a..b", "https://evil.example/x", "a/b?c=1")) {
+            MmkvManager.encodeSettings(AppConfig.PREF_GEO_FILES_SOURCES, invalid)
+            val result = JSONObject(MihomoCoreSettings.overridesJson(context))
+            assertFalse("Invalid geo source '$invalid' must not emit geox-url", result.has("geox-url"))
+        }
+    }
+
+    @Test
+    fun coreSettingsPreferenceLaunchesUserAssetActivityAndAppliesGeoSource() {
+        val fragment = hostCorePreferencesFragment()
+        bindCorePreferences(fragment)
+
+        val assetPref = fragment.findPreference<Preference>("pref_navigate_user_asset")
+        assertNotNull("Core settings must include a navigation entry to UserAssetActivity", assetPref)
+        assetPref!!.performClick()
+
+        val started = Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        assertNotNull("Clicking asset files preference must launch UserAssetActivity", started)
+        assertEquals(UserAssetActivity::class.java.name, started.component?.className)
+
+        val geoPref = fragment.findPreference<ListPreference>(AppConfig.PREF_GEO_FILES_SOURCES)
+        assertNotNull("Core settings must include pref_geo_files_sources", geoPref)
+
+        // Invalid source is rejected without persisting or restarting.
+        setServiceFlag("running", true)
+        assertFalse(geoPref!!.onPreferenceChangeListener!!.onPreferenceChange(geoPref, "../evil"))
+        assertNull(MmkvManager.decodeSettingsString(AppConfig.PREF_GEO_FILES_SOURCES))
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS)
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+
+        // First explicit selection persists and triggers restart so geox-url takes effect.
+        val russia = "runetfreedom/russia-v2ray-rules-dat"
+        assertTrue(geoPref.onPreferenceChangeListener!!.onPreferenceChange(geoPref, russia))
+        assertEquals(russia, MmkvManager.decodeSettingsString(AppConfig.PREF_GEO_FILES_SOURCES))
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS)
+        val restarted = Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
+        assertNotNull("Changing geo source while VPN is running must restart with new geox-url", restarted)
+        assertEquals(
+            MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_RESTART),
+            restarted.action,
+        )
+
+        // Re-selecting the exact same value must not bounce the VPN tunnel.
+        assertTrue(geoPref.onPreferenceChangeListener!!.onPreferenceChange(geoPref, russia))
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS)
+        assertNull(
+            "Re-selecting the same geo source must not needlessly restart the VPN",
+            Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedService,
+        )
+    }
+
+    @Test
+    fun userAssetPathAlignsWithMihomoHomeAndExposesBundledMetadb() = runBlocking {
+        val mihomoHome = File(context.filesDir, "mihomo")
+        val assetDir = File(Utils.userAssetPath(context))
+        assertEquals("Utils.userAssetPath must align with Mihomo home directory", mihomoHome.canonicalFile, assetDir.canonicalFile)
+        assertTrue("userAssetPath must exist", assetDir.isDirectory)
+
+        val geositeBytes = "geosite-data".toByteArray(Charsets.UTF_8)
+        val metadbBytes = "metadb-data-longer".toByteArray(Charsets.UTF_8)
+        File(assetDir, "geosite.dat").writeBytes(geositeBytes)
+        File(assetDir, "geoip.metadb").writeBytes(metadbBytes)
+
+        val viewModel = UserAssetViewModel()
+        viewModel.reload(AppConfig.GEO_FILES_SOURCES.first(), assetDir).join()
+        val (assets, metadata) = readUiState(viewModel)
+
+        val geosite = assets.firstOrNull { it.assetUrl.remarks == "geosite.dat" }
+        val metadb = assets.firstOrNull { it.assetUrl.remarks == "geoip.metadb" }
+        assertNotNull("geosite.dat must be listed in UserAssetViewModel", geosite)
+        assertNotNull("geoip.metadb must be listed in UserAssetViewModel", metadb)
+        assertEquals("file", metadb!!.assetUrl.url)
+        assertEquals(true, metadb.assetUrl.locked)
+        assertEquals(geositeBytes.size.toLong(), metadata[geosite!!.guid])
+        assertEquals(metadbBytes.size.toLong(), metadata[metadb.guid])
+    }
+
+    @Test
+    fun userAssetViewModelSanitizesMaliciousRemarksAndCleansTempFilesWithoutClobberingExistingAsset() = runBlocking {
+        val sandboxRoot = Files.createTempDirectory("geo-assets-test-").toFile()
+        try {
+            val extDir = File(sandboxRoot, "mihomo").apply { mkdirs() }
+            val existingFile = File(extDir, "existing.dat").apply { writeBytes("keep-me".toByteArray(Charsets.UTF_8)) }
+            val blockedDir = File(extDir, "blocked_dir.dat").apply { mkdirs() }
+            val sentinel = File(blockedDir, "sentinel.txt").apply { writeBytes("stay".toByteArray(Charsets.UTF_8)) }
+
+            val okBody = "fresh-geo-payload".toByteArray(Charsets.UTF_8)
+            val server = startLocalServer { path ->
+                when (path) {
+                    "/ok" -> HttpReply(contentLength = okBody.size, body = okBody)
+                    "/truncated" -> HttpReply(contentLength = 100, body = "partial123".toByteArray(Charsets.UTF_8))
+                    else -> HttpReply(status = "404 Not Found", contentLength = 0, body = ByteArray(0))
+                }
+            }
+            try {
+                val baseUrl = "http://127.0.0.1:${server.port}"
+                val unsafeRemarks = listOf("..", ".", "   ", "bad\u0000name.dat", "foo..bar.dat", "dir/")
+                MmkvManager.encodeAsset("traversal-unix", AssetUrlItem("../../escaped.dat", "$baseUrl/ok"))
+                MmkvManager.encodeAsset("traversal-win", AssetUrlItem("..\\..\\win_escaped.dat", "$baseUrl/ok"))
+                unsafeRemarks.forEachIndexed { index, remark ->
+                    MmkvManager.encodeAsset("unsafe-$index", AssetUrlItem(remark, "$baseUrl/ok"))
+                }
+                MmkvManager.encodeAsset("existing", AssetUrlItem("existing.dat", "$baseUrl/truncated"))
+                MmkvManager.encodeAsset("blocked", AssetUrlItem("blocked_dir.dat", "$baseUrl/ok"))
+                // Built-ins have remote URLs pointing to GitHub; override them with local entries/no-ops.
+                MmkvManager.encodeAsset("builtin-geosite", AssetUrlItem(AppConfig.GEOSITE_DAT, "file"))
+                MmkvManager.encodeAsset("builtin-geoip", AssetUrlItem(AppConfig.GEOIP_DAT, "file"))
+                MmkvManager.encodeAsset("builtin-cn", AssetUrlItem(AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT, "file"))
+
+                val viewModel = UserAssetViewModel()
+                viewModel.reload(AppConfig.GEO_FILES_SOURCES.first(), extDir).join()
+                val result = viewModel.downloadGeoFiles(extDir, httpPort = 0)
+
+                // Traversal remarks are sanitized to safe basenames strictly inside extDir.
+                assertFalse("Unix path traversal escaped extDir", File(sandboxRoot, "escaped.dat").exists())
+                assertFalse("Windows path traversal escaped extDir", File(sandboxRoot, "win_escaped.dat").exists())
+                assertArrayEquals(okBody, File(extDir, "escaped.dat").readBytes())
+                assertArrayEquals(okBody, File(extDir, "win_escaped.dat").readBytes())
+
+                // Invalid remarks fail without writing anything.
+                for (remark in unsafeRemarks) {
+                    assertTrue("Unsafe remark '$remark' must fail", remark in result.failedAssets)
+                }
+
+                // Truncated download preserves existing valid asset and deletes temp file.
+                assertTrue("existing.dat" in result.failedAssets)
+                assertArrayEquals("keep-me".toByteArray(Charsets.UTF_8), existingFile.readBytes())
+                assertFalse("existing.dat_temp must be deleted on failure", File(extDir, "existing.dat_temp").exists())
+
+                // Failed renameTo preserves existing target and deletes temp file.
+                assertTrue("blocked_dir.dat" in result.failedAssets)
+                assertArrayEquals("stay".toByteArray(Charsets.UTF_8), sentinel.readBytes())
+                assertFalse("blocked_dir.dat_temp must be deleted on failed renameTo", File(extDir, "blocked_dir.dat_temp").exists())
+
+                // Local "file" entries (including geoip.metadb) are skipped rather than failing.
+                assertFalse("geoip.metadb" in result.failedAssets)
+                assertFalse(AppConfig.GEOSITE_DAT in result.failedAssets)
+                assertFalse(AppConfig.GEOIP_DAT in result.failedAssets)
+                assertFalse(AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT in result.failedAssets)
+
+                // Zero leftover *_temp files anywhere in sandboxRoot.
+                val tempFiles = sandboxRoot.walkTopDown().filter { it.isFile && it.name.endsWith("_temp") }.toList()
+                assertTrue("Temp files leaked: $tempFiles", tempFiles.isEmpty())
+            } finally {
+                server.close()
+            }
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
+    private fun setServiceFlag(name: String, value: Boolean) {
+        MikuVpnService::class.java.getDeclaredField(name).apply { isAccessible = true }.setBoolean(null, value)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun readUiState(viewModel: UserAssetViewModel): Pair<List<AssetUrlCache>, Map<String, Long>> {
+        val uiStateField = UserAssetViewModel::class.java.getDeclaredField("uiState").apply { isAccessible = true }
+        val state = (uiStateField.get(viewModel) as StateFlow<Any>).value
+        val assets = state.javaClass.getDeclaredMethod("getAssets").apply { isAccessible = true }.invoke(state) as List<AssetUrlCache>
+        val rawMetadata = state.javaClass.getDeclaredMethod("getFileMetadata").apply { isAccessible = true }.invoke(state) as Map<String, Any>
+        val lengths = rawMetadata.mapValues { (_, meta) ->
+            meta.javaClass.getDeclaredMethod("getLength").apply { isAccessible = true }.invoke(meta) as Long
+        }
+        return assets to lengths
+    }
+
+    private fun bindCorePreferences(fragment: PreferenceFragmentCompat) {
+        val bindingsClass = Class.forName("com.mikubox.mihomo.core.MihomoPreferenceBindings")
+        val ctor = bindingsClass.getDeclaredConstructor(PreferenceFragmentCompat::class.java).apply {
+            isAccessible = true
+        }
+        val bindings = ctor.newInstance(fragment)
+        bindingsClass.getDeclaredMethod("bindCore").apply { isAccessible = true }.invoke(bindings)
+    }
+
+    private fun hostCorePreferencesFragment(): PreferenceFragmentCompat {
+        val host = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+        host.setTheme(R.style.AppThemeBase)
+        val fragment = CoreXmlTestFragment()
+        host.supportFragmentManager.beginTransaction()
+            .add(android.R.id.content, fragment)
+            .commitNow()
+        return fragment
+    }
+
+    class CoreXmlTestFragment : PreferenceFragmentCompat() {
+        override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+            addPreferencesFromResource(R.xml.pref_core_settings)
+        }
+    }
+
+    private data class HttpReply(
+        val status: String = "200 OK",
+        val contentLength: Int,
+        val body: ByteArray,
+    )
+
+    private class LocalHttpServer(private val socket: ServerSocket, private val worker: Thread) : AutoCloseable {
+        val port: Int get() = socket.localPort
+        override fun close() {
+            runCatching { socket.close() }
+            worker.join(2000)
+        }
+    }
+
+    private fun startLocalServer(handler: (String) -> HttpReply): LocalHttpServer {
+        val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val worker = thread(isDaemon = true, name = "geo-assets-test-http") {
+            while (!serverSocket.isClosed) {
+                val client = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                runCatching {
+                    client.use { socket ->
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val requestLine = reader.readLine() ?: return@use
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val path = requestLine.split(' ').getOrNull(1).orEmpty()
+                        val reply = handler(path)
+                        val out = socket.getOutputStream()
+                        val header = buildString {
+                            append("HTTP/1.1 ${reply.status}\r\n")
+                            append("Content-Length: ${reply.contentLength}\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(header.toByteArray(Charsets.US_ASCII))
+                        out.write(reply.body)
+                        out.flush()
+                    }
+                }
+            }
+        }
+        return LocalHttpServer(serverSocket, worker)
+    }
+}

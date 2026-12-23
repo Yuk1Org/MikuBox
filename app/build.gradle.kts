@@ -457,6 +457,9 @@ tasks.withType<Test>().configureEach {
     dependsOn("copyRobolectricSdkJars")
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
+    // Robolectric's InetAddress shadow reflects into java.net on JDK 17+; the
+    // real SSLServerSocket handshake in VpnGuardsAndAuthTest needs this open.
+    jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }

@@ -17,13 +17,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 object BackupManager {
     const val MIME_TYPE = "application/vnd.mikuray.backup+json"
     const val FILE_EXTENSION = ".mikubackup"
     private const val FORMAT = "mikuray-backup"
     private const val FORMAT_VERSION = 1
-    private const val MAX_BACKUP_FILE_BYTES = 256L * 1024L * 1024L
+    internal const val MAX_BACKUP_FILE_BYTES = 256L * 1024L * 1024L
     private const val MAX_ENTRY_BYTES = 128L * 1024L * 1024L
 
     sealed class ImportResult {
@@ -113,10 +114,7 @@ object BackupManager {
     fun importFrom(context: Context, source: Uri): ImportResult {
         return try {
             val rawJson = context.contentResolver.openInputStream(source)?.use { input ->
-                val bytes = input.readBytes()
-                if (bytes.size > MAX_BACKUP_FILE_BYTES) {
-                    throw IOException("The backup file exceeds the size limit.")
-                }
+                val bytes = readBytesWithLimit(input, MAX_BACKUP_FILE_BYTES, "The backup file exceeds the size limit.")
                 String(bytes, Charsets.UTF_8)
             } ?: return ImportResult.Error("Unable to read the backup file.")
 
@@ -131,10 +129,73 @@ object BackupManager {
             if (file.length() > MAX_BACKUP_FILE_BYTES) {
                 return ImportResult.Error("The backup file exceeds the size limit.")
             }
-            val rawJson = file.readText(Charsets.UTF_8)
+            val rawJson = file.inputStream().use { input ->
+                val bytes = readBytesWithLimit(input, MAX_BACKUP_FILE_BYTES, "The backup file exceeds the size limit.")
+                String(bytes, Charsets.UTF_8)
+            }
             importFromJson(context, rawJson)
         } catch (e: Exception) {
             ImportResult.Error(e.message ?: "The backup file is invalid or could not be imported.")
+        }
+    }
+
+    private fun readBytesWithLimit(input: InputStream, maxBytes: Long, errorMessage: String): ByteArray {
+        val chunks = ArrayList<ByteArray>()
+        val chunkSize = 64 * 1024
+        var total = 0L
+        while (true) {
+            val buffer = ByteArray(minOf(chunkSize.toLong(), (maxBytes - total) + 1L).toInt())
+            var filled = 0
+            while (filled < buffer.size) {
+                val read = input.read(buffer, filled, buffer.size - filled)
+                if (read == -1) {
+                    if (filled > 0) {
+                        chunks.add(buffer.copyOf(filled))
+                        total += filled
+                    }
+                    return joinChunks(chunks, total.toInt())
+                }
+                filled += read
+            }
+            total += filled
+            if (total > maxBytes) {
+                throw IOException(errorMessage)
+            }
+            chunks.add(buffer)
+        }
+    }
+
+    private fun joinChunks(chunks: List<ByteArray>, totalBytes: Int): ByteArray {
+        if (chunks.isEmpty()) return ByteArray(0)
+        if (chunks.size == 1 && chunks[0].size == totalBytes) return chunks[0]
+        val result = ByteArray(totalBytes)
+        var offset = 0
+        for (chunk in chunks) {
+            System.arraycopy(chunk, 0, result, offset, chunk.size)
+            offset += chunk.size
+        }
+        return result
+    }
+
+    private fun resolveSafeRestoreDestination(restoreDir: File, rawPath: String): File? {
+        val path = rawPath.trim()
+        if (path.isEmpty() ||
+            path.indexOf('\u0000') >= 0 ||
+            path.startsWith("/") ||
+            path.startsWith("\\") ||
+            path.contains("..") ||
+            File(path).isAbsolute
+        ) {
+            return null
+        }
+        return try {
+            val canonicalRoot = restoreDir.canonicalFile.path
+            val rootPrefix = if (canonicalRoot.endsWith(File.separator)) canonicalRoot else canonicalRoot + File.separator
+            val dest = File(restoreDir, path)
+            val canonicalDest = dest.canonicalFile.path
+            if (!canonicalDest.startsWith(rootPrefix)) null else dest
+        } catch (_: IOException) {
+            null
         }
     }
 
@@ -155,35 +216,42 @@ object BackupManager {
         }
 
         val restoreDir = File(context.cacheDir, "mikubackup_restore_${System.nanoTime()}").also { it.mkdirs() }
-        // The restore is destructive from the moment MMKV is swapped, but the
-        // native (SharedPreferences-side) backup import that follows can still
-        // fail — leaving new MMKV data under old SP data. Snapshot the current
-        // MMKV stores so that window can roll back. The native backup itself
-        // was already fully parsed above (validateBackup runs before any of
-        // this), so its own apply is the only step expected to fail here.
-        val snapshotDir = File(context.cacheDir, "mikubackup_snapshot_${System.nanoTime()}").also { it.mkdirs() }
-        // backupAllToDirectory reports the number of instances it persisted,
-        // so "taken" means at least one store made it into the snapshot.
-        val snapshotTaken: Boolean = try {
-            MMKV.backupAllToDirectory(snapshotDir.absolutePath) > 0
-        } catch (error: Throwable) {
-            LogUtil.e(AppConfig.TAG, "MMKV snapshot before restore failed; continuing without rollback", error)
-            false
-        }
+        var snapshotDir: File? = null
         try {
+            val validatedEntries = mutableListOf<Pair<File, String>>()
             for (i in 0 until files.length()) {
                 val entry = files.optJSONObject(i) ?: continue
-                val path = entry.optString("path").trim()
-                if (path.isEmpty() || path.contains("..")) continue
+                val dest = resolveSafeRestoreDestination(restoreDir, entry.optString("path"))
+                    ?: return ImportResult.Error("Backup contains an invalid file path.")
                 val encoded = entry.optString("base64")
                 if (encoded.isBlank()) continue
+                validatedEntries.add(dest to encoded)
+            }
+
+            // The restore is destructive from the moment MMKV is swapped, but the
+            // native (SharedPreferences-side) backup import that follows can still
+            // fail — leaving new MMKV data under old SP data. Snapshot the current
+            // MMKV stores so that window can roll back. The native backup itself
+            // was already fully parsed above (validateBackup runs before any of
+            // this), so its own apply is the only step expected to fail here.
+            val snapDir = File(context.cacheDir, "mikubackup_snapshot_${System.nanoTime()}").also { it.mkdirs() }
+            snapshotDir = snapDir
+            // backupAllToDirectory reports the number of instances it persisted,
+            // so "taken" means at least one store made it into the snapshot.
+            val snapshotTaken: Boolean = try {
+                MMKV.backupAllToDirectory(snapDir.absolutePath) > 0
+            } catch (error: Throwable) {
+                LogUtil.e(AppConfig.TAG, "MMKV snapshot before restore failed; continuing without rollback", error)
+                false
+            }
+
+            for ((dest, encoded) in validatedEntries) {
                 val bytes = try {
                     Base64.decode(encoded, Base64.DEFAULT).takeIf { it.size <= MAX_ENTRY_BYTES }
                 } catch (_: IllegalArgumentException) {
                     null
                 } ?: continue
 
-                val dest = File(restoreDir, path)
                 dest.parentFile?.mkdirs()
                 dest.writeBytes(bytes)
             }
@@ -199,7 +267,7 @@ object BackupManager {
                 // a restart flag still follows so the service rebuilds from a
                 // coherent MMKV state.
                 if (snapshotTaken) {
-                    runCatching { MMKV.restoreAllFromDirectory(snapshotDir.absolutePath) }
+                    runCatching { MMKV.restoreAllFromDirectory(snapDir.absolutePath) }
                         .onFailure { LogUtil.e(AppConfig.TAG, "MMKV rollback after failed restore also failed", it) }
                 }
                 throw error
@@ -217,7 +285,7 @@ object BackupManager {
             return ImportResult.Success(count.toInt())
         } finally {
             restoreDir.deleteRecursively()
-            snapshotDir.deleteRecursively()
+            snapshotDir?.deleteRecursively()
         }
     }
 
@@ -286,22 +354,26 @@ object BackupManager {
         for (key in bannerKeys) {
             val uriString = MmkvManager.decodeSettingsString(key) ?: continue
             if (uriString.isBlank()) continue
+            var tmp: File? = null
             try {
                 val uri = Uri.parse(uriString)
                 val srcFile = if (uri.scheme == "file") {
                     File(uri.path!!)
                 } else {
-                    val tmp = File(context.cacheDir, "banner_backup_tmp_$key.jpg")
+                    val tmpFile = File(context.cacheDir, "banner_backup_tmp_$key.jpg")
+                    tmp = tmpFile
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        tmp.outputStream().use { input.copyTo(it) }
+                        tmpFile.outputStream().use { input.copyTo(it) }
                     }
-                    tmp
+                    tmpFile
                 }
                 if (srcFile.exists()) {
                     srcFile.copyTo(File(bannersDir, "$key.jpg"), overwrite = true)
                 }
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to backup banner for key $key", e)
+            } finally {
+                tmp?.delete()
             }
         }
     }
@@ -315,22 +387,26 @@ object BackupManager {
         for (key in soundKeys) {
             val uriString = MmkvManager.decodeSettingsString(key).orEmpty()
             if (uriString.isBlank()) continue
+            var tmp: File? = null
             try {
                 val uri = Uri.parse(uriString)
                 val srcFile = if (uri.scheme == "file") {
                     File(uri.path.orEmpty())
                 } else {
-                    val tmp = File(context.cacheDir, "sound_backup_tmp_$key")
+                    val tmpFile = File(context.cacheDir, "sound_backup_tmp_$key")
+                    tmp = tmpFile
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        tmp.outputStream().use { input.copyTo(it) }
+                        tmpFile.outputStream().use { input.copyTo(it) }
                     }
-                    tmp
+                    tmpFile
                 }
                 if (srcFile.exists()) {
                     srcFile.copyTo(File(soundsDir, "$key.bin"), overwrite = true)
                 }
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to backup sound for key $key", e)
+            } finally {
+                tmp?.delete()
             }
         }
     }

@@ -19,19 +19,68 @@ import com.mikubox.mihomo.R
 import com.mikubox.mihomo.core.CoreOverrides
 import com.mikubox.mihomo.core.MihomoCore
 import com.mikubox.mihomo.service.VpnController
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.MalformedURLException
 import java.net.Proxy
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Periodically updates native Mihomo subscription profiles, including after reboot. */
 object MihomoSubscriptionUpdater {
 
+    internal const val MAX_SUBSCRIPTION_BYTES = 16L * 1024L * 1024L
     private const val WORK_NAME = "mihomo-subscription-update"
     private const val CHANNEL_ID = "mihomo_subscription"
     private const val NOTIFICATION_ID = 2
     private val PROXY_NAME = Regex("^\\s*-\\s+name:\\s*(.+?)\\s*$")
+
+    internal class SizeLimitExceededException(message: String) : IllegalStateException(message)
+
+    internal fun validateSubscriptionScheme(url: URL) {
+        val scheme = url.protocol.lowercase(Locale.ROOT)
+        check(scheme == "http" || scheme == "https") {
+            "Unsupported subscription protocol: $scheme"
+        }
+    }
+
+    internal fun resolveRedirectTarget(current: URL, location: String): URL {
+        check(location.isNotBlank()) { "Subscription redirect Location header is blank" }
+        val next = try {
+            URL(current, location)
+        } catch (e: MalformedURLException) {
+            throw IllegalStateException("Invalid subscription redirect URL", e)
+        }
+        val currentScheme = current.protocol.lowercase(Locale.ROOT)
+        val nextScheme = next.protocol.lowercase(Locale.ROOT)
+        check(nextScheme == "http" || nextScheme == "https") {
+            "Subscription redirect to unsupported scheme: $nextScheme"
+        }
+        check(!(currentScheme == "https" && nextScheme == "http")) {
+            "Refusing insecure subscription redirect from https to http"
+        }
+        return next
+    }
+
+    internal fun readUtf8WithLimit(input: InputStream, maxBytes: Long, errorMessage: String): String {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val toRead = minOf(buffer.size.toLong(), (maxBytes - total) + 1L).toInt()
+            val read = input.read(buffer, 0, toRead)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw SizeLimitExceededException(errorMessage)
+            }
+            output.write(buffer, 0, read)
+        }
+        return String(output.toByteArray(), Charsets.UTF_8)
+    }
 
     data class UpdateResult(
         val added: List<String>,
@@ -130,6 +179,7 @@ object MihomoSubscriptionUpdater {
      */
     private fun fetch(context: Context, initialUrl: String, throughProxy: Boolean = false, maxRedirects: Int = 5): String {
         var target = URL(initialUrl)
+        validateSubscriptionScheme(target)
         // Through the tunnel: the core's mixed port is what the update is sent to
         // when the user asks for a proxied refresh — and only while it is up,
         // because there is no proxy to route through otherwise.
@@ -142,8 +192,10 @@ object MihomoSubscriptionUpdater {
             Proxy.NO_PROXY
         }
         repeat(maxRedirects + 1) {
+            validateSubscriptionScheme(target)
             val opened = target.openConnection(proxy)
-            val connection = (opened as HttpURLConnection).apply {
+            val connection = (opened as? HttpURLConnection
+                ?: error("Unsupported subscription protocol: ${target.protocol}")).apply {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
@@ -154,13 +206,19 @@ object MihomoSubscriptionUpdater {
                 if (code in 300..399) {
                     val location = connection.getHeaderField("Location")
                         ?: error(context.getString(R.string.error_subscription_http, code))
-                    target = URL(target, location)
+                    target = resolveRedirectTarget(target, location)
                     return@repeat
                 }
                 check(code in 200..299) {
                     context.getString(R.string.error_subscription_http, code)
                 }
-                return connection.inputStream.bufferedReader().use { it.readText() }
+                val sizeLimitError = "Subscription exceeds size limit (${MAX_SUBSCRIPTION_BYTES / (1024 * 1024)} MiB)"
+                if (connection.contentLengthLong > MAX_SUBSCRIPTION_BYTES) {
+                    throw SizeLimitExceededException(sizeLimitError)
+                }
+                return connection.inputStream.use { input ->
+                    readUtf8WithLimit(input, MAX_SUBSCRIPTION_BYTES, sizeLimitError)
+                }
             } finally {
                 connection.disconnect()
             }

@@ -50,9 +50,19 @@ object MihomoProfileImporter {
         }
         // Any other URI is a document pointing at the YAML itself; the URI string
         // is not the content, so read it through the resolver.
-        val content = runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-        }.getOrNull().orEmpty()
+        val content = try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                MihomoSubscriptionUpdater.readUtf8WithLimit(
+                    input,
+                    MihomoSubscriptionUpdater.MAX_SUBSCRIPTION_BYTES,
+                    "Import file exceeds size limit (${MihomoSubscriptionUpdater.MAX_SUBSCRIPTION_BYTES / (1024 * 1024)} MiB)",
+                )
+            }.orEmpty()
+        } catch (e: MihomoSubscriptionUpdater.SizeLimitExceededException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
         if (content.isBlank()) {
             throw IllegalArgumentException(context.getString(R.string.error_import_file_empty))
         }

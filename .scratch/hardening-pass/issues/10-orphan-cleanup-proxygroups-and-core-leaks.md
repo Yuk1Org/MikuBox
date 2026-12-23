@@ -1,7 +1,7 @@
 # 10: Clean orphaned profile keys, fix ProxyGroups threading/streaming, description parser, and minor Go/core leaks
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 01
 
 ## What to build
@@ -17,11 +17,19 @@ Address remaining data hygiene, threading, parser robustness, and resource-leak 
 
 ## Acceptance criteria
 
-- [ ] Removing a profile cleans up its routing, routing-choice, and traffic preference keys without touching other profiles' keys.
-- [ ] A proxy name containing a comma preserves its traffic delta through the reporting seam.
-- [ ] `MikuRayProfileDescription.singleNode` accurately parses flow mappings containing quoted commas/colons.
-- [ ] `ProxyGroupsActivity.pick()` runs off the main thread and `testGroup()` updates rows incrementally as results complete.
-- [ ] `WebDavManager.ensureRemoteDirs` does not swallow errors silently, and `NativeProfileProbe` prefers validated/Wi-Fi networks via `chooseUnderlyingNetwork`.
-- [ ] Go fd-leak / `keep_alive_idle` status is cleanly documented in `## Answer` (noting whether `go test` ran or requires CI).
+- [x] Removing a profile cleans up its routing, routing-choice, and traffic preference keys without touching other profiles' keys (delimiter-safe).
+- [x] A proxy name containing a comma (and quotes/newlines) preserves its traffic delta through the JSON array reporting seam (with whitespace-safe JSON detection, `isNull` guards, and legacy CSV fallback).
+- [x] `MikuRayProfileDescription.singleNode` accurately parses flow mappings containing quoted commas/colons using SnakeYAML `SafeConstructor` and rejects non-scalar YAML values.
+- [x] `ProxyGroupsActivity.pick()` runs off the main thread with rapid-tap cancel+join serialization and finishing/tab-switch guards; `testGroup()` and single-row `probe()` update incrementally with tab-switch guards and keep "Automatic" first.
+- [x] `WebDavManager.ensureRemoteDirs` logs MKCOL failures, and `NativeProfileProbe` prefers validated/Wi-Fi networks via `chooseUnderlyingNetwork`.
+- [x] Go fd-leak (`log_android.go` closing `file` only when `fd != 2` after `unix.Dup2`) and `main.go` `keep_alive_idle` in `effectiveSummary` are fixed cleanly (CI-only verification required because `go` is unavailable locally).
 
 ## Comments
+
+- Spec review: PASS. Standards review: 0 Blockers; applied 5 hardenings in `851918d` (whitespace-tolerant JSON array parsing + null guards, scalar-only YAML checks, `pick()` serialization & tab/lifecycle guards + single-row `probe()` guard, `fd != 2` close guard in `log_android.go`, and 3 new tests).
+- Minor note: `CoreSeam.kt:48` KDoc still mentions legacy `tag,direction,bytes` format; `ProxyMemberAdapter.updateProbe` remains unused on `ProxyGroupsActivity`.
+
+## Answer
+
+Merged anonymously into `chore/setup-agent-skills` at `f743281` (commits `0df97b1` + `851918d`, both `Yuk1Org <admin@yuk1.org>`).
+Verified green after merge: `./gradlew :app:testDebugUnitTest --console=plain` (`BUILD SUCCESSFUL in 1s`, including `ProfileCleanupAndGroupsTest` 7/7) and `python3 tools/locale-coverage.py --ci` (`locale coverage OK`). Go edits (`core/mihomo-bridge/log_android.go`, `core/mihomo-bridge/main.go`) require CI verification because `go` is absent locally.

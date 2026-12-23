@@ -11,6 +11,7 @@ import com.miku.ray.util.AppNameHelper
 import com.miku.ray.util.CustomFontManager
 import com.miku.ray.util.LauncherAliasSwitcher
 import com.miku.ray.util.LogUtil
+import com.miku.ray.util.ManagedAssetFiles
 import com.miku.ray.util.SelectedProfileBannerController
 import com.tencent.mmkv.MMKV
 import org.json.JSONArray
@@ -511,15 +512,6 @@ object BackupManager {
     }
 
     private fun deleteManagedSoundFile(context: Context, uriString: String?) {
-        if (uriString.isNullOrBlank()) return
-        try {
-            val uri = Uri.parse(uriString)
-            if (uri.scheme != "file") return
-            val root = File(context.filesDir, "sounds").canonicalFile
-            val target = File(uri.path.orEmpty()).canonicalFile
-            val rootPrefix = root.path + File.separator
-            if (target.path.startsWith(rootPrefix) && target.isFile) target.delete()
-        } catch (_: Exception) {
-        }
+        ManagedAssetFiles.deleteManagedFile(context, uriString, ManagedAssetFiles.SOUNDS)
     }
 }

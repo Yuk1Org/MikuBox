@@ -496,7 +496,7 @@ object ThemeShareManager {
         val soundDirectory = File(context.filesDir, "sounds").apply { mkdirs() }
         val previousAssetFiles = (bannerAssets + soundAssets).mapNotNull { spec ->
             val previous = settingsSnapshot[spec.preferenceKey] as? String
-            previous?.let(::localFileFor)?.takeIf { it.exists() }
+            previous?.let { uriString -> localFileFor(context, uriString) }
         }.distinctBy { it.absolutePath }
         val installedFiles = mutableListOf<File>()
         var importedFont = false
@@ -623,9 +623,9 @@ object ThemeShareManager {
         }
     }
 
-    private fun localFileFor(uriString: String?): File? {
-        val uri = uriString?.let(Uri::parse) ?: return null
-        return if (uri.scheme == "file") File(uri.path.orEmpty()) else null
+    private fun localFileFor(context: Context, uriString: String?): File? {
+        return ManagedAssetFiles.managedFile(context, uriString, ManagedAssetFiles.BANNERS) ?:
+            ManagedAssetFiles.managedFile(context, uriString, ManagedAssetFiles.SOUNDS)
     }
 
     private fun applyImportedTheme(context: Context) {

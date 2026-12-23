@@ -52,6 +52,7 @@ import com.miku.ray.ui.weather.WeatherHelper
 import com.miku.ray.util.showDeleteConfirmDialog
 import com.miku.ray.util.showTotalTrafficDetailDialog
 import com.miku.ray.util.showBlur
+import com.miku.ray.util.ManagedAssetFiles
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -541,8 +542,11 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
                         .setPositiveButton(android.R.string.ok) { _, _ ->
                             lifecycleScope.launch {
                                 withContext(Dispatchers.IO) {
-                                    val parsed = Uri.parse(savedUri)
-                                    if (parsed.scheme == "file") File(parsed.path.orEmpty()).delete()
+                                    ManagedAssetFiles.deleteManagedFile(
+                                        requireContext().applicationContext,
+                                        savedUri,
+                                        ManagedAssetFiles.BANNERS,
+                                    )
                                 }
                                 MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_BANNER_SETTINGS_CHARACTER_URI, "")
                                 deleteCustomBannerSettingsCharacter?.isVisible = false

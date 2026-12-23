@@ -26,6 +26,7 @@ import com.miku.ray.ui.base.BaseActivity
 import com.miku.ray.ui.preference.CategoryStyleHelper
 import com.miku.ray.ui.preference.SearchPreferenceHighlighter
 import com.miku.ray.util.showBlur
+import com.miku.ray.util.ManagedAssetFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -177,15 +178,8 @@ class AlertSettingsActivity : BaseActivity() {
         }
 
         private suspend fun deleteOldFile(uriString: String?) = withContext(Dispatchers.IO) {
-            if (uriString.isNullOrEmpty()) return@withContext
-            try {
-                val uri = Uri.parse(uriString)
-                if (uri.scheme == "file") {
-                    File(uri.path!!).takeIf { it.exists() }?.delete()
-                } else {
-                    try { requireContext().contentResolver.delete(uri, null, null) } catch (_: Exception) {}
-                }
-            } catch (_: Exception) {}
+            val appContext = context?.applicationContext ?: return@withContext
+            ManagedAssetFiles.deleteManagedFile(appContext, uriString, ManagedAssetFiles.SOUNDS)
         }
 
         private fun queryDisplayName(uri: Uri): String? {

@@ -28,6 +28,7 @@ import com.miku.ray.extension.snackbarSuccess
 import com.miku.ray.extension.toastError
 import com.miku.ray.extension.toastSuccess
 import com.miku.ray.util.LogUtil
+import com.miku.ray.util.ManagedAssetFiles
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import com.miku.ray.handler.SettingsManager
@@ -681,15 +682,7 @@ class BannerSettingsActivity : BaseActivity() {
         }
 
         private suspend fun deleteOldFile(context: Context, uriString: String?) = withContext(Dispatchers.IO) {
-            if (uriString.isNullOrEmpty()) return@withContext
-            try {
-                val uri = Uri.parse(uriString)
-                if (uri.scheme == "file") {
-                    uri.path?.let { File(it).takeIf(File::exists)?.delete() }
-                } else {
-                    try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
-                }
-            } catch (_: Exception) {}
+            ManagedAssetFiles.deleteManagedFile(context, uriString, ManagedAssetFiles.BANNERS)
         }
 
         private fun broadcastProfileChanged() {

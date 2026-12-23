@@ -335,7 +335,9 @@ class BackupAndImportSecurityTest {
         val exported = ByteArrayOutputStream()
         ShadowMmkv.settings[AppConfig.PREF_CUSTOM_HOME_BANNER_URI] = bannerUri.toString()
         ShadowMmkv.settings[AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI] = soundUri.toString()
+        val openCount = AtomicInteger()
         val failingStream = {
+            openCount.incrementAndGet()
             object : InputStream() {
                 private var calls = 0
                 override fun read(): Int {
@@ -351,6 +353,7 @@ class BackupAndImportSecurityTest {
 
         BackupManager.exportTo(context, outUri)
 
+        assertEquals("Expected both banner and sound streams to be opened", 2, openCount.get())
         assertTrue("Temp backup files leaked on failure: ${tempBackupTmpFiles()}", tempBackupTmpFiles().isEmpty())
     }
 
@@ -519,12 +522,22 @@ class BackupAndImportSecurityTest {
             "http_to_file" to (httpOrigin to "file:///etc/passwd"),
             "https_to_ftp" to (httpsOrigin to "ftp://example.test/config.yaml"),
             "http_to_javascript" to (httpOrigin to "javascript:alert(1)"),
+            "http_blank_host" to (httpOrigin to "http:///path"),
+            "https_blank_host" to (httpsOrigin to "https://"),
             "blank_location" to (httpsOrigin to "   "),
         )
         for ((label, pair) in rejected) {
             try {
                 MihomoSubscriptionUpdater.resolveRedirectTarget(pair.first, pair.second)
                 fail("Expected redirect case=$label (${pair.first} -> ${pair.second}) to be rejected")
+            } catch (_: IllegalStateException) {
+                // expected
+            }
+        }
+        for (badInitial in listOf("http:///path", "https://", "file:///etc/passwd")) {
+            try {
+                MihomoSubscriptionUpdater.validateSubscriptionScheme(URL(badInitial))
+                fail("Expected initial URL '$badInitial' to be rejected")
             } catch (_: IllegalStateException) {
                 // expected
             }
@@ -562,6 +575,46 @@ class BackupAndImportSecurityTest {
             val ok = runBlocking { WebDavManager.downloadFile("backup.mikubackup", dest) }
             assertTrue("Valid WebDAV download should succeed", ok)
             assertEquals("valid-backup-payload", dest.readText(Charsets.UTF_8))
+            assertTrue(
+                "No temp WebDAV part files should remain",
+                tempDir.listFiles()?.none { it.name.contains(".part_") } ?: true,
+            )
+        }
+    }
+
+    @Test
+    fun webDavDownloadPreservesExistingDestFileOnFailure() {
+        withHttpServer(
+            handler = { out ->
+                out.write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+            },
+        ) { url, _ ->
+            val base = url.substringBeforeLast('/')
+            WebDavManager.init(WebDavConfig(baseUrl = base, remoteBasePath = "", timeoutSeconds = 10L))
+            val dest = File(tempDir, "existing.mikubackup").apply {
+                writeText("original-valid-backup", Charsets.UTF_8)
+            }
+            val ok = runBlocking { WebDavManager.downloadFile("backup.mikubackup", dest) }
+            assertFalse("Failed WebDAV download must return false", ok)
+            assertEquals("original-valid-backup", dest.readText(Charsets.UTF_8))
+        }
+
+        withHttpServer(
+            handler = { out ->
+                val claimed = MAX_BACKUP_BYTES + 1024L
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: $claimed\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+            },
+        ) { url, _ ->
+            val base = url.substringBeforeLast('/')
+            WebDavManager.init(WebDavConfig(baseUrl = base, remoteBasePath = "", timeoutSeconds = 10L))
+            val dest = File(tempDir, "existing_oversized.mikubackup").apply {
+                writeText("original-valid-backup", Charsets.UTF_8)
+            }
+            val ok = runBlocking { WebDavManager.downloadFile("backup.mikubackup", dest) }
+            assertFalse("Oversized WebDAV download must return false", ok)
+            assertEquals("original-valid-backup", dest.readText(Charsets.UTF_8))
             assertTrue(
                 "No temp WebDAV part files should remain",
                 tempDir.listFiles()?.none { it.name.contains(".part_") } ?: true,

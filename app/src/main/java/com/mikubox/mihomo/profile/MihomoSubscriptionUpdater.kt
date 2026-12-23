@@ -45,6 +45,9 @@ object MihomoSubscriptionUpdater {
         check(scheme == "http" || scheme == "https") {
             "Unsupported subscription protocol: $scheme"
         }
+        check(!url.host.isNullOrBlank()) {
+            "Subscription URL must include a host"
+        }
     }
 
     internal fun resolveRedirectTarget(current: URL, location: String): URL {
@@ -58,6 +61,9 @@ object MihomoSubscriptionUpdater {
         val nextScheme = next.protocol.lowercase(Locale.ROOT)
         check(nextScheme == "http" || nextScheme == "https") {
             "Subscription redirect to unsupported scheme: $nextScheme"
+        }
+        check(!next.host.isNullOrBlank()) {
+            "Subscription redirect URL must include a host"
         }
         check(!(currentScheme == "https" && nextScheme == "http")) {
             "Refusing insecure subscription redirect from https to http"

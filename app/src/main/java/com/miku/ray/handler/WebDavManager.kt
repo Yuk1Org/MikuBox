@@ -104,7 +104,6 @@ object WebDavManager {
                             }
                         }
                     }
-                    if (destFile.exists()) destFile.delete()
                     if (!tmpDest.renameTo(destFile)) {
                         tmpDest.copyTo(destFile, overwrite = true)
                         tmpDest.delete()

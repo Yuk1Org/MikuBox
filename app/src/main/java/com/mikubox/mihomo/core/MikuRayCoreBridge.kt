@@ -223,12 +223,13 @@ internal fun resolveTrafficGroupNames(
 internal fun filterLeafTrafficStats(rawStats: String, groupNames: Set<String>): String {
     if (rawStats.isBlank() || groupNames.isEmpty()) return rawStats
     val trimmed = rawStats.trimStart()
-    if (trimmed.startsWith("[{") || trimmed.trim() == "[]") {
+    if (trimmed.startsWith("[")) {
         val parsed = runCatching { JSONArray(trimmed) }.getOrNull()
         if (parsed != null) {
             val filtered = JSONArray()
             for (index in 0 until parsed.length()) {
                 val entry = parsed.optJSONObject(index) ?: continue
+                if (entry.isNull("tag") || entry.isNull("direction")) continue
                 if (entry.optString("tag") !in groupNames) filtered.put(entry)
             }
             return if (filtered.length() == 0) "" else filtered.toString()

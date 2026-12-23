@@ -264,6 +264,22 @@ class ProfileCleanupAndGroupsTest {
             ),
             CoreServiceManager.queryAllOutboundTrafficStats(),
         )
+
+        // Whitespace-formatted JSON arrays parse as JSON and drop null tag/direction entries.
+        MikuRayCoreBridge.trafficDeltaProvider = {
+            """
+            [
+              {"tag": "$groupName", "direction": "uplink", "value": 900},
+              {"tag": "$leafName", "direction": "uplink", "value": 42},
+              {"tag": null, "direction": "uplink", "value": 10},
+              {"tag": "$leafName", "direction": null, "value": 10}
+            ]
+            """.trimIndent()
+        }
+        assertEquals(
+            listOf(OutboundTrafficStat(leafName, AppConfig.UPLINK, 42L)),
+            CoreServiceManager.queryAllOutboundTrafficStats(),
+        )
     }
 
     @Test
@@ -313,6 +329,15 @@ class ProfileCleanupAndGroupsTest {
         assertEquals("8388", mlBlockNode.port)
 
         assertNull(MikuRayProfileDescription.singleNode("proxies: [unterminated"))
+        assertNull(MikuRayProfileDescription.singleNode("proxies:\n  - {type: trojan, server: [a.example], port: 443}"))
+        assertNull(MikuRayProfileDescription.singleNode("proxies:\n  - {type: trojan, server: {host: a.example}, port: 443}"))
+        assertNull(MikuRayProfileDescription.singleNode("proxies:\n  - {type: [trojan], server: a.example, port: 443}"))
+        assertNull(MikuRayProfileDescription.singleNode("proxies:\n  - {type: trojan, server: true, port: 443}"))
+        val nonScalarOptional = requireNotNull(
+            MikuRayProfileDescription.singleNode("proxies:\n  - {type: trojan, server: a.example, port: [443], network: {k: v}}"),
+        )
+        assertEquals("", nonScalarOptional.port)
+        assertNull(nonScalarOptional.network)
     }
 
     @Test
@@ -444,6 +469,125 @@ class ProfileCleanupAndGroupsTest {
                 rows.size == 3 && rows[0].first == autoLabel && rows[1].first == "Fast" && rows[2].first == "Slow"
             },
         )
+    }
+
+    @Test
+    fun proxyGroupsPickSerializesRapidTapsAndGuardsTabSwitch() {
+        val firstStarted = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+        val callOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val selectedByGroup = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val autoGroup = MikuRouting.Group(
+            name = "Auto",
+            type = "url-test",
+            members = listOf(
+                MikuRouting.Exit("Fast", group = false, delay = 20, type = "VLESS"),
+                MikuRouting.Exit("Slow", group = false, delay = 90, type = "VLESS"),
+            ),
+            selected = null,
+            automatic = true,
+            pinned = false,
+        )
+        val otherGroup = MikuRouting.Group(
+            name = "Pick",
+            type = "select",
+            members = listOf(
+                MikuRouting.Exit("Tokyo", group = false, delay = 40, type = "Trojan"),
+            ),
+            selected = "Tokyo",
+            automatic = false,
+            pinned = false,
+        )
+
+        MikuRouting.impl = object : MikuRouting.Impl {
+            override fun state() = MikuRouting.State("rule", null, emptyList())
+            override fun mode(value: String) = true
+            override fun exit(name: String) = true
+            override fun activeProfileId(): String = "p1"
+            override fun groups(profileId: String?) = listOf(
+                autoGroup.copy(selected = selectedByGroup["Auto"], pinned = selectedByGroup["Auto"] != null),
+                otherGroup,
+            )
+
+            override fun selectGroupMember(group: String, member: String, profileId: String?): Boolean {
+                val active = inFlight.incrementAndGet()
+                maxConcurrent.accumulateAndGet(active, ::maxOf)
+                try {
+                    callOrder.add("$group:$member")
+                    if (member == "Fast") {
+                        firstStarted.countDown()
+                        firstRelease.await(1500, TimeUnit.MILLISECONDS)
+                    }
+                    selectedByGroup[group] = member
+                    return true
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+
+            override fun delay(name: String): Int = 10
+        }
+
+        val intent = Intent(context, ProxyGroupsActivity::class.java)
+            .putExtra(ProxyGroupsActivity.EXTRA_PROFILE_ID, "p1")
+        val activity = Robolectric.buildActivity(ProxyGroupsActivity::class.java, intent).setup().get()
+        val recycler = activity.findViewById<RecyclerView>(R.id.member_list)
+        val tabs = activity.findViewById<com.google.android.material.tabs.TabLayout>(R.id.group_tab)
+
+        fun pumpUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                recycler.measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+                )
+                recycler.layout(0, 0, 1080, 1920)
+                if (condition()) return true
+                Thread.sleep(10)
+            }
+            return condition()
+        }
+
+        fun rowNames(): List<String> = (0 until recycler.childCount).map { index ->
+            recycler.getChildAt(index).findViewById<TextView>(R.id.member_name).text.toString()
+        }
+
+        assertTrue(pumpUntil { recycler.adapter?.itemCount == 3 })
+
+        // Rapid taps on Fast then Slow must serialize without overlapping selectGroupMember calls.
+        recycler.getChildAt(1).performClick()
+        assertTrue(pumpUntil { firstStarted.await(10, TimeUnit.MILLISECONDS) })
+        recycler.getChildAt(2).performClick()
+        Thread.sleep(50)
+        shadowOf(Looper.getMainLooper()).idle()
+        firstRelease.countDown()
+
+        assertTrue(pumpUntil { callOrder.size == 2 && selectedByGroup["Auto"] == "Slow" })
+        assertEquals(listOf("Auto:Fast", "Auto:Slow"), callOrder.toList())
+        assertEquals("Rapid pick() taps must not overlap", 1, maxConcurrent.get())
+
+        // Switching tabs while a pick() is in flight must not overwrite the newly selected tab's rows.
+        val tabSwitchStarted = CountDownLatch(1)
+        val tabSwitchRelease = CountDownLatch(1)
+        MikuRouting.impl = object : MikuRouting.Impl by MikuRouting.impl!! {
+            override fun selectGroupMember(group: String, member: String, profileId: String?): Boolean {
+                tabSwitchStarted.countDown()
+                tabSwitchRelease.await(1500, TimeUnit.MILLISECONDS)
+                selectedByGroup[group] = member
+                return true
+            }
+        }
+        recycler.getChildAt(1).performClick()
+        assertTrue(pumpUntil { tabSwitchStarted.await(10, TimeUnit.MILLISECONDS) })
+        tabs.getTabAt(1)!!.select()
+        assertTrue(pumpUntil { rowNames() == listOf("Tokyo") })
+        tabSwitchRelease.countDown()
+        Thread.sleep(50)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("Tokyo"), rowNames())
     }
 
     @Test

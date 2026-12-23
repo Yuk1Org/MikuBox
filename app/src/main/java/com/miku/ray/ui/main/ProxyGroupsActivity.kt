@@ -54,6 +54,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     private var sortByDelay = false
     private var query = ""
 
+    private var pickJob: Job? = null
     private var probeJob: Job? = null
 
     /** This screen's own probe results, keyed by member name; empty when none ran. */
@@ -82,6 +83,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     }
 
     override fun onDestroy() {
+        pickJob?.cancel()
         probeJob?.cancel()
         super.onDestroy()
     }
@@ -126,6 +128,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
                 val index = (selected.tag as? Int) ?: return
                 if (index == current) return
                 current = index
+                pickJob?.cancel()
                 probeJob?.cancel()
                 probes.clear()
                 renderMembers()
@@ -260,23 +263,29 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     private fun pick(name: String) {
         val group = groups.getOrNull(current) ?: return
         val impl = impl ?: return
-        lifecycleScope.launch {
+        val groupName = group.name
+        val previous = pickJob
+        previous?.cancel()
+        pickJob = lifecycleScope.launch {
+            previous?.join()
             val selected = withContext(Dispatchers.IO) {
-                runCatching { impl.selectGroupMember(group.name, name, profileId) }.getOrDefault(false)
+                runCatching { impl.selectGroupMember(groupName, name, profileId) }.getOrDefault(false)
             }
             if (!selected) {
-                snackbarError(R.string.mihomo_mode_failed, title = getString(R.string.title_alerter_error))
+                if (!isFinishing && !isDestroyed) {
+                    snackbarError(R.string.mihomo_mode_failed, title = getString(R.string.title_alerter_error))
+                }
                 return@launch
             }
             // Re-read instead of patching: live, the core is the truth about the
             // selection (an automatic group may have re-chosen while we asked).
             val fresh = withContext(Dispatchers.IO) { runCatching { impl.groups(profileId) }.getOrNull() }
-                ?.firstOrNull { it.name == group.name }
+                ?.firstOrNull { it.name == groupName }
             if (fresh != null) {
-                val index = groups.indexOfFirst { it.name == group.name }
+                val index = groups.indexOfFirst { it.name == groupName }
                 if (index >= 0) groups = groups.toMutableList().also { it[index] = fresh }
             }
-            renderMembers()
+            if (groups.getOrNull(current)?.name == groupName) renderMembers()
         }
     }
 
@@ -312,12 +321,14 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     private fun probe(name: String) {
         val impl = impl ?: return
         if (name.isBlank()) return
+        val groupName = groups.getOrNull(current)?.name ?: return
         probes[name] = ProxyMemberAdapter.TESTING
-        adapter.updateProbe(name, ProxyMemberAdapter.TESTING)
+        renderMembers()
         lifecycleScope.launch {
             val delay = withContext(Dispatchers.IO) { runCatching { impl.delay(name) }.getOrDefault(-1) }
+            if (groups.getOrNull(current)?.name != groupName) return@launch
             probes[name] = delay
-            adapter.updateProbe(name, delay)
+            renderMembers()
         }
     }
 

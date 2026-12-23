@@ -114,15 +114,16 @@ object CoreServiceManager {
         if (payload.isBlank()) return emptyList()
 
         val trimmed = payload.trim()
-        if (trimmed.startsWith("[{") || trimmed == "[]") {
+        if (trimmed.startsWith("[")) {
             val array = runCatching { JSONArray(trimmed) }.getOrNull()
             if (array != null) {
                 val result = ArrayList<OutboundTrafficStat>(array.length())
                 for (index in 0 until array.length()) {
                     val entry = array.optJSONObject(index) ?: continue
+                    if (entry.isNull("tag") || entry.isNull("direction") || entry.isNull("value")) continue
                     val tag = entry.optString("tag")
                     val direction = entry.optString("direction")
-                    if (tag.isEmpty() || direction.isEmpty() || !entry.has("value") || entry.isNull("value")) continue
+                    if (tag.isEmpty() || direction.isEmpty()) continue
                     val value = when (val rawValue = entry.opt("value")) {
                         is Number -> rawValue.toLong()
                         is String -> rawValue.trim().toLongOrNull() ?: continue

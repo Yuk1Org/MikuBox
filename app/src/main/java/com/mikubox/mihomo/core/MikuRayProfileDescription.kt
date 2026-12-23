@@ -54,17 +54,32 @@ object MikuRayProfileDescription {
         val proxies = root["proxies"] as? List<*> ?: return null
         if (proxies.size != 1) return null
         val proxy = proxies.single() as? Map<*, *> ?: return null
-        val type = proxy["type"]?.toString()?.trim().orEmpty()
-        val server = proxy["server"]?.toString()?.trim().orEmpty()
+        val type = (proxy["type"] as? String)?.trim().orEmpty()
+        val server = scalarString(proxy["server"])
         if (type.isBlank() || server.isBlank()) return null
+        val network = (proxy["network"] as? String)?.trim()?.takeIf { it.isNotBlank() && it != "tcp" }
+        val security = if (scalarBoolean(proxy["tls"])) "tls" else null
+        val insecure = scalarBoolean(proxy["skip-cert-verify"])
         val node = Node(
             type = type,
             server = server,
-            port = proxy["port"]?.toString()?.trim().orEmpty(),
-            network = proxy["network"]?.toString()?.trim()?.takeIf { it.isNotBlank() && it != "tcp" },
-            security = proxy["tls"]?.let { if (it.toString().trim().equals("true", ignoreCase = true)) "tls" else null },
-            insecure = proxy["skip-cert-verify"]?.toString()?.trim().equals("true", ignoreCase = true),
+            port = scalarString(proxy["port"]),
+            network = network,
+            security = security,
+            insecure = insecure,
         )
         return node.takeIf { it.configType != EConfigType.CUSTOM || it.type.equals("custom", true) }
+    }
+
+    private fun scalarString(value: Any?): String = when (value) {
+        is String -> value.trim()
+        is Number -> value.toString()
+        else -> ""
+    }
+
+    private fun scalarBoolean(value: Any?): Boolean = when (value) {
+        is Boolean -> value
+        is String -> value.trim().equals("true", ignoreCase = true)
+        else -> false
     }
 }

@@ -659,7 +659,10 @@ class UiFeedbackAndWeatherTest {
             val readContent = MainActivity::class.java.getDeclaredMethod("readContentFromUri", Uri::class.java)
                 .apply { isAccessible = true }
             readContent.invoke(activity, Uri.parse("file:///does-not-exist-${System.nanoTime()}.yaml"))
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            waitUntil {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                latestSnackbarMessage(activity) == activity.getString(R.string.import_file_empty_or_unreadable)
+            }
             assertEquals(
                 activity.getString(R.string.import_file_empty_or_unreadable),
                 latestSnackbarMessage(activity),

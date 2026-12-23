@@ -258,7 +258,19 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         launchIntent.action = Intent.ACTION_MAIN
         launchIntent.data = null
 
-        val fileName = queryDisplayName(uri) ?: uri.lastPathSegment.orEmpty()
+        if (uri.scheme == "file") {
+            routeIncomingFile(uri, uri.lastPathSegment.orEmpty())
+            return
+        }
+        lifecycleScope.launch {
+            val fileName = withContext(Dispatchers.IO) {
+                queryDisplayName(uri) ?: uri.lastPathSegment.orEmpty()
+            }
+            routeIncomingFile(uri, fileName)
+        }
+    }
+
+    private fun routeIncomingFile(uri: Uri, fileName: String) {
         when {
             fileName.endsWith(BackupManager.FILE_EXTENSION, ignoreCase = true) ->
                 confirmBackupImportFromUri(uri, fileName)
@@ -272,7 +284,13 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         return try {
             when (uri.scheme) {
                 "file" -> uri.lastPathSegment
-                else -> contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                else -> contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
                 }
@@ -2091,40 +2109,43 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     private class FileSizeLimitException(message: String) : java.io.IOException(message)
 
     private fun readContentFromUri(uri: Uri) {
-        try {
-            val input = contentResolver.openInputStream(uri)
-            if (input == null) {
-                snackbarError(
-                    getString(R.string.import_file_empty_or_unreadable),
-                    title = getString(R.string.title_alerter_error)
-                )
-                return
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val input = contentResolver.openInputStream(uri)
+                    if (input == null) {
+                        null
+                    } else {
+                        input.use { readBytesWithLimit(it, AppConfig.MAX_SUBSCRIPTION_BYTES) }
+                    }
+                }
             }
-            val bytes = input.use { readBytesWithLimit(it, AppConfig.MAX_SUBSCRIPTION_BYTES) }
-            if (bytes.isEmpty()) {
-                snackbarError(
-                    getString(R.string.import_file_empty_or_unreadable),
-                    title = getString(R.string.title_alerter_error)
-                )
-                return
+            val bytes = result.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                val error = result.exceptionOrNull()
+                if (error is FileSizeLimitException) {
+                    LogUtil.e(AppConfig.TAG, "Selected file exceeds size limit", error)
+                    snackbarError(
+                        error.message?.takeIf { it.isNotBlank() }
+                            ?: getString(R.string.toast_config_file_invalid),
+                        title = getString(R.string.title_alerter_error)
+                    )
+                } else {
+                    error?.let {
+                        LogUtil.e(AppConfig.TAG, "Failed to read content from URI", it)
+                    }
+                    snackbarError(
+                        getString(R.string.import_file_empty_or_unreadable),
+                        title = getString(R.string.title_alerter_error)
+                    )
+                }
+                return@launch
             }
             if (MikuRayFileCrypto.isMikuRayFile(bytes)) {
                 importMikuRayFile(bytes)
             } else {
                 importBatchConfig(String(bytes, Charsets.UTF_8))
             }
-        } catch (e: FileSizeLimitException) {
-            LogUtil.e(AppConfig.TAG, "Selected file exceeds size limit", e)
-            snackbarError(
-                e.message?.takeIf { it.isNotBlank() } ?: getString(R.string.toast_config_file_invalid),
-                title = getString(R.string.title_alerter_error)
-            )
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
-            snackbarError(
-                getString(R.string.import_file_empty_or_unreadable),
-                title = getString(R.string.title_alerter_error)
-            )
         }
     }
 

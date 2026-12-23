@@ -243,9 +243,9 @@ class UiSettingsActivity : BaseActivity() {
         private val pickCustomFontFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@registerForActivityResult
-            val displayName = queryDisplayName(uri)
             lifecycleScope.launch {
                 val savedFile = withContext(Dispatchers.IO) {
+                    val displayName = queryDisplayName(uri)
                     CustomFontManager.saveFontFile(requireContext(), uri, displayName)
                 }
                 if (savedFile != null) {
@@ -544,9 +544,15 @@ class UiSettingsActivity : BaseActivity() {
             }
         }
 
-        private fun queryDisplayName(uri: Uri): String? {
-            return try {
-                requireContext().contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        private suspend fun queryDisplayName(uri: Uri): String? = withContext(Dispatchers.IO) {
+            try {
+                requireContext().contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                     if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
                 }

@@ -10,13 +10,30 @@ import com.miku.ray.util.LogUtil
 import com.miku.ray.util.Utils
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.net.UnknownHostException
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 object SpeedtestManager {
 
@@ -113,67 +130,38 @@ object SpeedtestManager {
         val urls = listOf(url.replace("{ip}", "", ignoreCase = true),
             "https://api.ipify.org?format=json", "https://api.ip.sb/geoip").distinct()
 
-        val winner = CompletableDeferred<Pair<IPAPIInfo, String>>()
-        val outcomes = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String?>>())
-        val found = coroutineScope {
-            val probes = urls.map { endpoint ->
-                async(Dispatchers.IO) {
-                    val host = endpointHost(endpoint)
-                    val reason: String? = runCatching {
-                        val content = HttpUtil.getUrlContent(UrlContentRequest(
-                            url = endpoint, timeout = PROBE_TIMEOUT_MS, httpPort = httpPort,
-                            proxyUsername = proxyUsername, proxyPassword = proxyPassword,
-                            quiet = true,
-                        )) ?: return@runCatching "no content"
-                        val info = JsonUtil.fromJsonSafe(content, IPAPIInfo::class.java)
-                            ?: return@runCatching "unparseable answer"
-                        val candidateIp = listOf(info.ip, info.clientIp, info.ip_addr, info.query)
-                            .firstOrNull { !it.isNullOrBlank() && Utils.isPureIpAddress(it) }
-                            ?: return@runCatching "no address in the answer"
-                        winner.complete(info to candidateIp)
-                        null
-                    }.getOrElse { it.javaClass.simpleName }
-                    outcomes.add(host to reason)
-                }
-            }
-            // Once any endpoint answers (or none does within the window), the
-            // remaining probes are cancelled and their sockets abandoned. The
-            // window has to cover a proxy-chained round trip — loopback inbound,
-            // core dial, remote TLS — and a core that is still warming up
-            // refuses the first wave of connections, so 3s/3.5s used to report
-            // a failure that a retry a second later would not have seen.
-            val result = withTimeoutOrNull(PROBE_WINDOW_MS) { winner.await() }
-            probes.forEach { it.cancel() }
-            if (result == null) {
-                val line = probeRoundFailureLine(
-                    direct, httpPort,
-                    com.miku.ray.MikuCoreBridge.isRunning(), com.miku.ray.MikuCoreBridge.isConnecting(),
-                    outcomes.toList(),
+        val showIsp = MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_ISP_INFO, true)
+        val round = raceExitIpProbes(
+            urls = urls,
+            windowMs = PROBE_WINDOW_MS,
+            geoGraceMs = GEO_GRACE_WINDOW_MS,
+            hasGeoInfo = { info -> countryCode(info) != null || (showIsp && extractIsp(info) != null) },
+            fetch = { endpoint ->
+                fetchProbeContent(
+                    url = endpoint,
+                    timeoutMs = PROBE_TIMEOUT_MS,
+                    httpPort = httpPort,
+                    proxyUsername = proxyUsername,
+                    proxyPassword = proxyPassword,
                 )
-                LogUtil.w(message = line)
-                lastFailureDetail = line
-            } else {
-                lastFailureDetail = null
-            }
-            result
-        } ?: return null
+            },
+        )
+        val found = round.winner
+        if (found == null) {
+            val line = probeRoundFailureLine(
+                direct, httpPort,
+                com.miku.ray.MikuCoreBridge.isRunning(), com.miku.ray.MikuCoreBridge.isConnecting(),
+                round.outcomes,
+            )
+            LogUtil.w(message = line)
+            lastFailureDetail = line
+            return null
+        }
+        lastFailureDetail = null
         val (ipInfo, ip) = found
 
         val country = countryCode(ipInfo)
-
-        val showIsp = MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_ISP_INFO, true)
-        val isp = if (showIsp) {
-            listOf(
-                ipInfo.isp,
-                ipInfo.organization,
-                ipInfo.org,
-                ipInfo.asn_organization,
-                ipInfo.asOrg,
-                ipInfo.asname
-            ).firstOrNull { !it.isNullOrBlank() }
-        } else {
-            null
-        }
+        val isp = if (showIsp) extractIsp(ipInfo) else null
 
         val flag = Utils.countryCodeToFlag(country)
         val flagPrefix = if (flag.isNotEmpty()) "$flag " else ""
@@ -181,11 +169,206 @@ object SpeedtestManager {
         return if (country.isNullOrBlank()) "$ip$ispSuffix" else "${flagPrefix}($country) $ip$ispSuffix"
     }
 
+    private fun extractIsp(ipInfo: IPAPIInfo): String? = listOf(
+        ipInfo.isp,
+        ipInfo.organization,
+        ipInfo.org,
+        ipInfo.asn_organization,
+        ipInfo.asOrg,
+        ipInfo.asname,
+    ).firstOrNull { !it.isNullOrBlank() }
+
+    private val probeClient = OkHttpClient()
+
+    private suspend fun fetchProbeContent(
+        url: String,
+        timeoutMs: Int,
+        httpPort: Int,
+        proxyUsername: String?,
+        proxyPassword: String?,
+    ): String? {
+        val builder = probeClient.newBuilder()
+            .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Connection", "close")
+        val builtUrl = requestBuilder.build().url
+        val hasCreds = httpPort != 0 &&
+            proxyUsername != null &&
+            proxyPassword != null &&
+            (proxyUsername.isNotEmpty() || proxyPassword.isNotEmpty())
+        if (httpPort != 0) {
+            builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(AppConfig.LOOPBACK, httpPort)))
+            if (hasCreds) {
+                val basic = Credentials.basic(proxyUsername!!, proxyPassword!!, Charsets.UTF_8)
+                // Only send preemptive Proxy-Authorization on plain http://; on https://
+                // OkHttp forwards request headers inside the TLS tunnel to the origin.
+                if (builtUrl.scheme == "http") {
+                    requestBuilder.header("Proxy-Authorization", basic)
+                }
+                builder.proxyAuthenticator { _, response ->
+                    if (response.request.header("Proxy-Authorization") != null) {
+                        null
+                    } else {
+                        response.request.newBuilder()
+                            .header("Proxy-Authorization", basic)
+                            .build()
+                    }
+                }
+            }
+        }
+        val call = builder.build().newCall(requestBuilder.build())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        LogUtil.w(message = "Failed to get URL content: $url (${e.javaClass.simpleName}: ${e.message})")
+                        cont.resume(null)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val body = try {
+                        response.use { res ->
+                            if (!res.isSuccessful) {
+                                LogUtil.w(AppConfig.TAG, "Failed to get URL content, code=${res.code}")
+                                null
+                            } else {
+                                res.body?.string()
+                            }
+                        }
+                    } catch (e: IOException) {
+                        if (cont.isActive) {
+                            LogUtil.w(message = "Failed to get URL content: $url (${e.javaClass.simpleName}: ${e.message})")
+                        }
+                        null
+                    }
+                    if (cont.isActive) cont.resume(body)
+                }
+            })
+        }
+    }
+
     /** Per-endpoint budget; a proxy-chained TLS round trip needs more than a direct one. */
     private const val PROBE_TIMEOUT_MS = 4_500
 
     /** Whole-race budget: the window [PROBE_TIMEOUT_MS] plus hand-off slack. */
     private const val PROBE_WINDOW_MS = 5_000L
+
+    /** Short grace wait so a bare-IP reply (e.g. ipify) does not drop geoip metadata arriving right after it. */
+    private const val GEO_GRACE_WINDOW_MS = 600L
+}
+
+data class ExitIpProbeRoundResult(
+    val winner: Pair<IPAPIInfo, String>?,
+    val outcomes: List<Pair<String, String?>>,
+)
+
+/**
+ * Races exit-IP endpoints on a detached IO scope so hung non-cancellable work
+ * cannot hold the caller past [windowMs]. A response satisfying [hasGeoInfo]
+ * wins immediately; a bare IP waits up to [geoGraceMs] (capped by the
+ * remaining [windowMs]) for a geoip answer before falling back. Public and
+ * top level (the vendored layer is its own module) so the race semantics are
+ * unit-testable without live HTTPS endpoints.
+ */
+suspend fun raceExitIpProbes(
+    urls: List<String>,
+    windowMs: Long,
+    geoGraceMs: Long,
+    hasGeoInfo: (IPAPIInfo) -> Boolean,
+    fetch: suspend (String) -> String?,
+): ExitIpProbeRoundResult {
+    if (urls.isEmpty()) return ExitIpProbeRoundResult(null, emptyList())
+    val startedNanos = System.nanoTime()
+    val geoWinner = CompletableDeferred<Pair<IPAPIInfo, String>>()
+    val bareWinner = CompletableDeferred<Pair<IPAPIInfo, String>>()
+    val allDone = CompletableDeferred<Unit>()
+    val firstGeo = AtomicReference<Pair<IPAPIInfo, String>?>(null)
+    val firstBare = AtomicReference<Pair<IPAPIInfo, String>?>(null)
+    val remaining = AtomicInteger(urls.size)
+    val outcomes = Collections.synchronizedList(mutableListOf<Pair<String, String?>>())
+    val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val jobs = urls.map { endpoint ->
+        probeScope.launch {
+            val host = endpointHost(endpoint)
+            val reason: String? = try {
+                val content = fetch(endpoint)
+                if (content == null) {
+                    "no content"
+                } else {
+                    val info = JsonUtil.fromJsonSafe(content, IPAPIInfo::class.java)
+                    val candidateIp = info?.let {
+                        listOf(it.ip, it.clientIp, it.ip_addr, it.query)
+                            .firstOrNull { ip -> !ip.isNullOrBlank() && Utils.isPureIpAddress(ip) }
+                    }
+                    when {
+                        info == null -> "unparseable answer"
+                        candidateIp == null -> "no address in the answer"
+                        hasGeoInfo(info) -> {
+                            firstGeo.compareAndSet(null, info to candidateIp)
+                            geoWinner.complete(info to candidateIp)
+                            null
+                        }
+
+                        else -> {
+                            firstBare.compareAndSet(null, info to candidateIp)
+                            bareWinner.complete(info to candidateIp)
+                            null
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e.javaClass.simpleName
+            }
+            outcomes.add(host to reason)
+            if (remaining.decrementAndGet() == 0) {
+                allDone.complete(Unit)
+            }
+        }
+    }
+    val chosen = try {
+        val firstEvent = withTimeoutOrNull(windowMs) {
+            select<Pair<IPAPIInfo, String>?> {
+                geoWinner.onAwait { it }
+                bareWinner.onAwait { null }
+                allDone.onAwait { null }
+            }
+        }
+        when {
+            firstEvent != null -> firstEvent
+            firstGeo.get() != null -> firstGeo.get()
+            firstBare.get() != null && !allDone.isCompleted -> {
+                val elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L
+                val graceMs = minOf(geoGraceMs, (windowMs - elapsedMs).coerceAtLeast(0L))
+                val geoResult = if (graceMs > 0L) {
+                    withTimeoutOrNull(graceMs) {
+                        select<Pair<IPAPIInfo, String>?> {
+                            geoWinner.onAwait { it }
+                            allDone.onAwait { null }
+                        }
+                    }
+                } else {
+                    null
+                }
+                geoResult ?: firstGeo.get() ?: firstBare.get()
+            }
+
+            else -> firstGeo.get() ?: firstBare.get()
+        }
+    } finally {
+        jobs.forEach { it.cancel() }
+        probeScope.cancel()
+    }
+    return ExitIpProbeRoundResult(chosen, outcomes.toList())
 }
 
 /**

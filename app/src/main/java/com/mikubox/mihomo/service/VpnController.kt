@@ -1,5 +1,6 @@
 package com.mikubox.mihomo.service
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
@@ -47,6 +48,7 @@ object VpnController {
 
     fun disconnect(context: Context) {
         cancelPendingConnect()
+        clearPendingRestart()
         MikuVpnService.stop(context)
     }
 
@@ -101,21 +103,50 @@ object VpnController {
     private fun startNow(context: Context, source: String) {
         // This is a connect the user asked for (UI, tile, Tasker, widget).
         ConnectionStatus.update(context, ConnectionStatus.Phase.CONNECTING)
-        if (VpnService.prepare(context) != null) {
-            context.startActivity(
-                Intent(context, VpnRequestActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+        val prepare = try {
+            VpnService.prepare(context)
+        } catch (error: SecurityException) {
+            LogUtil.e(message = "VPN consent check failed (source=$source)", throwable = error)
+            startFailed(context)
+            return
+        } catch (error: IllegalStateException) {
+            LogUtil.e(message = "VPN consent check failed (source=$source)", throwable = error)
+            startFailed(context)
+            return
+        }
+        if (prepare != null) {
+            // IllegalStateException covers ForegroundServiceStartNotAllowedException on API 31+.
+            try {
+                context.startActivity(
+                    Intent(context, VpnRequestActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (error: ActivityNotFoundException) {
+                LogUtil.e(message = "VPN consent activity launch rejected (source=$source)", throwable = error)
+                startFailed(context)
+            } catch (error: SecurityException) {
+                LogUtil.e(message = "VPN consent activity launch rejected (source=$source)", throwable = error)
+                startFailed(context)
+            } catch (error: IllegalStateException) {
+                LogUtil.e(message = "VPN consent activity launch rejected (source=$source)", throwable = error)
+                startFailed(context)
+            }
             return
         }
         val accepted = try {
             MikuVpnService.start(context, source = source)
-        } catch (error: Exception) {
+        } catch (error: ActivityNotFoundException) {
+            LogUtil.e(message = "VPN start request rejected (source=$source)", throwable = error)
+            startFailed(context)
+            return
+        } catch (error: SecurityException) {
+            LogUtil.e(message = "VPN start request rejected (source=$source)", throwable = error)
+            startFailed(context)
+            return
+        } catch (error: IllegalStateException) {
             // Tasker/widget callers run with no background-start exemption:
-            // the platform rejects the service start, and both the crash it
-            // would raise here and a phase stuck on CONNECTING (the tile
-            // refuses taps then) are worse than reporting the failure.
-            LogUtil.w(message = "VPN start request rejected", throwable = error)
+            // IllegalStateException covers ForegroundServiceStartNotAllowedException on API 31+.
+            LogUtil.e(message = "VPN start request rejected (source=$source)", throwable = error)
             startFailed(context)
             return
         }
@@ -123,14 +154,16 @@ object VpnController {
             // The request could not be handed to the platform. The requester
             // has to hear about it, or its button stays "connecting" waiting
             // for an outcome that never comes.
-            LogUtil.i(message = "VPN start was refused (source=$source)")
+            LogUtil.e(message = "VPN start was refused (source=$source)")
             startFailed(context)
         }
     }
 
     /** Restores the disconnected state and tells the screen its request ended. */
     private fun startFailed(context: Context) {
-        ConnectionStatus.update(context, ConnectionStatus.Phase.DISCONNECTED)
+        if (!MikuVpnService.running) {
+            ConnectionStatus.update(context, ConnectionStatus.Phase.DISCONNECTED)
+        }
         MessageUtil.sendMsg2UI(context, AppConfig.MSG_STATE_START_FAILURE, "")
     }
 
@@ -155,9 +188,12 @@ object VpnController {
             return
         }
         val app = context.applicationContext
-        pendingRestart?.let(handler::removeCallbacks)
-        val request = Runnable {
-            pendingRestart = null
+        lateinit var request: Runnable
+        request = Runnable {
+            synchronized(restartLock) {
+                if (pendingRestart !== request) return@Runnable
+                pendingRestart = null
+            }
             if (!MikuVpnService.running) return@Runnable
             runCatching {
                 app.startService(
@@ -173,8 +209,11 @@ object VpnController {
                 LogUtil.w(message = "Reload request could not reach the service", throwable = it)
             }
         }
-        pendingRestart = request
-        handler.postDelayed(request, RESTART_DEBOUNCE_MS)
+        synchronized(restartLock) {
+            pendingRestart?.let(handler::removeCallbacks)
+            pendingRestart = request
+            handler.postDelayed(request, RESTART_DEBOUNCE_MS)
+        }
     }
 
     /** Applies settings the running tunnel can adopt without reloading the core. */
@@ -201,12 +240,17 @@ object VpnController {
         restart(context)
     }
 
-    /** A new start or a teardown invalidates a queued mid-connect restart. */
+    /** A new start or a teardown invalidates a queued or mid-connect restart. */
     fun clearPendingRestart() {
+        synchronized(restartLock) {
+            pendingRestart?.let(handler::removeCallbacks)
+            pendingRestart = null
+        }
         pendingRestartWhenConnected = false
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val restartLock = Any()
     private var pendingRestart: Runnable? = null
 
     /** A connect waiting for the previous tunnel's teardown to finish. */

@@ -21,6 +21,7 @@ import com.miku.ray.dto.AppInfo
 import com.miku.ray.dto.UrlContentRequest
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.extension.snackbarDefault
+import com.miku.ray.extension.snackbarError
 import com.miku.ray.extension.snackbarSuccess
 import com.miku.ray.extension.v2RayApplication
 import com.miku.ray.handler.MmkvManager
@@ -41,6 +42,8 @@ class PerAppProxyActivity : BaseActivity() {
     private var adapter: PerAppProxyAdapter? = null
     private var appsAll: List<AppInfo>? = null
     private val viewModel: PerAppProxyViewModel by viewModels()
+    @androidx.annotation.VisibleForTesting
+    var packageListFetcher: (UrlContentRequest) -> String? = HttpUtil::getUrlContent
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,7 +157,6 @@ class PerAppProxyActivity : BaseActivity() {
         }
         R.id.select_proxy_app -> {
             selectProxyAppAuto()
-            allowPerAppProxy()
             true
         }
         R.id.import_proxy_app -> {
@@ -190,33 +192,52 @@ class PerAppProxyActivity : BaseActivity() {
         showLoading()
 
         val url = AppConfig.ANDROID_PACKAGE_NAME_LIST_URL
-        lifecycleScope.launch(Dispatchers.IO) {
-            var content = HttpUtil.getUrlContent(
-                UrlContentRequest(
-                    url = url,
-                    timeout = 5000
-                )
-            )
-            if (content.isNullOrEmpty()) {
-                val proxyUsername = SettingsManager.getSocksUsername()
-                val proxyPassword = SettingsManager.getSocksPassword()
-                val httpPort = SettingsManager.getHttpPort()
-                content = HttpUtil.getUrlContent(
-                    UrlContentRequest(
-                        url = url,
-                        timeout = 5000,
-                        httpPort = httpPort,
-                        proxyUsername = proxyUsername,
-                        proxyPassword = proxyPassword
+        lifecycleScope.launch {
+            try {
+                val content = withContext(Dispatchers.IO) {
+                    var result = packageListFetcher(
+                        UrlContentRequest(
+                            url = url,
+                            timeout = 5000
+                        )
                     )
-                ) ?: ""
-            }
-            launch(Dispatchers.Main) {
-                selectProxyApp(content, true)
-                snackbarSuccess(
-                    getString(R.string.toast_success),
-                    title = getString(R.string.title_alerter_success)
+                    if (result.isNullOrBlank()) {
+                        val proxyUsername = SettingsManager.getSocksUsername()
+                        val proxyPassword = SettingsManager.getSocksPassword()
+                        val httpPort = SettingsManager.getHttpPort()
+                        result = packageListFetcher(
+                            UrlContentRequest(
+                                url = url,
+                                timeout = 5000,
+                                httpPort = httpPort,
+                                proxyUsername = proxyUsername,
+                                proxyPassword = proxyPassword
+                            )
+                        )
+                    }
+                    result
+                }
+                if (!content.isNullOrBlank() && selectProxyApp(content, true)) {
+                    allowPerAppProxy()
+                    snackbarSuccess(
+                        getString(R.string.toast_success),
+                        title = getString(R.string.title_alerter_success)
+                    )
+                } else {
+                    snackbarError(
+                        getString(R.string.toast_failure),
+                        title = getString(R.string.title_alerter_error)
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                LogUtil.e(ANG_PACKAGE, "Error downloading proxy app list", e)
+                snackbarError(
+                    getString(R.string.toast_failure),
+                    title = getString(R.string.title_alerter_error)
                 )
+            } finally {
                 hideLoading()
             }
         }
@@ -252,22 +273,24 @@ class PerAppProxyActivity : BaseActivity() {
 
     private fun selectProxyApp(content: String, force: Boolean): Boolean {
         try {
+            val apps = adapter?.apps ?: return false
             val proxyApps = content.ifEmpty { Utils.readTextFromAssets(v2RayApplication, "proxy_package_name") }
             if (proxyApps.isEmpty()) return false
 
-            viewModel.clear()
             val isBypassMode = binding.chipBypassApps.isChecked
-
-            adapter?.apps?.forEach { app ->
+            val matchedPackages = apps.mapNotNull { app ->
                 val inList = inProxyApps(proxyApps, app.packageName, force)
-                if (isBypassMode) {
-                    if (!inList) viewModel.add(app.packageName)
-                } else {
-                    if (inList) viewModel.add(app.packageName)
-                }
+                val shouldSelect = if (isBypassMode) !inList else inList
+                if (shouldSelect) app.packageName else null
+            }
+
+            viewModel.clear()
+            if (matchedPackages.isNotEmpty()) {
+                viewModel.addAll(matchedPackages)
             }
             refreshData()
         } catch (e: Exception) {
+            LogUtil.e(ANG_PACKAGE, "Error applying proxy app list", e)
             return false
         }
         return true

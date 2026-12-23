@@ -34,7 +34,7 @@ class WeatherHourlyAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
-        holder.tvTemp.text = "${item.tempCelsius}\u00b0"
+        holder.tvTemp.text = WeatherHelper.formatTemperature(item.tempCelsius, WeatherHelper.isCelsius())
         holder.ivIcon.setImageResource(item.iconRes)
         holder.tvTime.text = item.timeLabel
         holder.tvDay.text = item.dayLabel

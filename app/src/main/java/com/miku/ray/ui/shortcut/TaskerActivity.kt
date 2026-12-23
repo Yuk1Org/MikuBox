@@ -12,6 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.databinding.ActivityTaskerBinding
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
+import com.miku.ray.extension.toastError
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.util.LogUtil
 
@@ -72,7 +73,8 @@ class TaskerActivity : BaseActivity() {
 
     private fun confirmFinish() {
         val position = listview?.checkedItemPosition
-        if (position == null || position < 0) {
+        if (position == null || position < 0 || position >= items.size) {
+            toastError(getString(R.string.widget_no_server_selected))
             return
         }
 

@@ -383,7 +383,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                         startActivity(
                             Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("https://t.me/uwuowoumuchannel")
+                                Uri.parse(AppConfig.TG_CHANNEL_URL)
                             )
                         )
                     }
@@ -1555,7 +1555,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             com.miku.ray.MikuProfiles.impl?.sync()
         }
         if (MmkvManager.getSelectServer().isNullOrEmpty()) {
-            snackbarError(getString(R.string.title_file_chooser), title = getString(R.string.title_alerter_error))
+            snackbarError(getString(R.string.widget_no_server_selected), title = getString(R.string.title_alerter_error))
             applyRunningState(isRunning = false)
             return
         }
@@ -2088,17 +2088,63 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         }
     }
 
+    private class FileSizeLimitException(message: String) : java.io.IOException(message)
+
     private fun readContentFromUri(uri: Uri) {
         try {
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            val input = contentResolver.openInputStream(uri)
+            if (input == null) {
+                snackbarError(
+                    getString(R.string.import_file_empty_or_unreadable),
+                    title = getString(R.string.title_alerter_error)
+                )
+                return
+            }
+            val bytes = input.use { readBytesWithLimit(it, AppConfig.MAX_SUBSCRIPTION_BYTES) }
+            if (bytes.isEmpty()) {
+                snackbarError(
+                    getString(R.string.import_file_empty_or_unreadable),
+                    title = getString(R.string.title_alerter_error)
+                )
+                return
+            }
             if (MikuRayFileCrypto.isMikuRayFile(bytes)) {
                 importMikuRayFile(bytes)
             } else {
                 importBatchConfig(String(bytes, Charsets.UTF_8))
             }
+        } catch (e: FileSizeLimitException) {
+            LogUtil.e(AppConfig.TAG, "Selected file exceeds size limit", e)
+            snackbarError(
+                e.message?.takeIf { it.isNotBlank() } ?: getString(R.string.toast_config_file_invalid),
+                title = getString(R.string.title_alerter_error)
+            )
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
+            snackbarError(
+                getString(R.string.import_file_empty_or_unreadable),
+                title = getString(R.string.title_alerter_error)
+            )
         }
+    }
+
+    private fun readBytesWithLimit(input: java.io.InputStream, maxBytes: Long): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val toRead = minOf(buffer.size.toLong(), (maxBytes - total) + 1L).toInt()
+            val read = input.read(buffer, 0, toRead)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw FileSizeLimitException(
+                    "Import file exceeds size limit (${maxBytes / (1024 * 1024)} MiB)"
+                )
+            }
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
     }
 
     /**
@@ -2108,7 +2154,13 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
      */
     private fun togglePinSelected() {
         val guid = MmkvManager.getSelectServer().orEmpty()
-        if (guid.isEmpty()) return
+        if (guid.isEmpty()) {
+            snackbarError(
+                getString(R.string.widget_no_server_selected),
+                title = getString(R.string.title_alerter_error),
+            )
+            return
+        }
         val nowPinned = mainViewModel.togglePinServer(guid)
         snackbarSuccess(
             getString(if (nowPinned) R.string.toast_server_pinned else R.string.toast_server_unpinned),
@@ -2119,7 +2171,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     fun locateSelectedServer() {
         val targetSubscriptionId = mainViewModel.findSubscriptionIdBySelect()
         if (targetSubscriptionId.isNullOrEmpty()) {
-            snackbarDefault(getString(R.string.title_file_chooser), title = getString(R.string.title_alerter_info))
+            snackbarDefault(getString(R.string.widget_no_server_selected), title = getString(R.string.title_alerter_info))
             return
         }
 
@@ -2156,8 +2208,16 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         when (optionId) {
             R.id.share_qrcode -> {
                 try {
+                    val bitmap = AngConfigManager.share2QRCode(guid)
+                    if (bitmap == null) {
+                        snackbarError(
+                            getString(R.string.toast_failure),
+                            title = getString(R.string.title_alerter_error)
+                        )
+                        return
+                    }
                     val ivBinding = ItemQrcodeBinding.inflate(LayoutInflater.from(this))
-                    ivBinding.ivQcode.setImageBitmap(AngConfigManager.share2QRCode(guid))
+                    ivBinding.ivQcode.setImageBitmap(bitmap)
                     ivBinding.ivQcode.contentDescription = getString(R.string.qr_code_description)
                     MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.title_qr_code)
@@ -2165,17 +2225,21 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                     .setView(ivBinding.root).showBlur()
                 } catch (e: Exception) {
                     LogUtil.e(AppConfig.TAG, "Error when sharing QR code", e)
+                    snackbarError(
+                        getString(R.string.toast_failure),
+                        title = getString(R.string.title_alerter_error)
+                    )
                 }
             }
             R.id.share_clipboard -> {
                 if (AngConfigManager.share2Clipboard(this, guid) == 0) {
                     snackbarSuccess(
-                        getString(R.string.menu_item_export_proxy_app),
+                        getString(R.string.share_export_clipboard),
                         title = getString(R.string.title_alerter_success)
                     )
                 } else {
                     snackbarError(
-                        getString(R.string.menu_item_export_proxy_app),
+                        getString(R.string.toast_failure),
                         title = getString(R.string.title_alerter_error)
                     )
                 }
@@ -2186,12 +2250,12 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                     withContext(Dispatchers.Main) {
                         if (result == 0) {
                             snackbarSuccess(
-                                getString(R.string.menu_item_export_proxy_app),
+                                getString(R.string.share_export_full_clipboard),
                                 title = getString(R.string.title_alerter_success)
                             )
                         } else {
                             snackbarError(
-                                getString(R.string.menu_item_export_proxy_app),
+                                getString(R.string.toast_failure),
                                 title = getString(R.string.title_alerter_error)
                             )
                         }
@@ -2213,6 +2277,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     override fun onDestroy() {
         hideLoading()
         urlTestProgressDialog.dismiss()
+        countryCodeProgressDialog.dismiss()
         tabMediator?.detach()
         runCatching {
             Glide.with(applicationContext).clear(binding.headerImage)

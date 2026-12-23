@@ -1196,4 +1196,6 @@ you need."</string>
     <string name="qr_flashlight_toggle">Toggle flashlight</string>
     <string name="profile_editor_edit_row">Edit %1$s</string>
     <string name="a11y_navigate_back">Back</string>
+    <string name="sub_url_blank">Subscription URL must not be blank</string>
+    <string name="import_file_empty_or_unreadable">File is empty or unreadable</string>
 </resources>

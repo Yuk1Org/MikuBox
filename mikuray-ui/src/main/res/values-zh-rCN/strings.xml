@@ -1746,4 +1746,6 @@
     <string name="qr_flashlight_toggle">开关手电筒</string>
     <string name="profile_editor_edit_row">编辑 %1$s</string>
     <string name="a11y_navigate_back">返回</string>
+    <string name="sub_url_blank">订阅地址不能为空</string>
+    <string name="import_file_empty_or_unreadable">文件为空或无法读取</string>
 </resources>

@@ -915,7 +915,13 @@ class VpnGuardsAndAuthTest {
                     )
                 } catch (error: IOException) {
                     originError.get()?.let(error::addSuppressed)
-                    throw error
+                    val probeState = "connectAuthHeaders=${proxy.seenConnectAuthHeaders}; " +
+                        "originHandled=${originHandled.count}; " +
+                        "originError=${originError.get()?.let { "${it.javaClass.name}: ${it.message}" } ?: "none"}"
+                    throw AssertionError(
+                        "Proxied HTTPS fetch failed: ${error.javaClass.name}: ${error.message}; $probeState",
+                        error,
+                    )
                 }
 
                 assertEquals(yaml, fetched)

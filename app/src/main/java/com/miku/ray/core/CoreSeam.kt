@@ -45,7 +45,11 @@ interface CoreController {
 
     fun measureDelay(config: String, testUrl: String): Long
 
-    /** `tag,direction,bytes` entries, as MikuRay's stats reader expects. */
+    /**
+     * Per-outbound traffic deltas as a JSON array of
+     * `{"tag":"...","direction":"uplink"|"downlink","value":<bytes>}` objects;
+     * newline-separated legacy `tag,direction,bytes` entries are also accepted.
+     */
     fun queryAllOutboundTrafficStats(): String
 
     fun registerProcessFinder(finder: ProcessFinder)

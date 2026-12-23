@@ -1503,6 +1503,8 @@
     <string name="mihomo_geo_standard">Стандартный загрузчик</string>
     <string name="mihomo_global_exit">Глобальный выход: %1$s</string>
     <string name="mihomo_icmp_timeout">Тайм-аут ICMP в TUN (секунды)</string>
+    <string name="mihomo_endpoint_independent_nat">NAT, независимый от конечной точки (TUN)</string>
+    <string name="mihomo_disable_icmp_forwarding">Отключить пересылку ICMP (TUN)</string>
     <string name="mihomo_invalid_value">Значение вне допустимого диапазона</string>
     <string name="mihomo_ipv6_inbound">Входящий IPv6</string>
     <string name="mihomo_mode_direct">Напрямую</string>

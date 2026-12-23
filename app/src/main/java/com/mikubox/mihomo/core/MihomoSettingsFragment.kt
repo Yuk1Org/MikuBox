@@ -231,6 +231,8 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         }
         text("tun.udp-timeout", CoreOverrides.udpTimeout(ctx).takeIf { it > 0 }?.toString().orEmpty(), { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setUdpTimeout(ctx, it.toIntOrNull() ?: 0) }
         text("tun.icmp-timeout", CoreOverrides.icmpTimeout(ctx).takeIf { it > 0 }?.toString().orEmpty(), { it.isEmpty() || it.toIntOrNull() in 1..86400 }) { CoreOverrides.setIcmpTimeout(ctx, it.toIntOrNull() ?: 0) }
+        choice("tun.endpoint-independent-nat", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.endpointIndependentNat(ctx).toString()) { CoreOverrides.setEndpointIndependentNat(ctx, it.toInt()) }
+        choice("tun.disable-icmp-forwarding", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_enabled), getString(R.string.mihomo_disabled)), CoreOverrides.disableIcmpForwarding(ctx).toString()) { CoreOverrides.setDisableIcmpForwarding(ctx, it.toInt()) }
 
         toggle("ipv6", MihomoCoreSettings.ipv6(ctx)) { MihomoCoreSettings.setIpv6(ctx, it) }
         choice("tun.stack", MihomoCoreSettings.TunStack.entries.map { it.name }, MihomoCoreSettings.TunStack.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, MihomoCoreSettings.tunStack(ctx).name) { MihomoCoreSettings.setTunStack(ctx, MihomoCoreSettings.TunStack.valueOf(it)) }

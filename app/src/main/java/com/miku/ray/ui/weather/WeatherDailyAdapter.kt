@@ -31,8 +31,9 @@ class WeatherDailyAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
-        holder.tvMax.text = "${item.maxTempCelsius}\u00b0"
-        holder.tvMin.text = "${item.minTempCelsius}\u00b0"
+        val useCelsius = WeatherHelper.isCelsius()
+        holder.tvMax.text = WeatherHelper.formatTemperature(item.maxTempCelsius, useCelsius)
+        holder.tvMin.text = WeatherHelper.formatTemperature(item.minTempCelsius, useCelsius)
         holder.ivIcon.setImageResource(item.iconRes)
         holder.tvWeekday.text = item.weekdayLabel
 

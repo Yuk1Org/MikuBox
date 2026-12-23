@@ -2,6 +2,7 @@ package com.miku.ray.ui.splash
 
 import com.miku.ray.ui.main.MainActivity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.TextView
@@ -68,11 +69,19 @@ class SplashActivity : BaseActivity() {
 
         findViewById<TextView>(R.id.splash_name).text = AppNameHelper.getDisplayName(this)
 
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        val versionName = packageInfo.versionName.orEmpty()
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.versionCode.toLong()
+        }
         val versionText = findViewById<TextView>(R.id.splash_version)
         versionText.text = getString(
             R.string.uwu_splash_summary,
-            getString(R.string.uwu_version_name),
-            getString(R.string.uwu_version_code).toInt()
+            versionName,
+            versionCode
         )
 
         // The splash is a poster, not a screen: back must not peel it off early

@@ -1941,4 +1941,6 @@ yang kamu butuhin."</string>
     <string name="qr_flashlight_toggle">Buka/matikan senter</string>
     <string name="profile_editor_edit_row">Edit %1$s</string>
     <string name="a11y_navigate_back">Kembali</string>
+    <string name="sub_url_blank">URL langganan tidak boleh kosong</string>
+    <string name="import_file_empty_or_unreadable">File kosong atau tidak dapat dibaca</string>
 </resources>

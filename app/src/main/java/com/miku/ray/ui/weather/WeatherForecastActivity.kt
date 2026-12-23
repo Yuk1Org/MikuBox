@@ -140,15 +140,16 @@ class WeatherForecastActivity : BaseActivity() {
     }
 
     private fun render(entry: WeatherHelper.WeatherCacheEntry) {
+        val useCelsius = WeatherHelper.isCelsius()
         tvError.isVisible = false
         cardCurrent.isVisible = true
 
         ivIcon.setImageResource(WeatherHelper.iconResForCode(entry.weatherCode, entry.isDay))
         tvCondition.text = getString(WeatherHelper.conditionLabelRes(entry.weatherCode))
-        tvTemp.text = "${Math.round(entry.temperatureCelsius)}\u00b0"
+        tvTemp.text = WeatherHelper.formatTemperature(entry.temperatureCelsius, useCelsius)
         tvFeelsLike.text = getString(
             R.string.weather_feels_like,
-            "${Math.round(entry.apparentTemperatureCelsius)}\u00b0"
+            WeatherHelper.formatTemperature(entry.apparentTemperatureCelsius, useCelsius)
         )
 
         val todayMax = entry.dailyTemperatureMaxCelsius.getOrNull(0)
@@ -157,17 +158,17 @@ class WeatherForecastActivity : BaseActivity() {
         if (todayMax != null && todayMin != null) {
             tvMaxMin.text = getString(
                 R.string.weather_max_min,
-                "${Math.round(todayMax)}\u00b0",
-                "${Math.round(todayMin)}\u00b0"
+                WeatherHelper.formatTemperature(todayMax, useCelsius),
+                WeatherHelper.formatTemperature(todayMin, useCelsius)
             )
         }
 
-        val detailItems = buildDetailItems(entry)
+        val detailItems = buildDetailItems(entry, useCelsius)
         cardDetails.isVisible = detailItems.isNotEmpty()
         recyclerDetails.adapter = WeatherDetailAdapter(this, detailItems)
 
         cardSummary.isVisible = true
-        tvSummary.text = buildDaySummary(entry)
+        tvSummary.text = buildDaySummary(entry, useCelsius)
 
         val hourlyItems = buildHourlyItems(entry)
         cardHourly.isVisible = hourlyItems.isNotEmpty()
@@ -178,7 +179,7 @@ class WeatherForecastActivity : BaseActivity() {
         recyclerDaily.adapter = WeatherDailyAdapter(this, dailyItems)
     }
 
-    private fun buildDaySummary(entry: WeatherHelper.WeatherCacheEntry): String {
+    private fun buildDaySummary(entry: WeatherHelper.WeatherCacheEntry, useCelsius: Boolean): String {
         val conditionLabel = getString(WeatherHelper.conditionLabelRes(entry.weatherCode)).lowercase(Locale.getDefault())
         val hi = entry.dailyTemperatureMaxCelsius.getOrNull(0)
         val lo = entry.dailyTemperatureMinCelsius.getOrNull(0)
@@ -191,8 +192,8 @@ class WeatherForecastActivity : BaseActivity() {
             parts.add(
                 getString(
                     R.string.weather_summary_high_low,
-                    "${Math.round(hi)}\u00b0",
-                    "${Math.round(lo)}\u00b0"
+                    WeatherHelper.formatTemperature(hi, useCelsius),
+                    WeatherHelper.formatTemperature(lo, useCelsius)
                 )
             )
         }
@@ -207,7 +208,7 @@ class WeatherForecastActivity : BaseActivity() {
         return parts.joinToString(" ")
     }
 
-    private fun buildDetailItems(entry: WeatherHelper.WeatherCacheEntry): List<DetailItem> {
+    private fun buildDetailItems(entry: WeatherHelper.WeatherCacheEntry, useCelsius: Boolean): List<DetailItem> {
         val items = mutableListOf<DetailItem>()
 
         items += DetailItem(
@@ -218,7 +219,7 @@ class WeatherForecastActivity : BaseActivity() {
         items += DetailItem(
             RemixR.drawable.rmx_weather_water_percent_line,
             getString(R.string.weather_detail_dew_point),
-            "${Math.round(entry.dewPointCelsius)}\u00b0"
+            WeatherHelper.formatTemperature(entry.dewPointCelsius, useCelsius)
         )
         items += DetailItem(
             RemixR.drawable.rmx_weather_windy_line,

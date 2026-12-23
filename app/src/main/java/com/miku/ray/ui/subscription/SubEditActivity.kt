@@ -162,9 +162,7 @@ class SubEditActivity : HelperBaseActivity() {
         if (saving) return
         val address = url.text?.toString()?.trim().orEmpty()
         if (address.isEmpty()) {
-            // MikuRay's own copy for an unusable subscription; the vendored
-            // resources are what this screen has to draw from.
-            url.error = getString(R.string.empty_subscription_list_title)
+            url.error = getString(R.string.sub_url_blank)
             return
         }
         val minutes = interval.text?.toString()?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L

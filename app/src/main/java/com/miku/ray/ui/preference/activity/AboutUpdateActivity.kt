@@ -17,7 +17,9 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.extension.snackbarSuccess
+import com.miku.ray.extension.toastError
 import com.miku.ray.extension.toastSuccess
+import com.miku.ray.util.LogUtil
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsManager
 import com.miku.ray.helper.MmkvPreferenceDataStore
@@ -62,22 +64,26 @@ class AboutUpdateActivity : BaseActivity() {
         private val cropThemeBannerImage =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                val cacheUri = UCrop.getOutput(result.data!!) ?: return@registerForActivityResult
+                val cacheUri = UCrop.getOutput(result.data!!) ?: run {
+                    showImageError()
+                    return@registerForActivityResult
+                }
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_THEME_BANNER_URI)
-                        deleteOldFile(oldUri)
                         val savedUri = saveBannerFile(cacheUri, "theme_banner_")
+                        deleteOldFile(oldUri)
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_THEME_BANNER_URI, savedUri.toString())
+                        if (!isAdded) return@launch
                         SettingsManager.preloadBanner(requireContext(), savedUri.toString())
                         navigateCheckUpdate?.refresh()
                         requireContext().toastSuccess(getString(R.string.theme_banner_updated))
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        showImageError(e)
                     }
                 }
             } else if (result.resultCode == UCrop.RESULT_ERROR) {
-                result.data?.let { UCrop.getError(it) }?.printStackTrace()
+                showImageError(result.data?.let { UCrop.getError(it) })
             }
         }
 
@@ -160,6 +166,13 @@ class AboutUpdateActivity : BaseActivity() {
             cropThemeBannerImage.launch(uCrop.getIntent(requireContext()))
         }
 
+        private fun showImageError(error: Throwable? = null) {
+            if (error != null) LogUtil.e(AppConfig.TAG, "Failed to update theme banner image", error)
+            val ctx = context ?: return
+            val message = error?.message?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.toast_failure)
+            ctx.toastError(message)
+        }
+
         @Throws(IOException::class)
         private suspend fun saveBannerFile(sourceUri: Uri, fileNamePrefix: String, ext: String = "jpg"): Uri = withContext(Dispatchers.IO) {
             val ctx = requireContext()
@@ -167,7 +180,7 @@ class AboutUpdateActivity : BaseActivity() {
             val destFile = File(bannersDir, "${fileNamePrefix}${System.currentTimeMillis()}.$ext")
             ctx.contentResolver.openInputStream(sourceUri)?.use { input ->
                 destFile.outputStream().use { output -> input.copyTo(output) }
-            }
+            } ?: throw IOException("Unable to open image stream")
             try {
                 if (sourceUri.scheme == "file") {
                     val tempFile = File(sourceUri.path!!)

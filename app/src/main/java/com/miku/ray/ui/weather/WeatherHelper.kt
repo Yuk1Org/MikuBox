@@ -51,14 +51,33 @@ object WeatherHelper {
     private val _chipWeather = MutableStateFlow<WeatherResult?>(null)
     val chipWeather: StateFlow<WeatherResult?> = _chipWeather.asStateFlow()
 
+    fun formatTemperature(
+        tempCelsius: Double,
+        celsius: Boolean = isCelsius(),
+        includeUnit: Boolean = false
+    ): String {
+        val value = if (celsius) {
+            Math.round(tempCelsius)
+        } else {
+            Math.round(tempCelsius * 9.0 / 5.0 + 32.0)
+        }
+        val unit = if (!includeUnit) "" else if (celsius) "C" else "F"
+        return "$value\u00b0$unit"
+    }
+
+    fun formatTemperature(
+        tempCelsius: Int,
+        celsius: Boolean = isCelsius(),
+        includeUnit: Boolean = false
+    ): String = formatTemperature(tempCelsius.toDouble(), celsius, includeUnit)
+
     data class WeatherResult(
         val emoji: String,
         val iconRes: Int,
         val tempCelsius: Int
     ) {
         fun getTemperatureString(celsius: Boolean = isDefaultCelsius()): String =
-        if (celsius) "${tempCelsius}°C"
-        else "${Math.round(tempCelsius * 9.0 / 5.0 + 32)}°F"
+            formatTemperature(tempCelsius, celsius, includeUnit = true)
     }
 
     data class WeatherCacheEntry(

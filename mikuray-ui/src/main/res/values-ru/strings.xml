@@ -1944,4 +1944,6 @@
     <string name="qr_flashlight_toggle">Включить или выключить фонарик</string>
     <string name="profile_editor_edit_row">Изменить «%1$s»</string>
     <string name="a11y_navigate_back">Назад</string>
+    <string name="sub_url_blank">URL-адрес подписки не может быть пустым</string>
+    <string name="import_file_empty_or_unreadable">Файл пуст или не читается</string>
 </resources>

@@ -134,18 +134,24 @@ class SubSettingActivity : HelperBaseActivity() {
     }
 
     private fun confirmRemove(id: String, name: String) {
-        // F17: this screen built its own dialog with the whole warning as the
-        // TITLE, so the text was cut off at the dialog edge and the shared
-        // scrollable delete-confirm layout never reached it. Route through the
-        // shared builder: the name is the title, the warning scrolls in full.
-        com.miku.ray.util.showDeleteConfirmDialog(
-            context = this,
-            message = getString(R.string.del_config_dialog_comfirm_message),
-            titleRes = R.string.del_config_comfirm,
-        ) {
-            MikuSubscriptions.remove(id)
-            reload()
-        }
+        // F17: keep the shared scrollable delete-confirm layout while showing the
+        // subscription's own name as the dialog title when present.
+        val binding = com.miku.ray.databinding.DialogDeleteConfirmBinding.inflate(LayoutInflater.from(this))
+        binding.dialogIcon.setImageResource(com.miku.ray.remixicon.R.drawable.rmx_system_alert_line)
+        binding.dialogTitle.text = name.ifBlank { getString(R.string.del_config_comfirm) }
+        binding.dialogMessage.text = getString(R.string.del_config_dialog_comfirm_message)
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setView(binding.root)
+            .setPositiveButton(R.string.del_button_dialog_comfirm) { _, _ ->
+                MikuSubscriptions.remove(id)
+                reload()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        com.miku.ray.util.WindowBlurUtils.applyWindowBlur(dialog.window)
+        dialog.show()
     }
 
     private fun share(url: String) {

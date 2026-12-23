@@ -470,7 +470,7 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
     fun scrollToSelectedServer() {
         val selectedGuid = MmkvManager.getSelectServer()
         if (selectedGuid.isNullOrEmpty()) {
-            ownerActivity.snackbarDefault(getString(R.string.title_file_chooser), title = getString(R.string.title_alerter_info))
+            ownerActivity.snackbarDefault(getString(R.string.widget_no_server_selected), title = getString(R.string.title_alerter_info))
             return
         }
 

@@ -24,7 +24,9 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.extension.snackbarSuccess
+import com.miku.ray.extension.toastError
 import com.miku.ray.extension.toastSuccess
+import com.miku.ray.util.LogUtil
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import com.miku.ray.handler.SettingsManager
@@ -115,90 +117,106 @@ class BannerSettingsActivity : BaseActivity() {
         private val cropHomeBannerImage =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                val cacheUri = UCrop.getOutput(result.data!!) ?: return@registerForActivityResult
+                val cacheUri = UCrop.getOutput(result.data!!) ?: run {
+                    showImageError()
+                    return@registerForActivityResult
+                }
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI)
-                        deleteOldFile(oldUri)
                         val savedUri = saveBannerFile(cacheUri, "home_banner_")
+                        deleteOldFile(oldUri)
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_HOME_BANNER_URI, savedUri.toString())
+                        if (!isAdded) return@launch
                         SettingsManager.preloadBanner(requireContext(), savedUri.toString())
 
                         extractAndSaveBannerColor(savedUri)
                         broadcastHomeBannerChanged()
                         requireContext().toastSuccess(getString(R.string.home_banner_updated))
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        showImageError(e)
                     }
                 }
             } else if (result.resultCode == UCrop.RESULT_ERROR) {
-                result.data?.let { UCrop.getError(it) }?.printStackTrace()
+                showImageError(result.data?.let { UCrop.getError(it) })
             }
         }
 
         private val cropProfileImage =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                val cacheUri = UCrop.getOutput(result.data!!) ?: return@registerForActivityResult
+                val cacheUri = UCrop.getOutput(result.data!!) ?: run {
+                    showImageError()
+                    return@registerForActivityResult
+                }
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_PROFILE_BANNER_URI)
-                        deleteOldFile(oldUri)
                         val savedUri = saveBannerFile(cacheUri, "profile_banner_")
+                        deleteOldFile(oldUri)
                         MmkvManager.encodeSettings(AppConfig.PREF_PROFILE_BANNER_URI, savedUri.toString())
+                        if (!isAdded) return@launch
                         SettingsManager.preloadBanner(requireContext(), savedUri.toString())
                         broadcastProfileChanged()
                         requireContext().toastSuccess(getString(R.string.custom_banner_profile_set))
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        showImageError(e)
                     }
                 }
             } else if (result.resultCode == UCrop.RESULT_ERROR) {
-                result.data?.let { UCrop.getError(it) }?.printStackTrace()
+                showImageError(result.data?.let { UCrop.getError(it) })
             }
         }
 
         private val cropSheetBannerImage =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                val cacheUri = UCrop.getOutput(result.data!!) ?: return@registerForActivityResult
+                val cacheUri = UCrop.getOutput(result.data!!) ?: run {
+                    showImageError()
+                    return@registerForActivityResult
+                }
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_SHEET_BANNER_URI)
-                        deleteOldFile(oldUri)
                         val savedUri = saveBannerFile(cacheUri, "sheet_banner_")
+                        deleteOldFile(oldUri)
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_SHEET_BANNER_URI, savedUri.toString())
+                        if (!isAdded) return@launch
                         SettingsManager.preloadBanner(requireContext(), savedUri.toString())
                         requireContext().toastSuccess(getString(R.string.sheet_banner_updated))
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        showImageError(e)
                     }
                 }
             } else if (result.resultCode == UCrop.RESULT_ERROR) {
-                result.data?.let { UCrop.getError(it) }?.printStackTrace()
+                showImageError(result.data?.let { UCrop.getError(it) })
             }
         }
 
         private val cropSelectedBannerImage =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                val cacheUri = UCrop.getOutput(result.data!!) ?: return@registerForActivityResult
+                val cacheUri = UCrop.getOutput(result.data!!) ?: run {
+                    showImageError()
+                    return@registerForActivityResult
+                }
                 lifecycleScope.launch {
                     try {
                         val oldUri = MmkvManager.decodeSettingsString(AppConfig.PREF_SELECTED_BANNER_URI)
-                        deleteOldFile(oldUri)
                         val savedUri = saveBannerFile(cacheUri, "selected_banner_")
+                        deleteOldFile(oldUri)
                         MmkvManager.encodeSettings(AppConfig.PREF_SELECTED_BANNER_URI, savedUri.toString())
+                        if (!isAdded) return@launch
                         SettingsManager.preloadBanner(requireContext(), savedUri.toString())
                         updateIndicatorStyleEnabledState()
                         broadcastSelectedBannerChanged()
                         requireContext().toastSuccess(getString(R.string.selected_banner_updated))
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        showImageError(e)
                     }
                 }
             } else if (result.resultCode == UCrop.RESULT_ERROR) {
-                result.data?.let { UCrop.getError(it) }?.printStackTrace()
+                showImageError(result.data?.let { UCrop.getError(it) })
             }
         }
 
@@ -566,6 +584,13 @@ class BannerSettingsActivity : BaseActivity() {
             return path.lowercase().endsWith(".gif")
         }
 
+        private fun showImageError(error: Throwable? = null) {
+            if (error != null) LogUtil.e(AppConfig.TAG, "Failed to update banner image", error)
+            val ctx = context ?: return
+            val message = error?.message?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.toast_failure)
+            ctx.toastError(message)
+        }
+
         private fun saveGifBannerDirectly(
             sourceUri: Uri,
             prefKey: String,
@@ -575,13 +600,14 @@ class BannerSettingsActivity : BaseActivity() {
             lifecycleScope.launch {
                 try {
                     val oldUri = MmkvManager.decodeSettingsString(prefKey)
-                    deleteOldFile(oldUri)
                     val savedUri = saveBannerFile(sourceUri, fileNamePrefix, ext = "gif")
+                    deleteOldFile(oldUri)
                     MmkvManager.encodeSettings(prefKey, savedUri.toString())
+                    if (!isAdded) return@launch
                     SettingsManager.preloadBanner(requireContext(), savedUri.toString())
                     onSuccess(savedUri)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    showImageError(e)
                 }
             }
         }
@@ -593,7 +619,7 @@ class BannerSettingsActivity : BaseActivity() {
             val destFile = File(bannersDir, "${fileNamePrefix}${System.currentTimeMillis()}.$ext")
             ctx.contentResolver.openInputStream(sourceUri)?.use { input ->
                 destFile.outputStream().use { output -> input.copyTo(output) }
-            }
+            } ?: throw IOException("Unable to open image stream")
             try {
                 if (sourceUri.scheme == "file") {
                     val tempFile = File(sourceUri.path!!)

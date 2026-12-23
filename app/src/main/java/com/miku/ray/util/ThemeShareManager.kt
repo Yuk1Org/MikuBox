@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 object ThemeShareManager {
     const val MIME_TYPE = "application/vnd.mikuray.theme+json"
@@ -163,11 +164,7 @@ object ThemeShareManager {
     fun importFrom(context: Context, source: Uri): ImportResult {
         return try {
             val rawJson = context.contentResolver.openInputStream(source)?.use { input ->
-                input.bufferedReader(Charsets.UTF_8).readText().also { text ->
-                    if (text.toByteArray(Charsets.UTF_8).size > MAX_THEME_FILE_BYTES) {
-                        throw IOException("The theme file exceeds the 50 MB size limit.")
-                    }
-                }
+                readThemeJsonBounded(input)
             } ?: return ImportResult.Error("Unable to read the theme file.")
 
             val document = JSONObject(rawJson)
@@ -184,6 +181,49 @@ object ThemeShareManager {
         } catch (e: Exception) {
             ImportResult.Error(e.message ?: "The theme file is invalid or could not be imported.")
         }
+    }
+
+    private fun readThemeJsonBounded(input: InputStream): String {
+        val chunks = ArrayList<ByteArray>()
+        val chunkSize = 64 * 1024
+        var total = 0L
+        while (true) {
+            // Read at most one byte past the remaining budget so an oversized
+            // stream is detected without consuming or buffering the rest of it.
+            val buffer = ByteArray(minOf(chunkSize.toLong(), (MAX_THEME_FILE_BYTES - total) + 1L).toInt())
+            var filled = 0
+            while (filled < buffer.size) {
+                val read = input.read(buffer, filled, buffer.size - filled)
+                if (read == -1) {
+                    if (filled > 0) {
+                        chunks.add(buffer.copyOf(filled))
+                        total += filled
+                    }
+                    return decodeThemeJson(chunks, total)
+                }
+                filled += read
+            }
+            total += filled
+            if (total > MAX_THEME_FILE_BYTES) {
+                throw IOException("The theme file exceeds the 50 MB size limit.")
+            }
+            chunks.add(buffer)
+        }
+    }
+
+    private fun decodeThemeJson(chunks: List<ByteArray>, totalBytes: Long): String {
+        val bytes = if (chunks.size == 1 && chunks[0].size.toLong() == totalBytes) {
+            chunks[0]
+        } else {
+            val joined = ByteArray(totalBytes.toInt())
+            var offset = 0
+            for (chunk in chunks) {
+                System.arraycopy(chunk, 0, joined, offset, chunk.size)
+                offset += chunk.size
+            }
+            joined
+        }
+        return String(bytes, Charsets.UTF_8)
     }
 
     private fun exportSettings(): JSONObject = JSONObject().apply {

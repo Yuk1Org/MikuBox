@@ -558,7 +558,7 @@ class RegressionTest {
         // "no compatible proxy links": every line was skipped.
         val links = listOf(
             "anytls://hunter2@hk.example:1234?sni=hk.example&insecure=1#HK",
-            "anytls://user:secret@jp.example:8443?alpn=h2,http/1.1&hpkp=chrome#JP",
+            "anytls://user:secret@jp.example:8443?alpn=h2,http/1.1&fp=chrome#JP",
         ).joinToString("\n")
         val encoded = android.util.Base64.encodeToString(links.toByteArray(), android.util.Base64.NO_WRAP)
         val config = MihomoSubscriptionDecoder.toMihomoConfig(context, encoded)

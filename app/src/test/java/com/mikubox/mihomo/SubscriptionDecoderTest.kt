@@ -11,6 +11,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -274,8 +275,9 @@ class SubscriptionDecoderTest {
         )
 
         assertEquals(0, list[3]["alterId"])
-        assertEquals("kcp", list[3]["network"])
-        assertEquals(mapOf("header-type" to "srtp", "seed" to "my-seed"), list[3]["kcp-opts"])
+        assertEquals("mkcp", list[3]["network"])
+        assertNull(list[3]["kcp-opts"])
+        assertEquals(mapOf("header" to "srtp", "seed" to "my-seed"), list[3]["mkcp-opts"])
     }
 
     @Test
@@ -340,8 +342,146 @@ class SubscriptionDecoderTest {
         assertEquals("xhttp", list[5]["network"])
         assertEquals(mapOf("path" to "/xh", "host" to "xh.example", "mode" to "packet-up"), list[5]["xhttp-opts"])
 
-        assertEquals("kcp", list[6]["network"])
-        assertEquals(mapOf("header-type" to "srtp", "seed" to "myseed"), list[6]["kcp-opts"])
+        assertNull(list[6]["network"])
+        assertNull(list[6]["kcp-opts"])
+        assertNull(list[6]["mkcp-opts"])
+    }
+
+    @Test
+    fun vlessAndTrojanDropUnsupportedTransportsAndRootHeaderType() {
+        val vlessTcpCustom = "vless://uuid@v.example:80?security=none&type=tcp&headerType=srtp#TcpCustom"
+        val vlessMkcp = "vless://uuid@v.example:443?security=none&type=mkcp&headerType=srtp&seed=s#VlessMkcp"
+        val trojanH2 = "trojan://pw@t.example:443?type=h2&path=%2Fh2&host=h.example#TrojanH2"
+        val trojanKcp = "trojan://pw@t.example:443?type=kcp&headerType=srtp&seed=s#TrojanKcp"
+        val trojanTcp = "trojan://pw@t.example:443?type=tcp&headerType=http&sni=&peer=peer.example#TrojanTcp"
+        val anytlsFallback = "anytls://user:secret@a.example:443?fp=&fingerprint=chrome#AnytlsFallback"
+
+        val list = proxies(
+            decode(listOf(vlessTcpCustom, vlessMkcp, trojanH2, trojanKcp, trojanTcp, anytlsFallback).joinToString("\n")),
+        )
+
+        assertEquals("tcp", list[0]["network"])
+        assertNull(list[0]["header-type"])
+
+        assertNull(list[1]["network"])
+        assertNull(list[1]["kcp-opts"])
+        assertNull(list[1]["mkcp-opts"])
+
+        assertNull(list[2]["network"])
+        assertNull(list[2]["h2-opts"])
+
+        assertNull(list[3]["network"])
+        assertNull(list[3]["kcp-opts"])
+        assertNull(list[3]["mkcp-opts"])
+
+        assertEquals("tcp", list[4]["network"])
+        assertNull(list[4]["header-type"])
+        assertNull(list[4]["http-opts"])
+        assertEquals("peer.example", list[4]["sni"])
+
+        assertEquals("chrome", list[5]["client-fingerprint"])
+    }
+
+    @Test
+    fun pluginOptsKeepDottedKeysFlatNormalizeBoolFlagsAndQuoteKeywordKeys() {
+        val link = "ss://${b64("aes-256-gcm:pw")}@ss.example:443" +
+            "?plugin=${enc("v2ray-plugin;a=1;a.b=2;tls=1;tls.x=y;mux=0;skip-cert-verify=1;on=v1;yes=v2;true=v3;null=v4;123=v5;0x10=v6;077=v7;off=v8;no=v9;false=v10;~=v11")}#PluginEdge"
+        val node = proxies(decode(link)).single()
+
+        @Suppress("UNCHECKED_CAST")
+        val opts = node["plugin-opts"] as Map<String, Any?>
+        assertTrue("All plugin-opts keys must remain String: ${opts.keys}", opts.keys.all { it is String })
+        assertEquals("1", opts["a"])
+        assertEquals("2", opts["a.b"])
+        assertEquals(true, opts["tls"])
+        assertEquals("y", opts["tls.x"])
+        assertEquals(false, opts["mux"])
+        assertEquals(true, opts["skip-cert-verify"])
+        assertEquals("v1", opts["on"])
+        assertEquals("v2", opts["yes"])
+        assertEquals("v3", opts["true"])
+        assertEquals("v4", opts["null"])
+        assertEquals("v5", opts["123"])
+        assertEquals("v6", opts["0x10"])
+        assertEquals("v7", opts["077"])
+        assertEquals("v8", opts["off"])
+        assertEquals("v9", opts["no"])
+        assertEquals("v10", opts["false"])
+        assertEquals("v11", opts["~"])
+    }
+
+    @Test
+    fun yamlEscapesC1NonCharactersAndUnpairedSurrogatesWhilePreservingEmojiPairs() {
+        val special = "a\tb\"c\\d\u0085e\u2028f\u0080g\u009fh\ufffei\uffffj\uD800k\uDC00l"
+        val emojiName = "🇭🇰 HK"
+        // Encode lone surrogates as JSON \uXXXX escapes so UTF-8 Base64 encoding does not replace them with U+FFFD.
+        val specialJson = """{"ps":"a\tb\"c\\d\u0085e\u2028f\u0080g\u009fh\ufffei\uffffj\uD800k\uDC00l","add":"s.example","port":"443","id":"uuid-s","net":"tcp"}"""
+        val emojiJson = JSONObject()
+            .put("ps", emojiName).put("add", "e.example").put("port", "443").put("id", "uuid-e")
+            .put("net", "tcp")
+
+        val source = "vmess://${b64(specialJson)}\nvmess://${b64(emojiJson.toString())}"
+        val rawYaml = MihomoSubscriptionDecoder.toMihomoConfig(context, source)
+        for (escaped in listOf("\\t", "\\\"", "\\\\", "\\u0085", "\\u2028", "\\u0080", "\\u009f", "\\ufffe", "\\uffff", "\\ud800", "\\udc00")) {
+            assertTrue("Expected $escaped in YAML:\n$rawYaml", rawYaml.contains(escaped))
+        }
+        val list = proxies(decode(source))
+        assertEquals(special, list[0]["name"])
+        assertEquals(emojiName, list[1]["name"])
+    }
+
+    @Test
+    fun vmessIgnoresExplicitJsonNullFieldsAndNormalizesOrRejectsPorts() {
+        val nullsJson = JSONObject()
+            .put("ps", JSONObject.NULL)
+            .put("add", "nulls.example")
+            .put("port", "0443")
+            .put("id", "uuid-null")
+            .put("aid", JSONObject.NULL)
+            .put("scy", JSONObject.NULL)
+            .put("net", JSONObject.NULL)
+            .put("type", JSONObject.NULL)
+            .put("host", JSONObject.NULL)
+            .put("path", JSONObject.NULL)
+            .put("tls", "tls")
+            .put("sni", JSONObject.NULL)
+            .put("fp", JSONObject.NULL)
+            .put("alpn", JSONObject.NULL)
+            .put("insecure", JSONObject.NULL)
+        val node = proxies(decode("vmess://${b64(nullsJson.toString())}")).single()
+
+        assertEquals("nulls.example", node["name"])
+        assertEquals(443, node["port"])
+        assertEquals(0, node["alterId"])
+        assertEquals("auto", node["cipher"])
+        assertNull(node["network"])
+        assertNull(node["servername"])
+        assertNull(node["client-fingerprint"])
+        assertNull(node["alpn"])
+        assertNull(node["skip-cert-verify"])
+
+        for (badPort in listOf<Any>("abc", "0", "70000", JSONObject.NULL)) {
+            val bad = JSONObject()
+                .put("ps", "Bad").put("add", "bad.example").put("port", badPort).put("id", "uuid-bad")
+            assertThrows("Expected rejection for vmess port=$badPort", IllegalStateException::class.java) {
+                decode("vmess://${b64(bad.toString())}")
+            }
+        }
+    }
+
+    @Test
+    fun wireguardParsesLeadingZeroReservedAsDecimal() {
+        val key = b64("01234567890123456789012345678901")
+        val pub = b64("abcdefghijklmnopqrstuvwxyz012345")
+        val valid = "wireguard://${enc(key)}@198.51.100.7:51820" +
+            "?publickey=${enc(pub)}&address=${enc("172.16.0.2/32")}&mtu=01280&reserved=08,09,010#WGDec"
+        val invalid = "wireguard://${enc(key)}@198.51.100.8:51820" +
+            "?publickey=${enc(pub)}&address=${enc("172.16.0.2/32")}&reserved=08,bad,1,2#WGBad"
+
+        val list = proxies(decode("$valid\n$invalid"))
+        assertEquals(1280, list[0]["mtu"])
+        assertEquals(listOf(8, 9, 10), list[0]["reserved"])
+        assertNull(list[1]["reserved"])
     }
 
     @Test

@@ -20,6 +20,7 @@ object SoundPlayer {
         playSound(context, AppConfig.PREF_CUSTOM_DISCONNECT_SOUND_URI, R.raw.disconnect_sound)
     }
 
+    @Synchronized
     private fun playSound(context: Context, preferenceKey: String, fallbackResId: Int) {
         release()
         val customUri = MmkvManager.decodeSettingsString(preferenceKey).orEmpty()
@@ -41,14 +42,17 @@ object SoundPlayer {
         if (player == null) {
             player = MediaPlayer.create(context, fallbackResId)?.apply {
                 setOnCompletionListener { release() }
+                setOnErrorListener { _, _, _ -> release(); true }
             }
         }
-        player?.start()
+        runCatching { player?.start() }.onFailure { release() }
     }
 
+    @Synchronized
     private fun release() {
-        player?.runCatching { stop() }
-        player?.release()
+        val active = player ?: return
         player = null
+        active.runCatching { stop() }
+        active.release()
     }
 }

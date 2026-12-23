@@ -5,6 +5,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.util.SearchBarChipMode
 import com.miku.ray.core.CoreServiceManager
 import com.miku.ray.core.PolicyGroupTrafficRegistry
+import com.miku.ray.dto.OutboundTrafficStat
 import com.miku.ray.extension.delay
 import com.miku.ray.extension.toSpeedString
 import com.miku.ray.util.LogUtil
@@ -19,6 +20,15 @@ import kotlinx.coroutines.launch
 object TrafficController {
 
     private const val QUERY_INTERVAL_MS = 3000L
+    private const val BUILTIN_GLOBAL_GROUP = "GLOBAL"
+
+    data class TrafficTotals(
+        val proxyUplink: Long,
+        val proxyDownlink: Long,
+        val directUplink: Long,
+        val directDownlink: Long,
+        val memberTraffic: Map<String, LongArray>,
+    )
 
     interface Listener {
         fun onTraffic(
@@ -31,6 +41,7 @@ object TrafficController {
     }
 
     @Volatile private var listener: Listener? = null
+    @Volatile private var groupTagsProvider: (() -> Set<String>)? = null
     @Volatile private var lastTickTime: Long = 0L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -40,10 +51,14 @@ object TrafficController {
         this.listener = listener
     }
 
+    fun setGroupTagsProvider(provider: (() -> Set<String>)?) {
+        this.groupTagsProvider = provider
+    }
+
     fun start() {
         if (job?.isActive == true) return
         job = null
-        lastTickTime = System.currentTimeMillis()
+        lastTickTime = 0L
         job = scope.launch {
             while (isActive) {
                 tick()
@@ -61,78 +76,131 @@ object TrafficController {
         LogUtil.i(AppConfig.TAG, "TrafficController: stopped")
     }
 
-    private fun tick() {
-        val now = System.currentTimeMillis()
-        val intervalMs = if (lastTickTime == 0L) QUERY_INTERVAL_MS else (now - lastTickTime)
-        lastTickTime = now
+    fun normalizeIntervalMs(lastTick: Long, now: Long): Long =
+        if (lastTick == 0L) QUERY_INTERVAL_MS else (now - lastTick).coerceAtLeast(1L)
 
+    fun computeSpeedBps(bytes: Long, intervalMs: Long): Long {
+        if (bytes <= 0L) return 0L
+        val safeIntervalMs = intervalMs.coerceAtLeast(1L)
+        val speed = bytes / (safeIntervalMs / 1000.0)
+        return if (speed.isFinite()) speed.toLong().coerceAtLeast(0L) else 0L
+    }
+
+    fun formatSpeedText(upBytes: Long, downBytes: Long, intervalMs: Long): String {
+        val upSpeed = computeSpeedBps(upBytes, intervalMs)
+        val downSpeed = computeSpeedBps(downBytes, intervalMs)
+        return "↑ ${upSpeed.toSpeedString()}  ↓ ${downSpeed.toSpeedString()}"
+    }
+
+    fun aggregateOutboundStats(
+        stats: List<OutboundTrafficStat>,
+        groupTags: Set<String> = emptySet(),
+    ): TrafficTotals {
         var proxyUplink = 0L
         var proxyDownlink = 0L
         var directUplink = 0L
         var directDownlink = 0L
         val memberTraffic = mutableMapOf<String, LongArray>()
 
-        runCatching {
-            CoreServiceManager.queryAllOutboundTrafficStats().forEach { stat ->
-                when {
-                    stat.tag == AppConfig.TAG_DIRECT -> {
-                        when (stat.direction) {
-                            AppConfig.UPLINK -> directUplink += stat.value
-                            AppConfig.DOWNLINK -> directDownlink += stat.value
-                        }
+        stats.forEach { stat ->
+            if (stat.value <= 0L) return@forEach
+            when {
+                stat.tag == AppConfig.TAG_DIRECT -> {
+                    when (stat.direction) {
+                        AppConfig.UPLINK -> directUplink += stat.value
+                        AppConfig.DOWNLINK -> directDownlink += stat.value
                     }
+                }
 
-                    stat.tag != AppConfig.TAG_BLOCKED -> {
+                stat.tag == AppConfig.TAG_BLOCKED -> Unit
+
+                // Connection chains record the same bytes on every hop (groups + leaf).
+                // Only leaf nodes contribute to proxy totals and speeds.
+                stat.tag == BUILTIN_GLOBAL_GROUP || stat.tag in groupTags -> Unit
+
+                else -> {
+                    when (stat.direction) {
+                        AppConfig.UPLINK -> proxyUplink += stat.value
+                        AppConfig.DOWNLINK -> proxyDownlink += stat.value
+                    }
+                    PolicyGroupTrafficRegistry.guidForTag(stat.tag)?.let { memberGuid ->
+                        val entry = memberTraffic.getOrPut(memberGuid) { LongArray(2) }
                         when (stat.direction) {
-                            AppConfig.UPLINK -> proxyUplink += stat.value
-                            AppConfig.DOWNLINK -> proxyDownlink += stat.value
-                        }
-                        PolicyGroupTrafficRegistry.guidForTag(stat.tag)?.let { memberGuid ->
-                            val entry = memberTraffic.getOrPut(memberGuid) { LongArray(2) }
-                            when (stat.direction) {
-                                AppConfig.UPLINK -> entry[0] += stat.value
-                                AppConfig.DOWNLINK -> entry[1] += stat.value
-                            }
+                            AppConfig.UPLINK -> entry[0] += stat.value
+                            AppConfig.DOWNLINK -> entry[1] += stat.value
                         }
                     }
                 }
             }
-        }.onFailure { e ->
-            LogUtil.e(AppConfig.TAG, "TrafficController: queryAllOutboundTrafficStats failed", e)
-            return
         }
 
+        return TrafficTotals(
+            proxyUplink = proxyUplink,
+            proxyDownlink = proxyDownlink,
+            directUplink = directUplink,
+            directDownlink = directDownlink,
+            memberTraffic = memberTraffic,
+        )
+    }
+
+    fun dispatchTick(
+        now: Long = System.currentTimeMillis(),
+        statsProvider: () -> List<OutboundTrafficStat> = CoreServiceManager::queryAllOutboundTrafficStats,
+        groupTags: Set<String> = groupTagsProvider?.invoke().orEmpty(),
+    ): Pair<TrafficTotals, Long>? {
+        val intervalMs = normalizeIntervalMs(lastTickTime, now)
+        lastTickTime = now
+
+        val totals = runCatching {
+            aggregateOutboundStats(statsProvider(), groupTags)
+        }.onFailure { e ->
+            LogUtil.e(AppConfig.TAG, "TrafficController: queryAllOutboundTrafficStats failed", e)
+        }.getOrNull() ?: return null
+
         runCatching {
-            listener?.onTraffic(proxyUplink, proxyDownlink, directUplink, directDownlink, intervalMs)
+            listener?.onTraffic(
+                totals.proxyUplink,
+                totals.proxyDownlink,
+                totals.directUplink,
+                totals.directDownlink,
+                intervalMs,
+            )
         }.onFailure { e ->
             LogUtil.e(AppConfig.TAG, "TrafficController: listener failed", e)
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_REALTIME_TRAFFIC_IP, false) == true) {
-            val sinceLastQueryInSeconds = intervalMs / 1000.0
-            val upSpeed = ((proxyUplink + directUplink) / sinceLastQueryInSeconds).toLong()
-            val downSpeed = ((proxyDownlink + directDownlink) / sinceLastQueryInSeconds).toLong()
-            val speedText = "↑ ${upSpeed.toSpeedString()}  ↓ ${downSpeed.toSpeedString()}"
+        return totals to intervalMs
+    }
+
+    private fun tick() {
+        val (totals, intervalMs) = dispatchTick() ?: return
+
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_REALTIME_TRAFFIC_IP, false)) {
+            val speedText = formatSpeedText(
+                totals.proxyUplink + totals.directUplink,
+                totals.proxyDownlink + totals.directDownlink,
+                intervalMs,
+            )
             getService()?.let { svc ->
                 MessageUtil.sendMsg2UI(svc, AppConfig.MSG_TRAFFIC_SPEED_UPDATED, speedText)
             }
         }
 
-        if (proxyUplink + proxyDownlink <= 0L) return
+        if (totals.proxyUplink + totals.proxyDownlink <= 0L) return
 
         if (SearchBarChipMode.current() in setOf(
                 SearchBarChipMode.TOTAL_TRAFFIC,
                 SearchBarChipMode.DUAL_SWIPE
         )) {
-            MmkvManager.addDailyTraffic(proxyUplink, proxyDownlink)
-            MmkvManager.addTotalTrafficAllTime(proxyUplink, proxyDownlink)
+            MmkvManager.addDailyTraffic(totals.proxyUplink, totals.proxyDownlink)
+            MmkvManager.addTotalTrafficAllTime(totals.proxyUplink, totals.proxyDownlink)
         }
 
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TRAFFIC_ENABLED) != true) return
         val guid = MmkvManager.getSelectServer() ?: return
-        MmkvManager.addProfileTraffic(guid, proxyUplink, proxyDownlink)
+        MmkvManager.addProfileTraffic(guid, totals.proxyUplink, totals.proxyDownlink)
 
-        memberTraffic.forEach { (memberGuid, bytes) ->
+        totals.memberTraffic.forEach { (memberGuid, bytes) ->
             MmkvManager.addProfileTraffic(memberGuid, bytes[0], bytes[1])
         }
 

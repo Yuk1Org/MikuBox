@@ -119,10 +119,58 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
     }
 
     /**
-     * `tag,direction,bytes` lines. MikuRay's traffic loop adds what it reads to
-     * the totals behind its rows, so these are deltas — see [MihomoTrafficDelta].
+     * `tag,direction,bytes` lines for leaf proxies and built-in outbounds only.
+     * The core's chain sampler folds each connection into every group along the
+     * chain as well as the leaf node; dropping group entries keeps MikuRay's
+     * traffic loop from multiplying totals and speeds by chain depth.
      */
-    override fun outboundTrafficStats(): String = MihomoTrafficDelta.take()
+    override fun outboundTrafficStats(): String =
+        filterLeafTrafficStats(MihomoTrafficDelta.take(), trafficGroupNames())
+
+    @Volatile
+    private var cachedGroupNames: Set<String>? = null
+
+    internal fun invalidateTrafficGroupCache() {
+        cachedGroupNames = null
+    }
+
+    internal fun trafficGroupNames(): Set<String> {
+        cachedGroupNames?.let { return it }
+        val proxies = runCatching { MihomoCore.proxies() }.getOrDefault(emptyMap())
+        val groupOrder = runCatching { MihomoCore.groupOrder() }.getOrDefault(emptyList())
+        val resolved = resolveTrafficGroupNames(proxies, groupOrder)
+        if (proxies.isNotEmpty()) {
+            cachedGroupNames = resolved
+        }
+        return resolved
+    }
+}
+
+private val TRAFFIC_GROUP_TYPES = setOf("selector", "urltest", "fallback", "loadbalance", "relay")
+
+internal fun resolveTrafficGroupNames(
+    proxies: Map<String, MihomoCore.Proxy>,
+    groupOrder: List<String>,
+): Set<String> = buildSet {
+    add(MihomoCore.GLOBAL_GROUP)
+    addAll(groupOrder)
+    proxies.values.forEach { proxy ->
+        if (proxy.isGroup || proxy.type.lowercase() in TRAFFIC_GROUP_TYPES) {
+            add(proxy.name)
+        }
+    }
+}
+
+internal fun filterLeafTrafficStats(rawStats: String, groupNames: Set<String>): String {
+    if (rawStats.isBlank() || groupNames.isEmpty()) return rawStats
+    return buildString {
+        rawStats.lineSequence()
+            .filter { it.isNotBlank() }
+            .forEach { line ->
+                val tag = line.substringBefore(',').trim()
+                if (tag !in groupNames) appendLine(line)
+            }
+    }
 }
 
 /** The application instance the bridge needs to reach the service. */

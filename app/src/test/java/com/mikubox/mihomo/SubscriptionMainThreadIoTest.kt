@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import androidx.appcompat.view.menu.MenuBuilder
+import androidx.appcompat.app.AlertDialog
 import androidx.recyclerview.widget.RecyclerView
 import com.miku.ray.MikuProfiles
 import com.miku.ray.MikuSubscriptions
@@ -93,7 +94,10 @@ class SubscriptionMainThreadIoTest {
             override fun setRoutingEnabled(id: String, enabled: Boolean) = Unit
             override fun setPolicyEnabled(id: String, policy: String, enabled: Boolean) = Unit
             override fun groups(): List<MikuProfiles.Group> =
-                listOf(MikuProfiles.Group("group-1", "Group One"))
+                listOf(
+                    MikuProfiles.Group("group-1", "Group One"),
+                    MikuProfiles.Group("group-2", "Group Two"),
+                )
 
             override fun createGroup(name: String): MikuProfiles.Group =
                 MikuProfiles.Group("group-1", name)
@@ -306,6 +310,46 @@ class SubscriptionMainThreadIoTest {
         }
 
         assertEquals("Recreated editor must preserve the original group", "group-1", movedGroupId)
+    }
+
+    @Test
+    fun subEditGroupChosenBeforeLoadCompletesIsNotOverwritten() {
+        val gate = CountDownLatch(1)
+        loadGate = gate
+        val intent = Intent(context, SubEditActivity::class.java)
+            .putExtra("subId", subscription.id)
+        val activity = Robolectric.buildActivity(SubEditActivity::class.java, intent).setup().get()
+        assertTrue("Editor should start loading the subscription", loadStarted.await(3, TimeUnit.SECONDS))
+
+        val menu = MenuBuilder(activity)
+        val groupItem = menu.add(0, 0x6d02, 0, "choose group")
+        assertTrue(activity.onOptionsItemSelected(groupItem))
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        val groupList = dialog.listView
+        assertEquals("Both profile groups should be offered", 2, groupList.adapter.count)
+        groupList.performItemClick(
+            groupList.adapter.getView(1, null, groupList),
+            1,
+            groupList.adapter.getItemId(1),
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        gate.countDown()
+        loadGate = null
+        val urlField = activity.findViewById<EditText>(R.id.et_url)
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            urlField.text.toString() == subscription.url
+        }
+        val saveMenu = MenuBuilder(activity)
+        val saveItem = saveMenu.add(0, 0x3001, 0, android.R.string.ok)
+        assertTrue(activity.onOptionsItemSelected(saveItem))
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            movedToGroup.get()
+        }
+
+        assertEquals("User's group choice must survive the in-flight load", "group-2", movedGroupId)
     }
 
     private fun readField(target: Any, name: String): Any? {

@@ -57,3 +57,4 @@
 - [x] [39](issues/39-bounded-asset-imports.md)
 - [x] [40](issues/40-main-thread-provider-reads.md)
 - [x] [41](issues/41-subscription-main-thread-io.md)
+- [x] [42](issues/42-subedit-group-selection-race.md)

@@ -153,11 +153,12 @@ class SubEditActivity : HelperBaseActivity() {
                 }
                 existing to savedGroup
             }
-            groupId?.takeIf { it.isNotBlank() }?.let {
-                selectedGroup = it
-                groupResolved = true
+            if (!groupResolved) {
+                groupId?.takeIf { it.isNotBlank() }?.let {
+                    selectedGroup = it
+                }
+                if (restoredGroup != null || groupId != null) groupResolved = true
             }
-            if (restoredGroup != null || groupId != null) groupResolved = true
             if (existing == null) {
                 applyDefaults()
             } else {

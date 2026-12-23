@@ -49,6 +49,18 @@ object MikuCoreBridge {
 
         /** `tag,direction,bytes` lines, newest totals per proxy. */
         fun outboundTrafficStats(): String
+
+        /** Clears canonical traffic accounting for the given native profile ids. */
+        fun resetProfileTraffic(profileIds: List<String>) = Unit
+
+        /** Monotonic token for the current tunnel session; changes on restart/stop. */
+        fun connectionRevision(): Long = 0L
+
+        /**
+         * Monotonic token for the current routing selection; changes whenever the
+         * live tunnel adopts a new mode, group member, or exit.
+         */
+        fun routingRevision(): Long = 0L
     }
 
     private object Inert : Impl {
@@ -88,4 +100,10 @@ object MikuCoreBridge {
     fun currentNodeDelay(testUrl: String): Long = impl.currentNodeDelay(testUrl)
 
     fun outboundTrafficStats(): String = impl.outboundTrafficStats()
+
+    fun resetProfileTraffic(profileIds: List<String>) = impl.resetProfileTraffic(profileIds)
+
+    fun connectionRevision(): Long = impl.connectionRevision()
+
+    fun routingRevision(): Long = impl.routingRevision()
 }

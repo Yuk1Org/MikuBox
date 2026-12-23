@@ -8,6 +8,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.MikuCoreBridge
 import com.miku.ray.dto.OutboundTrafficStat
 import com.miku.ray.handler.ExitIpSnapshot
+import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.TrafficController
 import com.mikubox.mihomo.core.MihomoCore
 import com.mikubox.mihomo.core.MihomoTrafficDelta
@@ -33,7 +34,12 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class)
+@Config(
+    sdk = [28],
+    application = Application::class,
+    shadows = [UiFeedbackShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.traffic_and_alerts_sandbox"],
+)
 class TrafficAndAlertsTest {
 
     private lateinit var context: Context
@@ -44,6 +50,7 @@ class TrafficAndAlertsTest {
         originalLocale = Locale.getDefault()
         Locale.setDefault(Locale.US)
         context = RuntimeEnvironment.getApplication()
+        UiFeedbackShadowMmkv.reset()
         TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
         MikuRayCoreBridge.invalidateTrafficGroupCache()
@@ -52,6 +59,7 @@ class TrafficAndAlertsTest {
 
     @After
     fun tearDown() {
+        MmkvManager.clearTotalTrafficDataAndHistory()
         TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
         MikuRayCoreBridge.trafficDeltaProvider = { MihomoTrafficDelta.take() }
@@ -133,6 +141,21 @@ class TrafficAndAlertsTest {
         val afterInvalidation = TrafficController.dispatchTick(now = 10_000L)
         assertEquals(2, proxyLoads.get())
         assertEquals(750L, afterInvalidation!!.first.proxyUplink)
+    }
+
+    @Test
+    fun trafficTickCountsDirectBytesInDailyAndAllTimeUsage() {
+        MmkvManager.clearTotalTrafficDataAndHistory()
+        com.miku.ray.util.SearchBarChipMode.save(com.miku.ray.util.SearchBarChipMode.TOTAL_TRAFFIC)
+        val stats = listOf(
+            OutboundTrafficStat("DIRECT", AppConfig.UPLINK, 1_000L),
+            OutboundTrafficStat("DIRECT", AppConfig.DOWNLINK, 2_500L),
+        )
+
+        TrafficController.tickForTest(now = 10_000L, statsProvider = { stats })
+
+        assertEquals(1_000L to 2_500L, MmkvManager.getTodayTrafficDetail())
+        assertEquals(1_000L to 2_500L, MmkvManager.getTotalTrafficDetail())
     }
 
     @Test

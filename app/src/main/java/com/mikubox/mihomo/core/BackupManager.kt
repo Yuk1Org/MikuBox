@@ -67,10 +67,18 @@ object BackupManager {
             val editor = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear()
             for (key in entries.keys()) {
                 val entry = entries.getJSONObject(key)
-                when (entry.getString("t")) {
+                val type = entry.getString("t")
+                requireKnownType(name, key, type)
+                when (type) {
                     "s" -> {
                         val value = entry.getString("v")
                         if (name == "miku_core_overrides" && key == "extra.${ScriptLibrary.KEY}") ScriptLibrary.decode(value)
+                        if (name == "mihomo_profiles") {
+                            when (key) {
+                                "profiles" -> com.mikubox.mihomo.profile.MihomoProfileStore.validateBackupContent(value)
+                                "groups" -> com.mikubox.mihomo.profile.ProfileGroups.validateBackupContent(value)
+                            }
+                        }
                         editor.putString(key, value)
                     }
                     "i" -> editor.putInt(key, entry.getInt("v"))
@@ -89,5 +97,54 @@ object BackupManager {
             editors += editor
         }
         return editors
+    }
+
+    private fun requireKnownType(store: String, key: String, type: String) {
+        val expected = when (store) {
+            "mihomo_profiles" -> when {
+                key in setOf("profiles", "groups", "selected") -> "s"
+                key.startsWith("routing:") -> "b"
+                key.startsWith("routing-policies:") -> "ss"
+                else -> null
+            }
+            "mihomo_traffic" -> when {
+                key.endsWith(".upload") || key.endsWith(".download") -> "l"
+                key.endsWith(".proxy") -> "s"
+                else -> null
+            }
+            "mihomo_core_settings" -> when (key) {
+                "log_level", "mode", "tun_stack" -> "s"
+                "allow_lan", "ipv6", "unified_delay", "tcp_concurrent" -> "b"
+                else -> null
+            }
+            "mihomo_routing_choices" -> if (
+                key.startsWith("group:") || key.startsWith("exit:") || key.startsWith("cache:")
+            ) "s" else null
+            "miku_core_overrides" -> when {
+                key.startsWith("extra.") -> "s"
+                key in setOf(
+                    "dns_hijack",
+                    "find_process",
+                    "geodata_loader",
+                    "client_fingerprint",
+                    "controller_address",
+                    "controller_secret",
+                ) -> "s"
+                else -> null
+            }
+            "miku_dns_settings" -> when (key) {
+                "dns_source", "override_yaml" -> "s"
+                "override_enabled" -> "b"
+                else -> null
+            }
+            "miku_dns_overrides" -> if (key in setOf("enhanced_mode", "cache_algorithm")) "s" else null
+            "miku_android_routes" -> if (key == "addresses") "s" else null
+            else -> null
+        }
+        if (expected != null) {
+            check(type == expected) {
+                "Backup value for $store/$key must have type $expected"
+            }
+        }
     }
 }

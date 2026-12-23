@@ -394,13 +394,29 @@ object MihomoSubscriptionDecoder {
             set("server", value = host)
             set("port", value = (uri.port.takeIf { it > 0 } ?: 443).toString())
             setIfNotBlank(authKey, value = auth)
-            setIfNotBlank("sni", value = uri.getQueryParameter("sni"))
+            val sni = if (type == "hysteria") {
+                uri.getQueryParameter("sni")?.takeIf { it.isNotBlank() }
+                    ?: uri.getQueryParameter("peer")?.takeIf { it.isNotBlank() }
+            } else {
+                uri.getQueryParameter("sni")
+            }
+            setIfNotBlank("sni", value = sni)
             set("skip-cert-verify", value = (allowInsecureFlag(uri) == true).toString())
             if (type == "hysteria2") {
                 setIfNotBlank("obfs", value = uri.getQueryParameter("obfs")?.takeUnless { it.equals("none", true) })
                 setIfNotBlank("obfs-password", value = uri.getQueryParameter("obfs-password"))
                 setIfNotBlank("ports", value = uri.getQueryParameter("mport"))
                 setIfNotBlank("fingerprint", value = uri.getQueryParameter("pinSHA256"))
+                splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+                    ?.let { set("alpn", value = it) }
+            } else {
+                setIfNotBlank("up", value = uri.getQueryParameter("upmbps") ?: uri.getQueryParameter("up"))
+                setIfNotBlank("down", value = uri.getQueryParameter("downmbps") ?: uri.getQueryParameter("down"))
+                setIfNotBlank("protocol", value = uri.getQueryParameter("protocol"))
+                val obfsParam = uri.getQueryParameter("obfsParam")?.takeIf { it.isNotBlank() }
+                val obfsMode = uri.getQueryParameter("obfs")?.takeIf { it.isNotBlank() }
+                val obfs = obfsParam ?: obfsMode?.takeIf { !it.equals("xplus", true) }
+                setIfNotBlank("obfs", value = obfs)
                 splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
                     ?.let { set("alpn", value = it) }
             }

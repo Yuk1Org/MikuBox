@@ -16,6 +16,7 @@ object ThemeShareManager {
     const val MIME_TYPE = "application/vnd.mikuray.theme+json"
     const val FILE_EXTENSION = ".mikutheme"
 
+
     private const val FORMAT = "mikuray-ui-theme"
     private const val FORMAT_VERSION = 1
     const val MAX_THEME_FILE_BYTES = 50L * 1024L * 1024L
@@ -25,6 +26,24 @@ object ThemeShareManager {
         val id: String,
         val preferenceKey: String,
         val filePrefix: String
+    )
+
+    private data class ValidatedAsset(
+        val id: String,
+        val fileName: String,
+        val displayName: String,
+        val bytes: ByteArray,
+        val spec: AssetSpec? = null,
+    )
+
+    private data class StagedAssets(
+        val directory: File,
+        val files: Map<String, File>,
+    )
+
+    private data class CommittedAssets(
+        val installedFiles: List<File>,
+        val previousFiles: List<File>,
     )
 
     private val bannerAssets = listOf(
@@ -172,12 +191,40 @@ object ThemeShareManager {
                 return ImportResult.Error("This file is not a supported MikuRay theme.")
             }
 
-            val assets = document.optJSONArray("assets") ?: JSONArray()
-            validateAssets(assets)
-            importSettings(document.optJSONObject("settings") ?: JSONObject())
-            val importedAssets = importAssets(context, assets)
-            applyImportedTheme(context)
-            ImportResult.Success(importedAssets)
+            val validatedAssets = validateAssets(context, document.optJSONArray("assets") ?: JSONArray())
+            val staged = stageAssets(context, validatedAssets)
+            val settingsSnapshot = snapshotSettings()
+            val previousFont = backupCurrentFont(context, staged.directory)
+            val previousFontName = CustomFontManager.getFontDisplayName()
+            val previousFontEnabled =
+                MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)
+            var committed: CommittedAssets? = null
+            try {
+                importSettings(document.optJSONObject("settings") ?: JSONObject())
+                committed = commitStagedAssets(
+                    context = context,
+                    staged = staged,
+                    assets = validatedAssets,
+                    settingsSnapshot = settingsSnapshot,
+                )
+                applyImportedTheme(context)
+                committed.previousFiles.forEach { it.delete() }
+            } catch (e: Exception) {
+                restoreSettings(settingsSnapshot)
+                runCatching {
+                    committed?.installedFiles?.forEach { it.delete() }
+                    if (previousFont != null && previousFont.exists()) {
+                        CustomFontManager.restoreFontFile(context, previousFont, previousFontName)
+                    } else {
+                        CustomFontManager.clearFont(context)
+                    }
+                    MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, previousFontEnabled)
+                }
+                throw e
+            } finally {
+                staged.directory.deleteRecursively()
+            }
+            ImportResult.Success(validatedAssets.size)
         } catch (e: Exception) {
             ImportResult.Error(e.message ?: "The theme file is invalid or could not be imported.")
         }
@@ -333,15 +380,33 @@ object ThemeShareManager {
     }
 
     @Throws(IOException::class)
-    private fun validateAssets(assets: JSONArray) {
+    private fun validateAssets(context: Context, assets: JSONArray): List<ValidatedAsset> {
+        val validated = ArrayList<ValidatedAsset>(assets.length())
         for (index in 0 until assets.length()) {
             val asset = assets.optJSONObject(index) ?: throw IOException("The theme asset at index $index is invalid.")
             val id = asset.optString("id")
             if (id !in (bannerAssets + soundAssets).map(AssetSpec::id) && id != "customFont") continue
-            if (decodeAsset(asset) == null) {
+            val bytes = decodeAsset(asset) ?: run {
                 throw IOException("The theme asset '$id' is corrupt or exceeds the size limit.")
             }
+            val fileName = asset.optString("fileName")
+            if (id == "customFont") {
+                val extension = fileName.substringAfterLast('.', "").lowercase()
+                if (extension !in CustomFontManager.SUPPORTED_EXTENSIONS) {
+                    throw IOException("The theme font '${fileName.ifBlank { "<unnamed>" }}' has an unsupported extension.")
+                }
+                validateFontBytes(context, extension, bytes)
+            }
+            val spec = (bannerAssets + soundAssets).firstOrNull { it.id == id }
+            validated += ValidatedAsset(
+                id = id,
+                fileName = fileName,
+                displayName = asset.optString("displayName"),
+                bytes = bytes,
+                spec = spec,
+            )
         }
+        return validated
     }
 
     private fun importSettings(settings: JSONObject) {
@@ -385,65 +450,163 @@ object ThemeShareManager {
         }
     }
 
+    private fun validateFontBytes(context: Context, extension: String, bytes: ByteArray) {
+        val directory = File(context.cacheDir, "theme_validate_${System.nanoTime()}").apply { mkdirs() }
+        val file = File(directory, "font.$extension")
+        try {
+            file.writeBytes(bytes)
+            if (!CustomFontManager.isValidFontFile(file)) {
+                throw IOException("The theme font payload is corrupt or unsupported.")
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Throws(IOException::class)
-    private fun importAssets(context: Context, assets: JSONArray): Int {
-        clearExistingAssets(context)
+    private fun stageAssets(context: Context, assets: List<ValidatedAsset>): StagedAssets {
+        val stagingDirectory = File(context.cacheDir, "theme_import_${System.nanoTime()}").apply {
+            if (!mkdirs()) throw IOException("Unable to create the theme staging directory.")
+        }
+        val stagedFiles = LinkedHashMap<String, File>()
+        try {
+            assets.forEachIndexed { index, asset ->
+                val staged = File(stagingDirectory, "asset_$index")
+                staged.writeBytes(asset.bytes)
+                stagedFiles[asset.id] = staged
+            }
+        } catch (e: Exception) {
+            stagingDirectory.deleteRecursively()
+            throw IOException("Unable to stage the theme assets.", e)
+        }
+        return StagedAssets(stagingDirectory, stagedFiles)
+    }
+
+    @Throws(IOException::class)
+    private fun commitStagedAssets(
+        context: Context,
+        staged: StagedAssets,
+        assets: List<ValidatedAsset>,
+        settingsSnapshot: Map<String, Any?>,
+    ): CommittedAssets {
         val bannerDirectory = File(context.filesDir, "banners").apply { mkdirs() }
         val soundDirectory = File(context.filesDir, "sounds").apply { mkdirs() }
-        var importedCount = 0
+        val previousAssetFiles = (bannerAssets + soundAssets).mapNotNull { spec ->
+            val previous = settingsSnapshot[spec.preferenceKey] as? String
+            previous?.let(::localFileFor)?.takeIf { it.exists() }
+        }.distinctBy { it.absolutePath }
+        val installedFiles = mutableListOf<File>()
         var importedFont = false
 
-        for (index in 0 until assets.length()) {
-            val asset = assets.optJSONObject(index) ?: continue
-            val bytes = decodeAsset(asset) ?: continue
-            when (asset.optString("id")) {
-                "customFont" -> {
-                    val extension = asset.optString("fileName").substringAfterLast('.', "ttf").lowercase()
-                    if (extension !in setOf("ttf", "otf", "ttc")) continue
+        try {
+            assets.forEach { asset ->
+                val source = staged.files[asset.id]
+                    ?: throw IOException("The staged theme asset '${asset.id}' is missing.")
+                if (asset.id == "customFont") {
+                    val extension = asset.fileName.substringAfterLast('.', "").lowercase()
                     val temporary = File(context.cacheDir, "theme_import_font.$extension")
-                    temporary.writeBytes(bytes)
-                    val restored = CustomFontManager.restoreFontFile(
-                        context,
-                        temporary,
-                        asset.optString("displayName").ifBlank { null }
-                    )
-                    temporary.delete()
-                    if (restored != null) {
-                        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, true)
-                        importedFont = true
-                        importedCount++
+                    source.copyTo(temporary, overwrite = true)
+                    val restored = try {
+                        CustomFontManager.restoreFontFile(
+                            context,
+                            temporary,
+                            asset.displayName.ifBlank { null },
+                        )
+                    } finally {
+                        temporary.delete()
                     }
-                }
-                else -> {
-                    val spec = (bannerAssets + soundAssets).firstOrNull { it.id == asset.optString("id") } ?: continue
-                    val oldUri = MmkvManager.decodeSettingsString(spec.preferenceKey)
-                    deleteLocalFile(oldUri)
+                    if (restored == null) {
+                        throw IOException("The theme font payload could not be restored.")
+                    }
+                    importedFont = true
+                    installedFiles += restored
+                } else {
+                    val spec = asset.spec
+                    if (spec == null) return@forEach
                     val isSound = spec in soundAssets
-                    val extension = asset.optString("fileName").substringAfterLast('.', if (isSound) "bin" else "jpg")
-                    .lowercase().takeIf { if (isSound) it.length in 1..8 else it in setOf("jpg", "jpeg", "png", "webp") }
-                    ?: if (isSound) "bin" else "jpg"
+                    val extension = asset.fileName.substringAfterLast('.', if (isSound) "bin" else "jpg")
+                        .lowercase()
+                        .takeIf { if (isSound) it.length in 1..8 else it in setOf("jpg", "jpeg", "png", "webp") }
+                        ?: if (isSound) "bin" else "jpg"
                     val destinationDirectory = if (isSound) soundDirectory else bannerDirectory
-                    val destination = File(destinationDirectory, "${spec.filePrefix}${System.currentTimeMillis()}.$extension")
-                    destination.writeBytes(bytes)
+                    val destination = File(
+                        destinationDirectory,
+                        "${spec.filePrefix}${System.nanoTime()}_${installedFiles.size}.$extension",
+                    )
+                    source.copyTo(destination, overwrite = false)
+                    installedFiles += destination
                     MmkvManager.encodeSettings(spec.preferenceKey, Uri.fromFile(destination).toString())
-                    importedCount++
+                }
+            }
+            val importedIds = assets.map { it.id }.toSet()
+            (bannerAssets + soundAssets)
+                .filter { it.id !in importedIds }
+                .forEach { MmkvManager.encodeSettings(it.preferenceKey, "") }
+            if (!importedFont) {
+                CustomFontManager.clearFont(context)
+                MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)
+            } else {
+                MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, true)
+            }
+        } catch (e: Exception) {
+            installedFiles.forEach { it.delete() }
+            throw IOException("Unable to apply the theme assets.", e)
+        }
+
+        return CommittedAssets(installedFiles.toList(), previousAssetFiles)
+    }
+
+    private fun snapshotSettings(): Map<String, Any?> {
+        val snapshot = linkedMapOf<String, Any?>()
+        stringKeys.forEach { key ->
+            snapshot[key] = MmkvManager.decodeSettingsString(key)
+        }
+        snapshot[AppConfig.PREF_APP_FONT_CUSTOM_NAME] =
+            MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME)
+        (bannerAssets + soundAssets).forEach { spec ->
+            snapshot[spec.preferenceKey] = MmkvManager.decodeSettingsString(spec.preferenceKey)
+        }
+        booleanKeys.forEach { key ->
+            if (key in snapshot) return@forEach
+            snapshot[key] = MmkvManager.decodeSettingsBool(key, defaultBooleanValue(key))
+        }
+        intKeys.forEach { key ->
+            if (key in snapshot) return@forEach
+            snapshot[key] = MmkvManager.decodeSettingsInt(key, defaultIntValue(key))
+        }
+        floatKeys.forEach { key ->
+            if (key in snapshot) return@forEach
+            snapshot[key] = MmkvManager.decodeSettingsFloat(key, defaultFloatValue(key))
+        }
+        return snapshot
+    }
+
+    private fun restoreSettings(snapshot: Map<String, Any?>) {
+        snapshot.forEach { (key, value) ->
+            when (value) {
+                is Boolean -> MmkvManager.encodeSettings(key, value)
+                is Int -> MmkvManager.encodeSettings(key, value)
+                is Float -> MmkvManager.encodeSettings(key, value)
+                is String -> MmkvManager.encodeSettings(key, value)
+                null -> if (key in stringKeys || key == AppConfig.PREF_APP_FONT_CUSTOM_NAME ||
+                    key in (bannerAssets + soundAssets).map(AssetSpec::preferenceKey)
+                ) {
+                    MmkvManager.encodeSettings(key, null as String?)
                 }
             }
         }
-
-        if (!importedFont) {
-            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)
-            CustomFontManager.clearFont(context)
-        }
-        return importedCount
     }
 
-    private fun clearExistingAssets(context: Context) {
-        (bannerAssets + soundAssets).forEach { spec ->
-            deleteLocalFile(MmkvManager.decodeSettingsString(spec.preferenceKey))
-            MmkvManager.encodeSettings(spec.preferenceKey, "")
+    @Throws(IOException::class)
+    private fun backupCurrentFont(context: Context, directory: File): File? {
+        val current = CustomFontManager.getFontFile(context)?.takeIf { it.isFile } ?: return null
+        val backup = File(directory, "previous_font.${current.extension.ifBlank { "ttf" }}")
+        try {
+            current.copyTo(backup, overwrite = true)
+        } catch (e: Exception) {
+            throw IOException("Unable to back up the current theme font.", e)
         }
-        CustomFontManager.clearFont(context)
+        return backup
     }
 
     private fun decodeAsset(asset: JSONObject): ByteArray? {
@@ -457,11 +620,9 @@ object ThemeShareManager {
         }
     }
 
-    private fun deleteLocalFile(uriString: String?) {
-        val uri = uriString?.let(Uri::parse) ?: return
-        if (uri.scheme == "file") {
-            File(uri.path.orEmpty()).takeIf { it.exists() }?.delete()
-        }
+    private fun localFileFor(uriString: String?): File? {
+        val uri = uriString?.let(Uri::parse) ?: return null
+        return if (uri.scheme == "file") File(uri.path.orEmpty()) else null
     }
 
     private fun applyImportedTheme(context: Context) {

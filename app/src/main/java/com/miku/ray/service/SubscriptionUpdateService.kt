@@ -3,10 +3,7 @@ package com.miku.ray.service
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import android.os.Process
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.core.CoreNativeManager
@@ -56,8 +53,6 @@ class SubscriptionUpdateService : Service() {
         NotificationHelper.stopForeground(this)
         NotificationHelper.cancel(NotificationChannelType.SUBSCRIPTION_UPDATE, this)
         super.onDestroy()
-
-        Handler(Looper.getMainLooper()).post { Process.killProcess(Process.myPid()) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

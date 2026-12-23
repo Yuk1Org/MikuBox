@@ -591,6 +591,119 @@ class ProfileCleanupAndGroupsTest {
     }
 
     @Test
+    fun proxyGroupsPinnedAutomaticGroupSelectsOnlyPinnedMember() {
+        val group = MikuRouting.Group(
+            name = "Auto",
+            type = "url-test",
+            members = listOf(
+                MikuRouting.Exit("Fast", group = false, delay = 20, type = "VLESS"),
+                MikuRouting.Exit("Slow", group = false, delay = 90, type = "VLESS"),
+            ),
+            selected = "Fast",
+            automatic = true,
+            pinned = true,
+        )
+        MikuRouting.impl = object : MikuRouting.Impl {
+            override fun state() = MikuRouting.State("rule", null, emptyList())
+            override fun mode(value: String) = true
+            override fun exit(name: String) = true
+            override fun activeProfileId(): String = "p1"
+            override fun groups(profileId: String?) = listOf(group)
+            override fun selectGroupMember(group: String, member: String, profileId: String?): Boolean = true
+            override fun delay(name: String): Int = 10
+        }
+
+        val intent = Intent(context, ProxyGroupsActivity::class.java)
+            .putExtra(ProxyGroupsActivity.EXTRA_PROFILE_ID, "p1")
+        val activity = Robolectric.buildActivity(ProxyGroupsActivity::class.java, intent).setup().get()
+        val recycler = activity.findViewById<RecyclerView>(R.id.member_list)
+
+        fun pumpUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                recycler.measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+                )
+                recycler.layout(0, 0, 1080, 1920)
+                if (condition()) return true
+                Thread.sleep(10)
+            }
+            return condition()
+        }
+
+        assertTrue("Pinned automatic group should render all rows", pumpUntil { recycler.adapter?.itemCount == 3 })
+        val selectedRows = (0 until recycler.childCount).filter { index ->
+            recycler.getChildAt(index).findViewById<View>(R.id.member_check).visibility == View.VISIBLE
+        }.map { index ->
+            recycler.getChildAt(index).findViewById<TextView>(R.id.member_name).text.toString()
+        }
+        assertEquals(
+            "A pinned automatic group must mark only its pinned member selected",
+            listOf("Fast"),
+            selectedRows,
+        )
+    }
+
+    @Test
+    fun proxyGroupsUnpinnedAutomaticGroupSelectsOnlyAutomatic() {
+        val group = MikuRouting.Group(
+            name = "Auto",
+            type = "url-test",
+            members = listOf(
+                MikuRouting.Exit("Fast", group = false, delay = 20, type = "VLESS"),
+                MikuRouting.Exit("Slow", group = false, delay = 90, type = "VLESS"),
+            ),
+            selected = "Fast",
+            automatic = true,
+            pinned = false,
+        )
+        MikuRouting.impl = object : MikuRouting.Impl {
+            override fun state() = MikuRouting.State("rule", null, emptyList())
+            override fun mode(value: String) = true
+            override fun exit(name: String) = true
+            override fun activeProfileId(): String = "p1"
+            override fun groups(profileId: String?) = listOf(group)
+            override fun selectGroupMember(group: String, member: String, profileId: String?): Boolean = true
+            override fun delay(name: String): Int = 10
+        }
+
+        val intent = Intent(context, ProxyGroupsActivity::class.java)
+            .putExtra(ProxyGroupsActivity.EXTRA_PROFILE_ID, "p1")
+        val activity = Robolectric.buildActivity(ProxyGroupsActivity::class.java, intent).setup().get()
+        val recycler = activity.findViewById<RecyclerView>(R.id.member_list)
+
+        fun pumpUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                recycler.measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+                )
+                recycler.layout(0, 0, 1080, 1920)
+                if (condition()) return true
+                Thread.sleep(10)
+            }
+            return condition()
+        }
+
+        assertTrue("Unpinned automatic group should render all rows", pumpUntil { recycler.adapter?.itemCount == 3 })
+        val autoLabel = activity.getString(R.string.mihomo_groups_auto)
+        val selectedRows = (0 until recycler.childCount).filter { index ->
+            recycler.getChildAt(index).findViewById<View>(R.id.member_check).visibility == View.VISIBLE
+        }.map { index ->
+            recycler.getChildAt(index).findViewById<TextView>(R.id.member_name).text.toString()
+        }
+        assertEquals(
+            "An unpinned automatic group must select only the Automatic row",
+            listOf(autoLabel),
+            selectedRows,
+        )
+    }
+
+    @Test
     fun nativeProfileProbeSelectsUnderlyingNetworkByPriority() {
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
         val shadowCm = shadowOf(cm)

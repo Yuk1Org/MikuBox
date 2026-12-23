@@ -2,16 +2,23 @@ package com.mikubox.mihomo.service
 
 import java.util.concurrent.Executors
 import com.mikubox.mihomo.core.MihomoCore
+import com.mikubox.mihomo.core.MihomoTrafficDelta
 
 /** Both Android services share one native core and one process-wide work queue. */
 internal object CoreServiceRuntime {
     val executor = Executors.newSingleThreadExecutor()
     private val ownership = CoreOwnership()
     private var finishCurrent: () -> Unit = {}
+    internal var stopCore: () -> Unit = { MihomoCore.stop() }
+    internal var resetTrafficDelta: () -> Unit = { MihomoTrafficDelta.reset() }
 
     // Called only on executor; a destroyed service cannot stop its successor.
     fun start(owner: Any, beforeStop: () -> Unit = {}, action: () -> Result<Unit>): Result<Unit> {
         ownership.releaseCurrent(::stopCurrent)
+        // Each successful launch begins a fresh native session with counters at
+        // zero. Reset before the core starts so the first sample belongs to the
+        // new session instead of being swallowed by the old baseline.
+        resetTrafficDelta()
         return action().also {
             if (it.isSuccess) {
                 ownership.claim(owner)
@@ -29,7 +36,14 @@ internal object CoreServiceRuntime {
             finishCurrent()
         } finally {
             finishCurrent = {}
-            MihomoCore.stop()
+            try {
+                stopCore()
+            } finally {
+                // A stopped core starts its next session from zero; drop the
+                // baseline after the native stop so bytes during the request or
+                // debounce window are still attributed to the old session.
+                resetTrafficDelta()
+            }
         }
     }
 }

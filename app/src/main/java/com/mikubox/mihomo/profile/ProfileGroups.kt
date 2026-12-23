@@ -11,6 +11,15 @@ import java.util.UUID
 object ProfileGroups {
     private fun prefs(context: Context) = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
 
+    internal fun validateBackupContent(raw: String) {
+        val saved = JSONArray(raw)
+        for (index in 0 until saved.length()) {
+            val group = saved.getJSONObject(index)
+            require(group.getString("id").isNotBlank()) { "Group id must not be blank" }
+            require(group.getString("name").isNotBlank()) { "Group name must not be blank" }
+        }
+    }
+
     fun list(context: Context): List<MikuProfiles.Group> = synchronized(MihomoProfileStore) {
         val saved = JSONArray(prefs(context).getString("groups", "[]"))
         return listOf(MikuProfiles.Group(AppConfig.DEFAULT_SUBSCRIPTION_ID, "Miku")) +

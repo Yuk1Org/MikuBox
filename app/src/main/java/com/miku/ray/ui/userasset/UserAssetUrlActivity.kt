@@ -134,6 +134,8 @@ class UserAssetUrlActivity : BaseActivity() {
     private fun deleteServer(): Boolean {
         if (editAssetId.isNotEmpty()) {
             showDeleteConfirmDialog(context = this, messageRes = R.string.del_file_asset_dialog_comfirm_message) {
+                val existingItem = MmkvManager.decodeAsset(editAssetId)
+                deleteAssetFileIfSafe(existingItem?.remarks)
                 MmkvManager.removeAssetUrl(editAssetId)
                 finish()
             }

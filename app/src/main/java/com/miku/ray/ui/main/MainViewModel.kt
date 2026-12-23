@@ -8,6 +8,8 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.miku.ray.AngApplication
 import com.miku.ray.AppConfig
+import com.miku.ray.MikuCoreBridge
+import com.miku.ray.MikuProfiles
 import com.miku.ray.R
 import com.miku.ray.dto.CountryCodeTestMessage
 import com.miku.ray.dto.GroupMapItem
@@ -727,17 +729,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetCurrentProfileTraffic() {
         MmkvManager.getSelectServer()?.let { guid ->
+            MikuCoreBridge.resetProfileTraffic(listOf(guid))
             MmkvManager.resetProfileTraffic(guid)
             notifyListChanged(getPosition(guid))
         }
     }
 
     fun resetGroupTraffic() {
+        val groupId = subscriptionId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
+        val profileIds = MikuProfiles.impl?.list().orEmpty()
+            .filter { it.groupId == groupId }
+            .map { it.id }
+        MikuCoreBridge.resetProfileTraffic(profileIds)
         MmkvManager.resetGroupTraffic(subscriptionId)
         notifyListChanged(-1)
     }
 
     fun resetAllTraffic() {
+        MikuCoreBridge.resetProfileTraffic(MikuProfiles.impl?.list().orEmpty().map { it.id })
         MmkvManager.resetAllTraffic()
         notifyListChanged(-1)
     }

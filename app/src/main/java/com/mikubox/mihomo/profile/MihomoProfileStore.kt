@@ -35,6 +35,16 @@ object MihomoProfileStore {
     private const val KEY_PROFILES = "profiles"
     private const val KEY_SELECTED = "selected"
 
+    internal fun validateBackupContent(raw: String) {
+        val array = JSONArray(raw)
+        for (index in 0 until array.length()) {
+            val item = array.getJSONObject(index)
+            val id = item.getString("id")
+            require(id.isNotBlank()) { "Profile id must not be blank" }
+            item.getString("config")
+        }
+    }
+
     fun profiles(context: Context): List<Profile> = synchronized(this) {
         val raw = prefs(context).getString(KEY_PROFILES, "[]") ?: "[]"
         runCatching {

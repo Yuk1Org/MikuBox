@@ -49,7 +49,7 @@ object MihomoTrafficStore {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - sessionReadAt < SESSION_SAMPLE_MS) return sessionByProxy
         sessionReadAt = now
-        sessionByProxy = MihomoCore.trafficByProxy()
+        sessionByProxy = proxyTrafficProvider()
         return sessionByProxy
     }
 
@@ -57,9 +57,12 @@ object MihomoTrafficStore {
     private var parsedKey: String? = null
     private var parsedValue: Map<String, Totals> = emptyMap()
 
+    internal var trafficProvider: () -> MihomoCore.Traffic = { MihomoCore.traffic() }
+    internal var proxyTrafficProvider: () -> Map<String, MihomoCore.ProxyTraffic> = { MihomoCore.trafficByProxy() }
+
     fun begin(profile: MihomoProfileStore.Profile?) = synchronized(lock) {
         activeProfileId = profile?.id
-        MihomoCore.traffic().also {
+        trafficProvider().also {
             uploadBaseline = it.uploadTotal
             downloadBaseline = it.downloadTotal
         }
@@ -92,7 +95,7 @@ object MihomoTrafficStore {
     fun liveTotals(context: Context, profileId: String): Totals = synchronized(lock) {
         val stored = totals(context, profileId)
         if (profileId != activeProfileId) return stored
-        val traffic = MihomoCore.traffic()
+        val traffic = trafficProvider()
         Totals(
             upload = stored.upload + (traffic.uploadTotal - uploadBaseline).coerceAtLeast(0),
             download = stored.download + (traffic.downloadTotal - downloadBaseline).coerceAtLeast(0),
@@ -112,10 +115,10 @@ object MihomoTrafficStore {
     /** Clears both the profile total and its per-node breakdown. */
     fun reset(context: Context, profileId: String) = synchronized(lock) {
         if (profileId == activeProfileId) {
-            val traffic = MihomoCore.traffic()
+            val traffic = trafficProvider()
             uploadBaseline = traffic.uploadTotal
             downloadBaseline = traffic.downloadTotal
-            proxyBaseline = MihomoCore.trafficByProxy()
+            proxyBaseline = proxyTrafficProvider()
         }
         prefs(context).edit()
             .remove("$profileId.upload")
@@ -128,11 +131,11 @@ object MihomoTrafficStore {
     /** Adds what the session moved since the last fold to the stored numbers. */
     private fun fold(context: Context): Unit = synchronized(lock) {
         val id = activeProfileId ?: return
-        val session = MihomoCore.trafficByProxy()
+        val session = proxyTrafficProvider()
         val stored = storedProxyTotals(context, id).toMutableMap()
         foldPending(id, stored, session)
 
-        val traffic = MihomoCore.traffic()
+        val traffic = trafficProvider()
         val previous = totals(context, id)
         prefs(context).edit()
             .putLong(

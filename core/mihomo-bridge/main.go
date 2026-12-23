@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/listener"
 	listenerconfig "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
@@ -36,9 +38,10 @@ var core = struct {
 	sync.Mutex
 	running    bool
 	lastErr    string
-	groupOrder []string
-	effective  map[string]any
-	pendingTun *listenerconfig.Tun
+	groupOrder       []string
+	effective        map[string]any
+	pendingTun       *listenerconfig.Tun
+	controllerAddrs []string
 }{}
 
 // bridgeRevision identifies the compiled bridge in exported diagnostics; bump
@@ -121,6 +124,14 @@ func attachTun(fd int) error {
 func shutdownCore() {
 	core.pendingTun = nil
 	stopTrafficSampler()
+	// ReCreateServer is the route package's public reload entry point: with an
+	// empty config it closes every previously started HTTP, TLS, unix and pipe
+	// controller listener. Wait for configured TCP endpoints to stop accepting
+	// so MihomoStop's caller observes a closed port before Android tears down.
+	controllerAddrs := append([]string(nil), core.controllerAddrs...)
+	core.controllerAddrs = nil
+	route.ReCreateServer(&route.Config{})
+	waitForControllerClose(controllerAddrs)
 	listener.ReCreateHTTP(0, tunnel.Tunnel)
 	listener.ReCreateSocks(0, tunnel.Tunnel)
 	listener.ReCreateRedir(0, tunnel.Tunnel)
@@ -140,6 +151,27 @@ func shutdownCore() {
 		_ = tracker.Close()
 		return true
 	})
+}
+
+func waitForControllerClose(addrs []string) {
+	if len(addrs) == 0 {
+		return
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		allClosed := true
+		for _, addr := range addrs {
+			conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+			if err == nil {
+				conn.Close()
+				allClosed = false
+			}
+		}
+		if allClosed || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // MihomoLastError returns the latest startup/configuration failure.
@@ -393,16 +425,45 @@ func MihomoProxyDelay(proxyName *C.char, testURL *C.char, timeoutMS C.int) *C.ch
 
 //export MihomoProxyEndpoint
 func MihomoProxyEndpoint(proxyName *C.char) *C.char {
-	proxy := tunnel.Proxies()[C.GoString(proxyName)]
+	return C.CString(proxyEndpointJSON(C.GoString(proxyName)))
+}
+
+func proxyEndpointJSON(proxyName string) string {
+	proxy := tunnel.Proxies()[proxyName]
+	for i := 0; proxy != nil && i < 32; i++ {
+		next := proxy.Unwrap(&constant.Metadata{}, false)
+		if next == nil {
+			if isNonTcpProbeType(proxy.Type().String()) {
+				return `{}`
+			}
+			payload, _ := json.Marshal(map[string]any{"address": proxy.Addr(), "type": proxy.Type().String()})
+			return string(payload)
+		}
+		proxy = next
+	}
+	return `{}`
+}
+
+func rawProxyEndpointJSON(proxyName string) string {
+	proxy := tunnel.Proxies()[proxyName]
 	for i := 0; proxy != nil && i < 32; i++ {
 		next := proxy.Unwrap(&constant.Metadata{}, false)
 		if next == nil {
 			payload, _ := json.Marshal(map[string]any{"address": proxy.Addr(), "type": proxy.Type().String()})
-			return C.CString(string(payload))
+			return string(payload)
 		}
 		proxy = next
 	}
-	return C.CString(`{}`)
+	return `{}`
+}
+
+func isNonTcpProbeType(proxyType string) bool {
+	switch strings.ToLower(strings.TrimSpace(proxyType)) {
+	case "hysteria", "hysteria2", "tuic", "wireguard":
+		return true
+	default:
+		return false
+	}
 }
 
 // MihomoValidateDns checks that a DNS override block is well-formed YAML that
@@ -613,6 +674,7 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 		log.Infoln("[Config] effective: %s", string(summary))
 	}
 
+	core.controllerAddrs = controllerAddresses(raw)
 	configBytes, err := yaml.Marshal(raw)
 	if err != nil {
 		return nil, err
@@ -647,6 +709,21 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	// connection consumed and how it was split across nodes and groups.
 	startTrafficSampler()
 	return order, nil
+}
+
+func controllerAddresses(raw map[string]any) []string {
+	var addrs []string
+	for _, key := range []string{"external-controller", "external-controller-tls"} {
+		addr, ok := raw[key].(string)
+		if !ok || strings.TrimSpace(addr) == "" {
+			continue
+		}
+		addr = strings.TrimSpace(addr)
+		if _, _, err := net.SplitHostPort(addr); err == nil {
+			addrs = append(addrs, addr)
+		}
+	}
+	return addrs
 }
 
 // mergeSection merges an app override object into one of the configuration's

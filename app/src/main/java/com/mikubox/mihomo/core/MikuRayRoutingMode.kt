@@ -236,6 +236,7 @@ object MikuRayRoutingMode : MikuRouting.Impl {
      * path is already re-run by its selection-changed hook.
      */
     private fun notifyTunnelRechosen(context: Context) {
+        MikuRayCoreBridge.invalidateRoutingRevision()
         com.mikubox.mihomo.service.VpnController.refresh(context)
     }
 

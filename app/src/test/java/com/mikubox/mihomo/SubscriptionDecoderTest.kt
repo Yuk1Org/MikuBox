@@ -485,6 +485,27 @@ class SubscriptionDecoderTest {
     }
 
     @Test
+    fun hysteria1MapsStandardPeerObfsModeAndObfsParamToMihomoFields() {
+        val links = listOf(
+            "hysteria://pw@hy1.example.com:8443?peer=hy1.example.com&upmbps=20%20Mbps&downmbps=80%20Mbps&obfs=xplus&obfsParam=hy1-obfs#HY1",
+            "hysteria://pw@hy1b.example.com:8443?sni=sni.hy1b.example.com&obfs=legacy-key&protocol=faketcp#HY1Legacy",
+        ).joinToString("\n")
+        val list = proxies(decode(links))
+
+        assertEquals("hysteria", list[0]["type"])
+        assertEquals("hy1.example.com", list[0]["sni"])
+        assertEquals("20 Mbps", list[0]["up"])
+        assertEquals("80 Mbps", list[0]["down"])
+        assertEquals("hy1-obfs", list[0]["obfs"])
+        assertNull(list[0]["obfs-protocol"])
+
+        assertEquals("sni.hy1b.example.com", list[1]["sni"])
+        assertEquals("legacy-key", list[1]["obfs"])
+        assertEquals("faketcp", list[1]["protocol"])
+        assertNull(list[1]["obfs-protocol"])
+    }
+
+    @Test
     fun hysteria2PreservesObfsPortsPinAndAlpn() {
         val link = "hy2://pw@hy.example:443?sni=hy.example&obfs=salamander&obfs-password=obfspw" +
             "&mport=10000-20000&pinSHA256=AA:BB:CC&alpn=h3&insecure=1#HY2"

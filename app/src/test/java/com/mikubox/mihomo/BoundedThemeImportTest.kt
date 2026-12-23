@@ -3,11 +3,15 @@ package com.mikubox.mihomo
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import com.miku.ray.AppConfig
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.util.ThemeShareManager
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -17,6 +21,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
 
@@ -40,6 +45,9 @@ class BoundedThemeImportTest {
     fun setup() {
         context = RuntimeEnvironment.getApplication()
         UiFeedbackShadowMmkv.reset()
+        listOf("banners", "sounds", "custom_font").forEach { directory ->
+            File(context.filesDir, directory).listFiles()?.forEach { it.delete() }
+        }
     }
 
     @After
@@ -140,5 +148,213 @@ class BoundedThemeImportTest {
 
         assertTrue("Expected valid theme import to succeed, got $result", result is ThemeShareManager.ImportResult.Success)
         assertEquals(expectedName, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_APP_NAME))
+    }
+
+    private fun themeJson(
+        assetId: String,
+        fileName: String,
+        bytes: ByteArray,
+        settings: JSONObject = JSONObject(),
+    ): ByteArray = JSONObject().apply {
+        put("format", "mikuray-ui-theme")
+        put("version", 1)
+        put("settings", settings)
+        put("assets", JSONArray().put(JSONObject().apply {
+            put("id", assetId)
+            put("fileName", fileName)
+            put("displayName", "Broken Font")
+            put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }))
+    }.toString().toByteArray(Charsets.UTF_8)
+
+    private fun registerTheme(path: String, bytes: ByteArray): Uri {
+        val uri = themeTestUri(path)
+        Shadows.shadowOf(context.contentResolver).registerInputStreamSupplier(uri) {
+            ByteArrayInputStream(bytes)
+        }
+        return uri
+    }
+
+    private fun seedExistingAssets(): Triple<File, File, File> {
+        val bannerDir = File(context.filesDir, "banners").apply { mkdirs() }
+        val soundDir = File(context.filesDir, "sounds").apply { mkdirs() }
+        val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
+        bannerDir.listFiles()?.forEach { it.delete() }
+        soundDir.listFiles()?.forEach { it.delete() }
+        fontDir.listFiles()?.forEach { it.delete() }
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_HOME_BANNER_URI, "")
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI, "")
+        val banner = File(bannerDir, "theme_home_banner_old.jpg").apply { writeBytes("old-banner".toByteArray()) }
+        val sound = File(soundDir, "theme_connect_sound_old.bin").apply { writeBytes("old-sound".toByteArray()) }
+        val font = File(fontDir, "font.ttf").apply { writeBytes("old-font".toByteArray()) }
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_HOME_BANNER_URI, Uri.fromFile(banner).toString())
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI, Uri.fromFile(sound).toString())
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, "Old Font")
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_APP_NAME, AppConfig.APP_NAME_DEFAULT)
+        return Triple(banner, sound, font)
+    }
+
+    @Test
+    fun unsupportedFontExtensionReturnsErrorAndPreservesExistingAssetsAndSettings() {
+        val (banner, sound, font) = seedExistingAssets()
+        val originalBannerUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI)
+        val originalSoundUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI)
+        val uri = registerTheme(
+            "/bad-extension.mikutheme",
+            themeJson(
+                assetId = "customFont",
+                fileName = "bad.exe",
+                bytes = "not-a-font".toByteArray(),
+                settings = JSONObject().put(
+                    AppConfig.PREF_CUSTOM_APP_NAME,
+                    JSONObject().put("type", "string").put("value", "Changed"),
+                ),
+            ),
+        )
+
+        val result = ThemeShareManager.importFrom(context, uri)
+
+        assertTrue("Unsupported font extension must fail import, got $result", result is ThemeShareManager.ImportResult.Error)
+        assertTrue(banner.exists())
+        assertTrue(sound.exists())
+        assertTrue(font.exists())
+        assertEquals(originalBannerUri, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI))
+        assertEquals(originalSoundUri, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI))
+        assertEquals(AppConfig.APP_NAME_DEFAULT, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_APP_NAME))
+        assertTrue(MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false))
+        assertEquals("Old Font", MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME))
+        assertFalse("Failed import must not create a replacement banner", File(context.filesDir, "banners").listFiles().orEmpty().any { it != banner })
+        assertFalse("Failed import must not create a replacement sound", File(context.filesDir, "sounds").listFiles().orEmpty().any { it != sound })
+        assertFalse("Failed import must not create a replacement font", File(context.filesDir, "custom_font").listFiles().orEmpty().any { it != font })
+    }
+
+    @Test
+    fun corruptFontPayloadReturnsErrorAndPreservesExistingAssetsAndSettings() {
+        val (banner, sound, font) = seedExistingAssets()
+        val originalBannerUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI)
+        val originalSoundUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI)
+        val uri = registerTheme(
+            "/corrupt-font.mikutheme",
+            themeJson(
+                assetId = "customFont",
+                fileName = "font.ttf",
+                bytes = "definitely-not-a-valid-font".toByteArray(),
+                settings = JSONObject().put(
+                    AppConfig.PREF_CUSTOM_APP_NAME,
+                    JSONObject().put("type", "string").put("value", "Changed"),
+                ),
+            ),
+        )
+
+        val result = ThemeShareManager.importFrom(context, uri)
+
+        assertTrue("Corrupt font payload must fail import, got $result", result is ThemeShareManager.ImportResult.Error)
+        assertTrue(banner.exists())
+        assertTrue(sound.exists())
+        assertTrue(font.exists())
+        assertEquals(originalBannerUri, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI))
+        assertEquals(originalSoundUri, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI))
+        assertEquals(AppConfig.APP_NAME_DEFAULT, MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_APP_NAME))
+        assertTrue(MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false))
+        assertEquals("Old Font", MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME))
+        assertFalse("Failed import must not create a replacement banner", File(context.filesDir, "banners").listFiles().orEmpty().any { it != banner })
+        assertFalse("Failed import must not create a replacement sound", File(context.filesDir, "sounds").listFiles().orEmpty().any { it != sound })
+        assertFalse("Failed import must not create a replacement font", File(context.filesDir, "custom_font").listFiles().orEmpty().any { it != font })
+    }
+
+    @Test
+    fun themeOmittingBannerClearsItsPreference() {
+        val (banner, sound, font) = seedExistingAssets()
+        val realFont = File("src/main/res/font/robotoregular.ttf").readBytes()
+        val uri = registerTheme(
+            "/font-only.mikutheme",
+            themeJson(
+                assetId = "customFont",
+                fileName = "new-font.ttf",
+                bytes = realFont,
+                settings = JSONObject().put(
+                    AppConfig.PREF_CUSTOM_APP_NAME,
+                    JSONObject().put("type", "string").put("value", "Theme Name"),
+                ),
+            ),
+        )
+
+        val result = ThemeShareManager.importFrom(context, uri)
+
+        assertTrue("Valid font-only theme should import, got $result", result is ThemeShareManager.ImportResult.Success)
+        assertFalse("Omitted banner file should be removed", banner.exists())
+        assertEquals(
+            "Omitted banner preference must not keep a dangling URI",
+            "",
+            MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI).orEmpty(),
+        )
+        assertFalse("Omitted sound file should be removed", sound.exists())
+        assertEquals(
+            "Omitted sound preference must not keep a dangling URI",
+            "",
+            MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI).orEmpty(),
+        )
+        assertTrue(font.exists())
+    }
+
+    @Test
+    fun validBannerSoundAndFontImportReplacesPreviousAssets() {
+        val (banner, sound, font) = seedExistingAssets()
+        val realFont = File("src/main/res/font/robotoregular.ttf").readBytes()
+        val document = JSONObject().apply {
+            put("format", "mikuray-ui-theme")
+            put("version", 1)
+            put(
+                "settings",
+                JSONObject().put(
+                    AppConfig.PREF_CUSTOM_APP_NAME,
+                    JSONObject().put("type", "string").put("value", "Theme Name"),
+                ),
+            )
+            put(
+                "assets",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("id", "homeBanner")
+                        put("fileName", "banner.png")
+                        put("base64", Base64.encodeToString("new-banner".toByteArray(), Base64.NO_WRAP))
+                    })
+                    put(JSONObject().apply {
+                        put("id", "connectSound")
+                        put("fileName", "sound.ogg")
+                        put("base64", Base64.encodeToString("new-sound".toByteArray(), Base64.NO_WRAP))
+                    })
+                    put(JSONObject().apply {
+                        put("id", "customFont")
+                        put("fileName", "new-font.ttf")
+                        put("displayName", "New Font")
+                        put("base64", Base64.encodeToString(realFont, Base64.NO_WRAP))
+                    })
+                },
+            )
+        }
+        val uri = registerTheme("/valid.mikutheme", document.toString().toByteArray(Charsets.UTF_8))
+
+        val result = ThemeShareManager.importFrom(context, uri)
+
+        assertTrue("Valid theme should import, got $result", result is ThemeShareManager.ImportResult.Success)
+        assertEquals(3, (result as ThemeShareManager.ImportResult.Success).importedAssetCount)
+        assertFalse("Old banner should be replaced", banner.exists())
+        assertFalse("Old sound should be replaced", sound.exists())
+        assertFalse(
+            "Old font should be replaced",
+            font.exists() && font.readBytes().contentEquals("old-font".toByteArray()),
+        )
+        val newBanner = File(Uri.parse(MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_HOME_BANNER_URI)).path!!)
+        val newSound = File(Uri.parse(MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI)).path!!)
+        assertEquals("new-banner", newBanner.readText())
+        assertEquals("new-sound", newSound.readText())
+        assertEquals("Theme Name", MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_APP_NAME))
+        assertTrue(MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false))
+        assertEquals("New Font", MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME))
+        val newFont = File(context.filesDir, "custom_font/font.ttf")
+        assertTrue(newFont.isFile)
+        assertTrue(newFont.readBytes().contentEquals(realFont))
     }
 }

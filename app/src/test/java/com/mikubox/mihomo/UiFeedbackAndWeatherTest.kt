@@ -85,6 +85,11 @@ class UiFeedbackShadowMmkv {
     }
 
     @Implementation
+    fun removeValuesForKeys(keys: Array<String>) {
+        keys.forEach { store().remove(it) }
+    }
+
+    @Implementation
     fun encode(key: String, value: String?): Boolean {
         if (value == null) store().remove(key) else store()[key] = value
         return true

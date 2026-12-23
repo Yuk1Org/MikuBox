@@ -738,6 +738,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         exitIpFetchedAt = 0L
         exitIpFailures = 0
         exitIpEpoch++
+        com.mikubox.mihomo.core.MikuRayCoreBridge.invalidateRoutingRevision()
         // Replace the scheduled beat; repeated switches must not multiply loops.
         checkpointHandler.removeCallbacks(notificationStatsUpdate)
         checkpointHandler.post(notificationStatsUpdate)

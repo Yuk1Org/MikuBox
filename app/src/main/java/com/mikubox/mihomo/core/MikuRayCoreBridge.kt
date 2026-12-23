@@ -2,6 +2,7 @@ package com.mikubox.mihomo.core
 
 import com.miku.ray.MikuCoreBridge
 import com.mikubox.mihomo.profile.MihomoProfileStore
+import com.mikubox.mihomo.profile.MihomoTrafficStore
 import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
 import com.mikubox.mihomo.service.VpnController
 import org.json.JSONArray
@@ -16,6 +17,14 @@ import org.json.JSONArray
 object MikuRayCoreBridge : MikuCoreBridge.Impl {
     override fun connectionElapsedMillis(): Long = com.mikubox.mihomo.service.ConnectionStatus.elapsedMillis()
 
+    override fun connectionRevision(): Long = com.mikubox.mihomo.service.ConnectionStatus.revision
+
+    private val routingRevision = java.util.concurrent.atomic.AtomicLong()
+
+    override fun routingRevision(): Long = routingRevision.get()
+
+    internal fun invalidateRoutingRevision(): Long = routingRevision.incrementAndGet()
+
     override fun isRunning(): Boolean = VpnController.isRunning
 
     override fun isConnecting(): Boolean = com.mikubox.mihomo.service.MikuVpnService.starting
@@ -28,9 +37,6 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
      */
     override fun start(config: String): Boolean {
         val context = MikuRayBridgeContext.application ?: return false
-        // A new tunnel means new counters in the core, so the deltas reported to
-        // the traffic loop start over with them.
-        MihomoTrafficDelta.reset()
         // The selection made on MikuRay's list is a MikuBox profile id (see
         // MikuRayProfileSync), so the profile the user tapped is the one that
         // gets connected. The id can also arrive from an exported automation
@@ -53,7 +59,6 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
 
     override fun stop(): Boolean {
         val context = MikuRayBridgeContext.application ?: return false
-        MihomoTrafficDelta.reset()
         VpnController.disconnect(context)
         return true
     }
@@ -78,9 +83,6 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
                 return false
             }
         }
-        // Restart produces new counters in the core just like start/stop, so
-        // the delta tracker must start over or the next tick reads stale values.
-        MihomoTrafficDelta.reset()
         VpnController.restart(context)
         return true
     }
@@ -181,6 +183,11 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
      */
     override fun outboundTrafficStats(): String =
         filterLeafTrafficStats(trafficDeltaProvider(), trafficGroupNames())
+
+    override fun resetProfileTraffic(profileIds: List<String>) {
+        val context = MikuRayBridgeContext.application ?: return
+        profileIds.distinct().forEach { MihomoTrafficStore.reset(context, it) }
+    }
 
     @Volatile
     private var cachedGroupNames: Set<String>? = null

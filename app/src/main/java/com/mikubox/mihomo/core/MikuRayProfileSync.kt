@@ -70,15 +70,17 @@ object MikuRayProfileSync {
             MmkvManager.encodeServerRaw(profile.id, profile.config)
         }
 
+        // Entries whose profile is gone must be removed before deciding whether
+        // a mirror group is empty; otherwise a group whose only profile was just
+        // deleted looks non-empty and survives the restore's single sync.
+        MmkvManager.decodeAllServerList().orEmpty()
+            .filter { it.isNotBlank() && it !in known }
+            .forEach { stale -> MmkvManager.removeServer(stale) }
+
         // Profiles have already moved; removing the empty mirror cannot delete them.
         MmkvManager.decodeSubscriptions().filter { it.guid !in groups }.forEach { stale ->
             if (MmkvManager.decodeServerList(stale.guid).isEmpty()) MmkvManager.removeSubscription(stale.guid)
         }
-
-        // Entries whose profile is gone.
-        MmkvManager.decodeAllServerList().orEmpty()
-            .filter { it.isNotBlank() && it !in known }
-            .forEach { stale -> MmkvManager.removeServer(stale) }
 
         MihomoProfileStore.selected(context)?.let { MmkvManager.setSelectServer(it.id) }
         refreshRowDetails(context)
@@ -106,13 +108,20 @@ object MikuRayProfileSync {
         // Follow the endpoint the home card uses (pref_delay_test_url) when the
         // user set one, else the app's own default — see [MihomoCoreSettings.testUrl].
         val testUrl = MihomoCoreSettings.testUrl(context)
+        val connectionRevision = com.miku.ray.MikuCoreBridge.connectionRevision()
+        val routingRevision = com.miku.ray.MikuCoreBridge.routingRevision()
         // The measurement is a request through the core, so it stays off the
         // caller's thread — this is reached from the service's checkpoint handler.
         Thread {
             val delay = runCatching {
                 com.miku.ray.MikuCoreBridge.currentNodeDelay(testUrl)
             }.getOrDefault(-1L)
-            if (delay > 0L) {
+            if (delay > 0L &&
+                com.miku.ray.MikuCoreBridge.isRunning() &&
+                com.miku.ray.MikuCoreBridge.connectionRevision() == connectionRevision &&
+                com.miku.ray.MikuCoreBridge.routingRevision() == routingRevision &&
+                MihomoProfileStore.selected(context)?.id == selected
+            ) {
                 MmkvManager.encodeServerTestDelayMillis(selected, delay)
                 // The row was bound before the number existed, so the list has to
                 // be told to read it again.

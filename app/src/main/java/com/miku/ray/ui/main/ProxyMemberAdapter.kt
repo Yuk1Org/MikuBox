@@ -71,7 +71,7 @@ class ProxyMemberAdapter(
     inner class Holder(private val binding: ItemProxyMemberBinding) : RecyclerView.ViewHolder(binding.root) {
         fun bind(member: Member) {
             val context = binding.root.context
-            val isSelected = member.automatic || member.name == selected
+            val isSelected = if (member.automatic) selected.isNullOrEmpty() else member.name == selected
 
             binding.memberName.text = if (member.automatic) context.getString(R.string.mihomo_groups_auto)
             else member.name.replace(LEADING_FLAG, "")

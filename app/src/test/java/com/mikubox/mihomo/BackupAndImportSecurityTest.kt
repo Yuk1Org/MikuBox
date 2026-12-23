@@ -5,9 +5,13 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import com.miku.ray.AppConfig
+import com.miku.ray.MikuProfiles
 import com.miku.ray.dto.entities.WebDavConfig
 import com.miku.ray.handler.WebDavManager
 import com.miku.ray.ui.backup.BackupManager
+import com.mikubox.mihomo.core.BackupManager as CoreBackupManager
+import com.mikubox.mihomo.core.MikuRayBridgeContext
+import com.mikubox.mihomo.core.MikuRayProfiles
 import com.mikubox.mihomo.profile.MihomoProfileImporter
 import com.mikubox.mihomo.profile.MihomoProfileStore
 import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
@@ -55,16 +59,37 @@ class ShadowMmkv {
     @Implementation
     fun decodeString(key: String, defaultValue: String?): String? = settings[key] ?: defaultValue
 
+    @Implementation
+    fun decodeBool(key: String): Boolean = booleans[key] ?: false
+
+    @Implementation
+    fun decodeBool(key: String, defaultValue: Boolean): Boolean = booleans[key] ?: defaultValue
+
+    @Implementation
+    fun encode(key: String, value: Boolean): Boolean {
+        booleans[key] = value
+        return true
+    }
+
     companion object {
         val settings = mutableMapOf<String, String>()
+        val booleans = mutableMapOf<String, Boolean>()
         var backupCalls = 0
         var restoreCalls = 0
         var lastRestoredFiles = emptyMap<String, ByteArray>()
 
+        var restoreReturnCount = 0L
+        var persistedSettings = mutableMapOf<String, String>()
+        var persistedBooleans = mutableMapOf<String, Boolean>()
+
         fun reset() {
             settings.clear()
+            booleans.clear()
+            persistedSettings.clear()
+            persistedBooleans.clear()
             backupCalls = 0
             restoreCalls = 0
+            restoreReturnCount = 0L
             lastRestoredFiles = emptyMap()
         }
 
@@ -88,8 +113,13 @@ class ShadowMmkv {
             lastRestoredFiles = root.walkTopDown()
                 .filter { it.isFile }
                 .associate { it.relativeTo(root).invariantSeparatorsPath to it.readBytes() }
-            // Return 0 so callers stop before UI/service re-initialization in JVM unit tests.
-            return 0L
+            if (restoreReturnCount > 0L) {
+                settings.clear()
+                settings.putAll(persistedSettings)
+                booleans.clear()
+                booleans.putAll(persistedBooleans)
+            }
+            return restoreReturnCount
         }
     }
 }
@@ -101,10 +131,14 @@ private fun testUri(path: String): Uri = Uri.parse("content://$PROVIDER_AUTHORIT
 class BackupAndImportSecurityTest {
     private lateinit var context: Context
     private lateinit var tempDir: File
+    private var previousProfilesImpl: MikuProfiles.Impl? = null
+    private var previousBridgeContext: Context? = null
 
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
+        previousProfilesImpl = readField(MikuProfiles, "impl") as MikuProfiles.Impl?
+        previousBridgeContext = readField(MikuRayBridgeContext, "application") as Context?
         ShadowMmkv.reset()
         tempDir = File(context.cacheDir, "sec_test_${System.nanoTime()}").apply { mkdirs() }
         cleanupBackupTempFiles()
@@ -115,6 +149,38 @@ class BackupAndImportSecurityTest {
         cleanupBackupTempFiles()
         tempDir.deleteRecursively()
         ShadowMmkv.reset()
+        writeField(MikuProfiles, "impl", previousProfilesImpl)
+        writeField(MikuRayBridgeContext, "application", previousBridgeContext)
+    }
+
+    private fun installNativeProfileBridge() {
+        MikuRayBridgeContext.attach(context)
+        MikuProfiles.install(MikuRayProfiles)
+    }
+
+    private fun readField(target: Any, name: String): Any? {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                return cls.getDeclaredField(name).apply { isAccessible = true }.get(target)
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        throw NoSuchFieldException("Field '$name' not found")
+    }
+
+    private fun writeField(target: Any, name: String, value: Any?) {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                cls.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
+                return
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        throw NoSuchFieldException("Field '$name' not found")
     }
 
     private fun cleanupBackupTempFiles() {
@@ -298,6 +364,413 @@ class BackupAndImportSecurityTest {
             result.message.contains("size limit", ignoreCase = true),
         )
         assertTrue("Read too many bytes: ${readCounter.get()}", readCounter.get() <= MAX_BACKUP_BYTES + 1L)
+    }
+
+    @Test
+    fun backupRestoreNeverDeletesAnArbitraryFileReferencedByOldSoundPreference() {
+        val victim = File(context.filesDir, "victim-not-a-sound.txt").apply {
+            writeText("must survive", Charsets.UTF_8)
+        }
+        ShadowMmkv.restoreReturnCount = 1L
+        ShadowMmkv.persistedSettings[AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI] =
+            Uri.fromFile(victim).toString()
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("files", JSONArray().put(JSONObject()
+                .put("path", "dummy.mmkv")
+                .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "malicious-sound.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Expected successful restore for this fixture, got $result", result is BackupManager.ImportResult.Success)
+        assertTrue("Restore must not delete a file outside filesDir/sounds", victim.exists())
+    }
+
+    @Test
+    fun backupRestoreStillDeletesManagedSoundFileWhenBackupHasNoReplacement() {
+        val soundsDir = File(context.filesDir, "sounds").apply { mkdirs() }
+        soundsDir.listFiles()?.forEach { it.delete() }
+        val managedSound = File(soundsDir, "connect_sound_old.bin").apply {
+            writeText("old-sound", Charsets.UTF_8)
+        }
+        ShadowMmkv.restoreReturnCount = 1L
+        ShadowMmkv.persistedSettings[AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI] =
+            Uri.fromFile(managedSound).toString()
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("files", JSONArray().put(JSONObject()
+                .put("path", "dummy.mmkv")
+                .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "managed-sound.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Expected successful restore for this fixture, got $result", result is BackupManager.ImportResult.Success)
+        assertFalse("Managed sound file should be cleaned", managedSound.exists())
+    }
+
+    @Test
+    fun backupRestorePreservesExistingCustomFontWhenBackupFontIsCorrupt() {
+        val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
+        fontDir.listFiles()?.forEach { it.delete() }
+        val oldFont = File(fontDir, "font.ttf").apply {
+            writeBytes(File("src/main/res/font/robotoregular.ttf").readBytes())
+        }
+        ShadowMmkv.restoreReturnCount = 1L
+        ShadowMmkv.persistedBooleans[AppConfig.PREF_APP_FONT_USE_CUSTOM] = true
+        ShadowMmkv.persistedSettings[AppConfig.PREF_APP_FONT_CUSTOM_NAME] = "Old Font"
+        val corruptFont = "not-a-valid-font".toByteArray(Charsets.UTF_8)
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("files", JSONArray()
+                .put(JSONObject()
+                    .put("path", "dummy.mmkv")
+                    .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP)))
+                .put(JSONObject()
+                    .put("path", "fonts/font.ttf")
+                    .put("base64", Base64.encodeToString(corruptFont, Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "corrupt-font.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Corrupt backup font must fail import, got $result", result is BackupManager.ImportResult.Error)
+        assertTrue("Existing valid font must survive failed restore", oldFont.exists())
+        assertTrue("Existing font bytes must remain intact", oldFont.readBytes().contentEquals(File("src/main/res/font/robotoregular.ttf").readBytes()))
+    }
+
+    @Test
+    fun backupRestoreReplacesCustomFontWithValidBackupFont() {
+        val fontDir = File(context.filesDir, "custom_font").apply { mkdirs() }
+        fontDir.listFiles()?.forEach { it.delete() }
+        val oldFont = File(fontDir, "font.ttf").apply {
+            writeBytes("old-font".toByteArray())
+        }
+        ShadowMmkv.restoreReturnCount = 1L
+        ShadowMmkv.persistedBooleans[AppConfig.PREF_APP_FONT_USE_CUSTOM] = true
+        ShadowMmkv.persistedSettings[AppConfig.PREF_APP_FONT_CUSTOM_NAME] = "Old Font"
+        val validFont = File("src/main/res/font/robotoregular.ttf").readBytes()
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("files", JSONArray()
+                .put(JSONObject()
+                    .put("path", "dummy.mmkv")
+                    .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP)))
+                .put(JSONObject()
+                    .put("path", "fonts/font.ttf")
+                    .put("base64", Base64.encodeToString(validFont, Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "valid-font.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Expected successful restore for valid font, got $result", result is BackupManager.ImportResult.Success)
+        val restoredFont = File(context.filesDir, "custom_font/font.ttf")
+        assertTrue(restoredFont.isFile)
+        assertTrue(restoredFont.readBytes().contentEquals(validFont))
+        assertFalse("Old font bytes must not remain as a separate file", oldFont.exists() && oldFont != restoredFont)
+    }
+
+    @Test
+    fun backupRestoreRejectsCorruptNativeProfilesWithoutOverwritingCurrentProfile() {
+        installNativeProfileBridge()
+        val prefs = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        val original = JSONObject()
+            .put("id", "existing-profile")
+            .put("name", "Existing")
+            .put("config", "rules:\n  - MATCH,DIRECT")
+        prefs.edit().putString("profiles", JSONArray().put(original).toString()).commit()
+        val corruptNative = JSONObject()
+            .put("version", 1)
+            .put("stores", JSONObject().put(
+                "mihomo_profiles",
+                JSONObject().put("profiles", JSONObject().put("t", "s").put("v", "not-json")),
+            ))
+            .toString()
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("mihomo", corruptNative)
+            .put("files", JSONArray().put(JSONObject()
+                .put("path", "dummy.mmkv")
+                .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "corrupt-native.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Corrupt native profiles must fail import, got $result", result is BackupManager.ImportResult.Error)
+        assertEquals(1, MihomoProfileStore.profiles(context).size)
+        assertEquals("existing-profile", MihomoProfileStore.profiles(context).single().id)
+        assertEquals(0, ShadowMmkv.restoreCalls)
+    }
+
+    @Test
+    fun backupRestoreValidatesAndImportsNativeProfilesThroughInstalledBridge() {
+        installNativeProfileBridge()
+        ShadowMmkv.restoreReturnCount = 1L
+        val native = JSONObject()
+            .put("version", 1)
+            .put("stores", JSONObject().put(
+                "mihomo_profiles",
+                JSONObject().put(
+                    "profiles",
+                    JSONObject()
+                        .put("t", "s")
+                        .put("v", JSONArray().put(JSONObject()
+                            .put("id", "restored-profile")
+                            .put("name", "Restored")
+                            .put("config", "rules:\n  - MATCH,DIRECT")).toString()),
+                ),
+            ))
+            .toString()
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("mihomo", native)
+            .put("files", JSONArray().put(JSONObject()
+                .put("path", "dummy.mmkv")
+                .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "valid-native.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Valid native backup should import, got $result", result is BackupManager.ImportResult.Success)
+        assertEquals(listOf("restored-profile"), MihomoProfileStore.profiles(context).map { it.id })
+    }
+
+    @Test
+    fun backupRestoreRejectsNonStringNativeProfilesAndGroupsBeforeMutation() {
+        installNativeProfileBridge()
+        val prefs = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        val original = JSONObject()
+            .put("id", "existing-profile")
+            .put("name", "Existing")
+            .put("config", "rules:\n  - MATCH,DIRECT")
+        prefs.edit()
+            .putString("profiles", JSONArray().put(original).toString())
+            .putString("groups", "[]")
+            .commit()
+
+        for ((key, value) in listOf("profiles" to 1, "groups" to true, "selected" to 1)) {
+            ShadowMmkv.reset()
+            val native = JSONObject()
+                .put("version", 1)
+                .put("stores", JSONObject().put(
+                    "mihomo_profiles",
+                    JSONObject().put(
+                        key,
+                        if (value is Int) JSONObject().put("t", "i").put("v", value)
+                        else JSONObject().put("t", "b").put("v", value),
+                    ),
+                ))
+                .toString()
+            val backup = JSONObject()
+                .put("format", "mikuray-backup")
+                .put("version", 1)
+                .put("mihomo", native)
+                .put("files", JSONArray().put(JSONObject()
+                    .put("path", "dummy.mmkv")
+                    .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+                .toString()
+            val backupFile = File(tempDir, "non-string-native-$key.mikubackup").apply {
+                writeText(backup, Charsets.UTF_8)
+            }
+
+            val result = BackupManager.importFromFile(context, backupFile)
+
+            assertTrue("Non-string $key must fail import, got $result", result is BackupManager.ImportResult.Error)
+            assertEquals("Existing profiles must survive failed $key restore", "existing-profile", MihomoProfileStore.profiles(context).single().id)
+            assertEquals("Existing groups must survive failed $key restore", "[]", prefs.getString("groups", null))
+            assertEquals("MMKV restore must not run for non-string $key", 0, ShadowMmkv.restoreCalls)
+        }
+    }
+
+    @Test
+    fun backupRestoreRejectsWrongTypesForKnownNativeKeysBeforeMutation() {
+        installNativeProfileBridge()
+        val prefs = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        prefs.edit().putString("profiles", "[]").putString("groups", "[]").commit()
+        val cases = listOf(
+            "mihomo_profiles" to "routing:profile-1",
+            "mihomo_profiles" to "routing-policies:profile-1",
+            "mihomo_traffic" to "profile-1.upload",
+            "mihomo_traffic" to "profile-1.download",
+            "mihomo_traffic" to "profile-1.proxy",
+            "mihomo_core_settings" to "allow_lan",
+            "mihomo_core_settings" to "mode",
+            "mihomo_routing_choices" to "exit:profile-1",
+            "mihomo_routing_choices" to "group:profile-1:PROXY",
+            "mihomo_routing_choices" to "cache:profile-1",
+            "miku_core_overrides" to "extra.dns.append-system",
+            "miku_core_overrides" to "dns_hijack",
+            "miku_dns_settings" to "dns_source",
+            "miku_dns_settings" to "override_enabled",
+            "miku_dns_overrides" to "enhanced_mode",
+            "miku_android_routes" to "addresses",
+        )
+        for ((store, key) in cases) {
+            ShadowMmkv.reset()
+            val badType = if (key == "routing:profile-1" || key == "override_enabled") "s" else "i"
+            val badValue: Any = if (badType == "s") "wrong-type" else 7
+            val native = JSONObject()
+                .put("version", 1)
+                .put("stores", JSONObject().put(
+                    store,
+                    JSONObject().put(key, JSONObject().put("t", badType).put("v", badValue)),
+                ))
+                .toString()
+            val backup = JSONObject()
+                .put("format", "mikuray-backup")
+                .put("version", 1)
+                .put("mihomo", native)
+                .put("files", JSONArray().put(JSONObject()
+                    .put("path", "dummy.mmkv")
+                    .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+                .toString()
+            val backupFile = File(tempDir, "wrong-native-type-${store.replace('.', '-')}-${key.hashCode()}.mikubackup").apply {
+                writeText(backup, Charsets.UTF_8)
+            }
+
+            val result = BackupManager.importFromFile(context, backupFile)
+
+            assertTrue("Wrong type for $store/$key must fail import, got $result", result is BackupManager.ImportResult.Error)
+            assertEquals("MMKV restore must not run for $store/$key", 0, ShadowMmkv.restoreCalls)
+            assertEquals("[]", prefs.getString("profiles", null))
+            assertEquals("[]", prefs.getString("groups", null))
+            val validation = runCatching { CoreBackupManager.validate(context, native) }
+            assertTrue("Core validation must reject $store/$key", validation.exceptionOrNull() is IllegalStateException)
+        }
+    }
+
+    @Test
+    fun backupRoundTripPreservesValidKnownNativeKeyTypes() {
+        installNativeProfileBridge()
+        val routingPrefs = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        val trafficPrefs = context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE)
+        val corePrefs = context.getSharedPreferences("mihomo_core_settings", Context.MODE_PRIVATE)
+        val choicePrefs = context.getSharedPreferences("mihomo_routing_choices", Context.MODE_PRIVATE)
+        val overridePrefs = context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE)
+        val dnsPrefs = context.getSharedPreferences("miku_dns_settings", Context.MODE_PRIVATE)
+        val dnsOverridePrefs = context.getSharedPreferences("miku_dns_overrides", Context.MODE_PRIVATE)
+        val routePrefs = context.getSharedPreferences("miku_android_routes", Context.MODE_PRIVATE)
+        routingPrefs.edit()
+            .putString("profiles", "[]")
+            .putString("groups", "[]")
+            .putBoolean("routing:profile-1", true)
+            .putStringSet("routing-policies:profile-1", setOf("DIRECT"))
+            .commit()
+        trafficPrefs.edit()
+            .putLong("profile-1.upload", 12L)
+            .putLong("profile-1.download", 34L)
+            .putString("profile-1.proxy", "{}")
+            .commit()
+        corePrefs.edit()
+            .putString("log_level", "INFO")
+            .putString("mode", "RULE")
+            .putString("tun_stack", "MIXED")
+            .putBoolean("allow_lan", false)
+            .putBoolean("ipv6", true)
+            .putBoolean("unified_delay", true)
+            .putBoolean("tcp_concurrent", true)
+            .commit()
+        choicePrefs.edit()
+            .putString("exit:profile-1", "DIRECT")
+            .putString("group:profile-1:PROXY", "DIRECT")
+            .putString("cache:profile-1", "{}")
+            .commit()
+        overridePrefs.edit()
+            .putString("extra.dns.append-system", "true")
+            .putString("dns_hijack", "any:53")
+            .commit()
+        dnsPrefs.edit()
+            .putString("dns_source", "AUTO")
+            .putString("override_yaml", "enable: true")
+            .putBoolean("override_enabled", true)
+            .commit()
+        dnsOverridePrefs.edit()
+            .putString("enhanced_mode", "FAKE_IP")
+            .putString("cache_algorithm", "ARC")
+            .commit()
+        routePrefs.edit().putString("addresses", "10.0.0.0/8").commit()
+        val native = JSONObject(CoreBackupManager.export(context))
+        ShadowMmkv.restoreReturnCount = 1L
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("mihomo", native)
+            .put("files", JSONArray().put(JSONObject()
+                .put("path", "dummy.mmkv")
+                .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "valid-native-types.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Valid typed native backup should import, got $result", result is BackupManager.ImportResult.Success)
+        assertTrue(routingPrefs.getBoolean("routing:profile-1", false))
+        assertEquals(setOf("DIRECT"), routingPrefs.getStringSet("routing-policies:profile-1", emptySet()))
+        assertEquals(12L, trafficPrefs.getLong("profile-1.upload", 0))
+        assertEquals(34L, trafficPrefs.getLong("profile-1.download", 0))
+        assertTrue(corePrefs.getBoolean("ipv6", false))
+        assertEquals("DIRECT", choicePrefs.getString("exit:profile-1", null))
+        assertEquals("true", overridePrefs.getString("extra.dns.append-system", null))
+        assertEquals("AUTO", dnsPrefs.getString("dns_source", null))
+        assertEquals("FAKE_IP", dnsOverridePrefs.getString("enhanced_mode", null))
+        assertEquals("10.0.0.0/8", routePrefs.getString("addresses", null))
+    }
+
+    @Test
+    fun backupRestoreRejectsMalformedGroupsBeforeOverwritingSettings() {
+        installNativeProfileBridge()
+        val prefs = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        prefs.edit().putString("groups", "[]").commit()
+        val corruptNative = JSONObject()
+            .put("version", 1)
+            .put("stores", JSONObject().put(
+                "mihomo_profiles",
+                JSONObject().put("groups", JSONObject().put("t", "s").put("v", "{not-an-array")),
+            ))
+            .toString()
+        val backup = JSONObject()
+            .put("format", "mikuray-backup")
+            .put("version", 1)
+            .put("mihomo", corruptNative)
+            .put("files", JSONArray().put(JSONObject()
+                .put("path", "dummy.mmkv")
+                .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+            .toString()
+        val backupFile = File(tempDir, "corrupt-groups.mikubackup").apply {
+            writeText(backup, Charsets.UTF_8)
+        }
+
+        val result = BackupManager.importFromFile(context, backupFile)
+
+        assertTrue("Malformed groups must fail import, got $result", result is BackupManager.ImportResult.Error)
+        assertEquals("[]", prefs.getString("groups", null))
+        assertEquals(0, ShadowMmkv.restoreCalls)
     }
 
     @Test

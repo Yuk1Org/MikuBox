@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -48,5 +50,56 @@ func TestStopClosesMixedTCPAndUDPListeners(t *testing.T) {
 		}
 		udp.Close()
 		MihomoStop() // stopping twice must remain safe
+	}
+}
+
+func TestStopClosesExternalControllerListeners(t *testing.T) {
+	for cycle := 0; cycle < 2; cycle++ {
+		controllerReservation, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		controllerAddr := controllerReservation.Addr().String()
+		controllerReservation.Close()
+		mixedReservation, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixedPort := mixedReservation.Addr().(*net.TCPAddr).Port
+		mixedReservation.Close()
+		cfg := fmt.Sprintf("mixed-port: %d\nexternal-controller: %s\nmode: rule\nrules:\n  - MATCH,DIRECT\n", mixedPort, controllerAddr)
+		if _, err := start(cfg, t.TempDir(), -1, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		core.running = true
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			response, requestErr := http.Get("http://" + controllerAddr + "/version")
+			if requestErr == nil {
+				_, _ = io.Copy(io.Discard, response.Body)
+				response.Body.Close()
+				if response.StatusCode == http.StatusOK {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				MihomoStop()
+				t.Fatalf("cycle %d: external controller never became reachable", cycle)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		MihomoStop()
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			conn, dialErr := net.DialTimeout("tcp", controllerAddr, 100*time.Millisecond)
+			if dialErr != nil {
+				break
+			}
+			conn.Close()
+			if time.Now().After(deadline) {
+				t.Fatalf("cycle %d: external controller still accepts connections after stop", cycle)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 }

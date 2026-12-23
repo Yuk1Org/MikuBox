@@ -500,6 +500,7 @@ object MmkvManager {
 
     fun resetAllTraffic() {
         decodeAllServerList().forEach { guid -> resetProfileTraffic(guid) }
+        clearTotalTrafficAllTime()
         clearDailyTrafficHistory()
     }
 
@@ -673,6 +674,7 @@ object MmkvManager {
             val (kept, removed) = serverList.partition { pinnedServers.contains(it) }
             if (removed.isNotEmpty()) {
                 removed.forEach { guid ->
+                    com.miku.ray.MikuProfiles.impl?.remove(guid)
                     if (getSelectServer() == guid) {
                         mainStorage.remove(KEY_SELECTED_SERVER)
                     }

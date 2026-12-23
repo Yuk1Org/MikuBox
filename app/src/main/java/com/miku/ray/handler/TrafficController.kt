@@ -180,8 +180,23 @@ object TrafficController {
         return totals to intervalMs
     }
 
+    fun tickForTest(
+        now: Long = SystemClock.elapsedRealtime(),
+        statsProvider: () -> List<OutboundTrafficStat> = CoreServiceManager::queryAllOutboundTrafficStats,
+        groupTags: Set<String> = groupTagsProvider?.invoke().orEmpty(),
+    ) {
+        applyTick(
+            dispatchTick(now = now, statsProvider = statsProvider, groupTags = groupTags) ?: return
+        )
+    }
+
     private fun tick() {
-        val (totals, intervalMs) = dispatchTick() ?: return
+        val dispatched = dispatchTick() ?: return
+        applyTick(dispatched)
+    }
+
+    private fun applyTick(dispatched: Pair<TrafficTotals, Long>) {
+        val (totals, intervalMs) = dispatched
 
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_REALTIME_TRAFFIC_IP, false)) {
             val speedText = formatSpeedText(
@@ -194,14 +209,16 @@ object TrafficController {
             }
         }
 
-        if (totals.proxyUplink + totals.proxyDownlink <= 0L) return
+        val totalUplink = totals.proxyUplink + totals.directUplink
+        val totalDownlink = totals.proxyDownlink + totals.directDownlink
+        if (totalUplink + totalDownlink <= 0L) return
 
         if (SearchBarChipMode.current() in setOf(
                 SearchBarChipMode.TOTAL_TRAFFIC,
                 SearchBarChipMode.DUAL_SWIPE
         )) {
-            MmkvManager.addDailyTraffic(totals.proxyUplink, totals.proxyDownlink)
-            MmkvManager.addTotalTrafficAllTime(totals.proxyUplink, totals.proxyDownlink)
+            MmkvManager.addDailyTraffic(totalUplink, totalDownlink)
+            MmkvManager.addTotalTrafficAllTime(totalUplink, totalDownlink)
         }
 
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TRAFFIC_ENABLED) != true) return

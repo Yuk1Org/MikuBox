@@ -2,7 +2,9 @@ package com.miku.ray.util
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.fonts.Font
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -14,7 +16,7 @@ object CustomFontManager {
 
     private const val TAG = "CustomFontManager"
     private const val FONT_DIR = "custom_font"
-    private val SUPPORTED_EXTENSIONS = setOf("ttf", "otf", "ttc")
+    internal val SUPPORTED_EXTENSIONS = setOf("ttf", "otf", "ttc")
 
     @Volatile
     private var cachedTypeface: Typeface? = null
@@ -79,39 +81,85 @@ object CustomFontManager {
         }
     }
 
-    fun restoreFontFile(context: Context, srcFile: File, displayName: String?): File? {
+    internal fun isValidFontFile(file: File): Boolean {
+        if (!file.isFile || file.extension.lowercase() !in SUPPORTED_EXTENSIONS) return false
         return try {
-            val ext = srcFile.extension.lowercase().takeIf { it in SUPPORTED_EXTENSIONS } ?: "ttf"
+            val header = ByteArray(4)
+            file.inputStream().use { input ->
+                if (input.read(header) != header.size) return false
+            }
+            val magic = header.joinToString("") { "%02x".format(it) }
+            val knownHeader = magic in setOf("00010000", "4f54544f", "74746366", "74727565")
+            if (!knownHeader) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Font.Builder(file).build()
+            } else {
+                val typeface = Typeface.createFromFile(file)
+                if (typeface == null || typeface == Typeface.DEFAULT) return false
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
+    fun restoreFontFile(context: Context, srcFile: File, displayName: String?): File? {
+        if (!srcFile.isFile) return null
+        val ext = srcFile.extension.lowercase()
+        if (ext !in SUPPORTED_EXTENSIONS) return null
+
+        var staged: File? = null
+        var installed: File? = null
+        val moved = mutableListOf<Pair<File, File>>()
+        return try {
             val dir = File(context.filesDir, FONT_DIR).apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
-
-            val destFile = File(dir, "font.$ext")
-            srcFile.copyTo(destFile, overwrite = true)
+            staged = File(dir, ".font_restore_${System.nanoTime()}.$ext")
+            srcFile.copyTo(staged, overwrite = true)
 
             val typeface = try {
-                Typeface.createFromFile(destFile)
-            } catch (e: Exception) {
+                Typeface.createFromFile(staged)
+            } catch (_: Exception) {
                 null
             }
             if (typeface == null || typeface == Typeface.DEFAULT) {
-                destFile.delete()
+                staged.delete()
                 return null
             }
+
+            dir.listFiles()
+                ?.filter { it.isFile && it != staged && !it.name.startsWith(".font_restore_") }
+                ?.forEachIndexed { index, old ->
+                    val backup = File(dir, ".font_backup_${System.nanoTime()}_$index")
+                    check(old.renameTo(backup)) { "Unable to move existing font" }
+                    moved += old to backup
+                }
+
+            val destFile = File(dir, "font.$ext")
+            check(staged.renameTo(destFile)) { "Unable to install restored font" }
+            installed = destFile
+            moved.forEach { it.second.delete() }
 
             MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, displayName ?: destFile.name)
 
             cachedTypeface = typeface
             cachedPath = destFile.absolutePath
             destFile
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+            installed?.delete()
+            moved.asReversed().forEach { (old, backup) ->
+                if (backup.exists()) {
+                    old.delete()
+                    backup.renameTo(old)
+                }
+            }
+            staged?.delete()
             null
         }
     }
 
     fun getFontFile(context: Context): File? {
         val dir = File(context.filesDir, FONT_DIR)
-        val file = dir.listFiles()?.firstOrNull { it.isFile }
+        val file = dir.listFiles()?.firstOrNull { it.isFile && !it.name.startsWith(".") }
         return file?.takeIf { it.exists() }
     }
 

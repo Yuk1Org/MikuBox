@@ -40,6 +40,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -64,6 +65,16 @@ class GeoShadowMmkv {
 
     @Implementation
     fun allKeys(): Array<String> = store().keys.toTypedArray()
+
+    @Implementation
+    fun remove(key: String) {
+        store().remove(key)
+    }
+
+    @Implementation
+    fun removeValueForKey(key: String) {
+        store().remove(key)
+    }
 
     @Implementation
     fun encode(key: String, value: String?): Boolean {
@@ -398,6 +409,81 @@ class GeoAssetsTest {
         assertEquals("safe.dat", MmkvManager.decodeAsset("legacy-bad")?.remarks)
         assertArrayEquals("keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
         assertArrayEquals("keep-outside".toByteArray(Charsets.UTF_8), outsideFile.readBytes())
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun userAssetUrlActivityDeleteRemovesSafeDownloadedFileAndMetadata() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val downloaded = File(assetDir, "rules.dat").apply {
+            writeBytes("downloaded-rules".toByteArray(Charsets.UTF_8))
+        }
+        val outside = File(context.filesDir, "outside.dat").apply {
+            writeBytes("keep-outside".toByteArray(Charsets.UTF_8))
+        }
+        MmkvManager.encodeAsset("url-delete", AssetUrlItem("rules.dat", "https://example.com/rules.dat"))
+        val activity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "url-delete"),
+        ).setup().get()
+        val deleteServer = UserAssetUrlActivity::class.java.getDeclaredMethod("deleteServer").apply {
+            isAccessible = true
+        }
+
+        assertTrue(deleteServer.invoke(activity) as Boolean)
+        val dialog = ShadowDialog.getLatestDialog()
+        assertNotNull("Delete must ask for confirmation", dialog)
+        val positive = dialog.findViewById<android.widget.Button>(android.R.id.button1)
+        assertNotNull("Positive button id must exist", positive)
+        positive!!.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull("Metadata should be removed", MmkvManager.decodeAsset("url-delete"))
+        assertFalse("Downloaded asset file should be removed", downloaded.exists())
+        assertArrayEquals("Outside files must remain untouched", "keep-outside".toByteArray(Charsets.UTF_8), outside.readBytes())
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun userAssetUrlActivityDeleteDoesNotFollowUnsafeOrReservedName() {
+        val assetDir = File(Utils.userAssetPath(context)).apply { mkdirs() }
+        val outside = File(context.filesDir, "outside.dat").apply {
+            writeBytes("keep-outside".toByteArray(Charsets.UTF_8))
+        }
+        val configFile = File(assetDir, "config.yaml").apply {
+            writeBytes("keep-config".toByteArray(Charsets.UTF_8))
+        }
+        MmkvManager.encodeAsset("unsafe-delete", AssetUrlItem("../outside.dat", "https://example.com/unsafe"))
+        val activity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "unsafe-delete"),
+        ).setup().get()
+        val deleteServer = UserAssetUrlActivity::class.java.getDeclaredMethod("deleteServer").apply {
+            isAccessible = true
+        }
+
+        assertTrue(deleteServer.invoke(activity) as Boolean)
+        val dialog = ShadowDialog.getLatestDialog()
+        assertNotNull(dialog)
+        dialog.findViewById<android.widget.Button>(android.R.id.button1).performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull(MmkvManager.decodeAsset("unsafe-delete"))
+        assertArrayEquals("Traversal target must remain untouched", "keep-outside".toByteArray(Charsets.UTF_8), outside.readBytes())
+        assertArrayEquals("Protected config must remain untouched", "keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
+
+        MmkvManager.encodeAsset("reserved-delete", AssetUrlItem("config.yaml", "https://example.com/config"))
+        val reservedActivity = Robolectric.buildActivity(
+            UserAssetUrlActivity::class.java,
+            Intent(context, UserAssetUrlActivity::class.java).putExtra("assetId", "reserved-delete"),
+        ).setup().get()
+        assertTrue(deleteServer.invoke(reservedActivity) as Boolean)
+        val reservedDialog = ShadowDialog.getLatestDialog()
+        assertNotNull(reservedDialog)
+        reservedDialog.findViewById<android.widget.Button>(android.R.id.button1).performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull(MmkvManager.decodeAsset("reserved-delete"))
+        assertArrayEquals("Reserved config must remain untouched", "keep-config".toByteArray(Charsets.UTF_8), configFile.readBytes())
     }
 
     private fun setServiceFlag(name: String, value: Boolean) {

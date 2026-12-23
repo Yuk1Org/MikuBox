@@ -232,14 +232,7 @@ object MihomoCore {
     fun setMode(mode: String): Boolean = nativeSetMode(mode) == 0
 
     fun proxyEndpoint(name: String): Pair<String, Int>? = runCatching {
-        val json = JSONObject(nativeProxyEndpoint(name))
-        if (json.optString("type").lowercase() in setOf("hysteria", "hysteria2", "tuic", "wireguard")) return null
-        val address = json.optString("address")
-        val separator = address.lastIndexOf(':')
-        if (separator <= 0) return null
-        val host = address.substring(0, separator).removeSurrounding("[", "]")
-        val port = address.substring(separator + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
-        host to port
+        parseProxyEndpoint(nativeProxyEndpoint(name))
     }.getOrNull()
 
     /** URL-tests a proxy, returning its delay in ms, or -1 on failure/timeout. */

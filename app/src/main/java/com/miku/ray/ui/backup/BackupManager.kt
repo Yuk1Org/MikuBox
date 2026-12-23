@@ -228,6 +228,25 @@ object BackupManager {
                 validatedEntries.add(dest to encoded)
             }
 
+            for ((dest, encoded) in validatedEntries) {
+                val bytes = try {
+                    Base64.decode(encoded, Base64.DEFAULT).takeIf { it.size <= MAX_ENTRY_BYTES }
+                } catch (_: IllegalArgumentException) {
+                    null
+                } ?: return ImportResult.Error("The backup contains a corrupt or oversized file.")
+
+                dest.parentFile?.mkdirs()
+                dest.writeBytes(bytes)
+            }
+
+            val fontsDir = File(restoreDir, "fonts")
+            val invalidFont = fontsDir.takeIf { it.exists() }
+                ?.listFiles()
+                ?.firstOrNull { it.isFile && !CustomFontManager.isValidFontFile(it) }
+            if (invalidFont != null) {
+                return ImportResult.Error("The backup contains an invalid custom font.")
+            }
+
             // The restore is destructive from the moment MMKV is swapped, but the
             // native (SharedPreferences-side) backup import that follows can still
             // fail — leaving new MMKV data under old SP data. Snapshot the current
@@ -243,17 +262,6 @@ object BackupManager {
             } catch (error: Throwable) {
                 LogUtil.e(AppConfig.TAG, "MMKV snapshot before restore failed; continuing without rollback", error)
                 false
-            }
-
-            for ((dest, encoded) in validatedEntries) {
-                val bytes = try {
-                    Base64.decode(encoded, Base64.DEFAULT).takeIf { it.size <= MAX_ENTRY_BYTES }
-                } catch (_: IllegalArgumentException) {
-                    null
-                } ?: continue
-
-                dest.parentFile?.mkdirs()
-                dest.writeBytes(bytes)
             }
 
             val count = MMKV.restoreAllFromDirectory(restoreDir.absolutePath)
@@ -277,7 +285,9 @@ object BackupManager {
 
             restoreBannerImages(context, restoreDir)
             SettingsManager.preloadAllBanners(context)
-            restoreCustomFont(context, restoreDir)
+            if (!restoreCustomFont(context, restoreDir)) {
+                return ImportResult.Error("The backup contains an invalid custom font.")
+            }
             restoreCustomSounds(context, restoreDir)
 
             applyRestoredUi(context)
@@ -451,25 +461,27 @@ object BackupManager {
         }
     }
 
-    private fun restoreCustomFont(context: Context, backupDir: File) {
+    private fun restoreCustomFont(context: Context, backupDir: File): Boolean {
         val fontsDir = File(backupDir, "fonts")
-        val srcFile = fontsDir.takeIf { it.exists() }?.listFiles()?.firstOrNull { it.isFile }
+        val srcFile = fontsDir.takeIf { it.exists() }
+            ?.listFiles()
+            ?.filter { it.isFile }
+            ?.minByOrNull { it.name }
 
         if (srcFile == null) {
             if (MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)) {
                 MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)
             }
-            return
+            return true
         }
 
         val existingDisplayName = MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME)
         val restored = CustomFontManager.restoreFontFile(context, srcFile, existingDisplayName ?: srcFile.name)
         if (restored == null) {
             LogUtil.e(AppConfig.TAG, "Restored custom font file was invalid, falling back to default")
-            if (MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)) {
-                MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)
-            }
+            return false
         }
+        return true
     }
 
     private fun restoreCustomSounds(context: Context, backupDir: File) {
@@ -483,12 +495,7 @@ object BackupManager {
             val srcFile = File(soundsDir, "$key.bin")
             val oldUri = MmkvManager.decodeSettingsString(key)
             if (!srcFile.exists()) {
-                if (!oldUri.isNullOrBlank()) {
-                    try {
-                        File(Uri.parse(oldUri).path.orEmpty()).delete()
-                    } catch (_: Exception) {
-                    }
-                }
+                deleteManagedSoundFile(context, oldUri)
                 MmkvManager.encodeSettings(key, "")
                 continue
             }
@@ -500,6 +507,19 @@ object BackupManager {
                 LogUtil.e(AppConfig.TAG, "Failed to restore sound for key $key", e)
                 MmkvManager.encodeSettings(key, "")
             }
+        }
+    }
+
+    private fun deleteManagedSoundFile(context: Context, uriString: String?) {
+        if (uriString.isNullOrBlank()) return
+        try {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme != "file") return
+            val root = File(context.filesDir, "sounds").canonicalFile
+            val target = File(uri.path.orEmpty()).canonicalFile
+            val rootPrefix = root.path + File.separator
+            if (target.path.startsWith(rootPrefix) && target.isFile) target.delete()
+        } catch (_: Exception) {
         }
     }
 }

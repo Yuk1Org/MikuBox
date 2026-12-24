@@ -1,8 +1,12 @@
 package com.mikubox.mihomo
 
 import android.app.Application
+import com.miku.ray.dto.entities.ProfileItem
+import com.miku.ray.enums.EConfigType
 import com.miku.ray.fmt.FmtBase
+import com.miku.ray.fmt.SocksFmt
 import com.miku.ray.fmt.WireguardFmt
+import com.miku.ray.util.Utils
 import java.net.URI
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -48,5 +52,23 @@ class FmtParsingRegressionTest {
         assertEquals("a=b", params["extra"])
         assertEquals("", params["insecure"])
         assertEquals(3, params.size)
+    }
+
+    @Test
+    fun socksFmtToUriDoesNotEncodeNullPasswordAsLiteralNull() {
+        val item = ProfileItem.create(EConfigType.SOCKS).apply {
+            remarks = "S"
+            server = "proxy.example"
+            serverPort = "1080"
+            username = "alice"
+            password = null
+        }
+        val uri = SocksFmt.toUri(item)
+        val encodedUserInfo = uri.substringBefore('@')
+        assertEquals("alice:", Utils.decode(Utils.decodeURIComponent(encodedUserInfo)))
+
+        item.password = "pw"
+        val withPass = SocksFmt.toUri(item).substringBefore('@')
+        assertEquals("alice:pw", Utils.decode(Utils.decodeURIComponent(withPass)))
     }
 }

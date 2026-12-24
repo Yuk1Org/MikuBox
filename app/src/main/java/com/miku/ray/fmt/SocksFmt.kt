@@ -37,7 +37,7 @@ object SocksFmt : FmtBase() {
     fun toUri(config: ProfileItem): String {
         val pw =
         if (config.username.isNotNullEmpty())
-        "${config.username}:${config.password}"
+        "${config.username}:${config.password.orEmpty()}"
         else
         ":"
 

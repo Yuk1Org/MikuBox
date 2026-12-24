@@ -70,3 +70,4 @@
 - [x] [52](issues/52-speedtest-corebridge-proxy-auth-and-bounds.md)
 - [x] [53](issues/53-weather-bounded-body-read.md)
 - [x] [54](issues/54-wireguard-conf-ipv6-endpoint.md)
+- [x] [55](issues/55-fmtbase-query-param-parsing.md)

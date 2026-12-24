@@ -27,8 +27,16 @@ open class FmtBase {
     }
 
     fun getQueryParam(uri: URI): Map<String, String> {
-        return uri.rawQuery.split("&")
-        .associate { it.split("=").let { (k, v) -> k to Utils.decodeURIComponent(v) } }
+        return uri.rawQuery.orEmpty().split("&")
+            .filter { it.isNotEmpty() }
+            .associate { part ->
+                val eq = part.indexOf('=')
+                if (eq >= 0) {
+                    part.substring(0, eq) to Utils.decodeURIComponent(part.substring(eq + 1))
+                } else {
+                    part to ""
+                }
+            }
     }
 
     fun getItemFormQuery(config: ProfileItem, queryParam: Map<String, String>) {

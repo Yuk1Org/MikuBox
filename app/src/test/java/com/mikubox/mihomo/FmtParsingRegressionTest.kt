@@ -39,4 +39,14 @@ class FmtParsingRegressionTest {
         assertEquals("198.51.100.7", ipv4Item.server)
         assertEquals("51820", ipv4Item.serverPort)
     }
+
+    @Test
+    fun fmtBaseGetQueryParamHandlesFlagsEmptySegmentsAndEmbeddedEquals() {
+        val uri = URI("wireguard://priv@198.51.100.7:51820?publickey=abc123=&extra=a=b&insecure&&")
+        val params = FmtBase().getQueryParam(uri)
+        assertEquals("abc123=", params["publickey"])
+        assertEquals("a=b", params["extra"])
+        assertEquals("", params["insecure"])
+        assertEquals(3, params.size)
+    }
 }

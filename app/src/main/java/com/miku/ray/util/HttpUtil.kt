@@ -8,6 +8,7 @@ import com.miku.ray.dto.UrlContentResponse
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.IDN
@@ -89,7 +90,7 @@ object HttpUtil {
                     LogUtil.w(AppConfig.TAG, "Failed to get URL content, code=${response.code}")
                     return null
                 }
-                return response.body?.string()
+                return readBodyUtf8Bounded(response.body)
             }
         } catch (e: Exception) {
             // A probe that cannot reach its endpoint is the expected outcome on
@@ -162,18 +163,18 @@ object HttpUtil {
                         if (location.isNullOrEmpty()) {
                             throw IOException("Redirect location not found")
                         }
-                        currentUrl = resolveLocation(currentUrl, location)
-                        if (currentUrl.isNullOrEmpty()) {
+                        val nextUrl = resolveLocation(currentUrl, location)
+                        if (nextUrl.isNullOrEmpty()) {
                             throw IOException("Failed to resolve redirect location")
                         }
+                        validateRedirectTarget(currentUrl, nextUrl)
+                        currentUrl = nextUrl
                         continue
                     }
 
                     response.isSuccessful -> {
                         return UrlContentResponse(
-                            // okhttp 4 leaves the body nullable; an empty document
-                            // is the honest answer when there is none.
-                            content = response.body?.string().orEmpty(),
+                            content = readBodyUtf8Bounded(response.body),
                             headers = response.headers.names().associateWith { name ->
                                 response.header(name).orEmpty()
                             },
@@ -252,6 +253,57 @@ object HttpUtil {
         }
 
         return builder.build()
+    }
+
+    private fun validateRedirectTarget(currentRaw: String, nextRaw: String) {
+        val current = try {
+            URL(currentRaw)
+        } catch (e: MalformedURLException) {
+            throw IOException("Invalid request URL", e)
+        }
+        val next = try {
+            URL(nextRaw)
+        } catch (e: MalformedURLException) {
+            throw IOException("Invalid redirect URL", e)
+        }
+        val currentScheme = current.protocol.lowercase()
+        val nextScheme = next.protocol.lowercase()
+        if (nextScheme != "http" && nextScheme != "https") {
+            throw IOException("Redirect to unsupported scheme: $nextScheme")
+        }
+        if (next.host.isNullOrBlank()) {
+            throw IOException("Redirect URL must include a host")
+        }
+        if (currentScheme == "https" && nextScheme == "http") {
+            throw IOException("Refusing insecure redirect from https to http")
+        }
+    }
+
+    private fun readBodyUtf8Bounded(
+        body: okhttp3.ResponseBody?,
+        maxBytes: Long = AppConfig.MAX_SUBSCRIPTION_BYTES,
+    ): String {
+        if (body == null) return ""
+        val errorMessage = "Response exceeds size limit (${maxBytes / (1024 * 1024)} MiB)"
+        if (body.contentLength() > maxBytes) {
+            throw IOException(errorMessage)
+        }
+        body.byteStream().use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val toRead = minOf(buffer.size.toLong(), (maxBytes - total) + 1L).toInt()
+                val read = input.read(buffer, 0, toRead)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException(errorMessage)
+                }
+                output.write(buffer, 0, read)
+            }
+            return String(output.toByteArray(), Charsets.UTF_8)
+        }
     }
 
     private fun resolveLocation(baseUrl: String, raw: String): String? {

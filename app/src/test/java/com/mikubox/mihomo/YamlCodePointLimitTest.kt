@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
     sdk = [29],
     application = TestAngApplication::class,
     shadows = [UiFeedbackShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.yaml_limit_sandbox"],
 )
 class YamlCodePointLimitTest {
     private lateinit var context: Application

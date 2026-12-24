@@ -12,6 +12,9 @@ import kotlinx.coroutines.*
 import com.mikubox.mihomo.profile.MihomoProfileStore
 
 object AutomationPreferences {
+    internal fun scriptEditorFilters(): Array<android.text.InputFilter> =
+        arrayOf(android.text.InputFilter.LengthFilter(ScriptLibrary.MAX_SCRIPT_BYTES))
+
     fun bindScript(fragment: PreferenceFragmentCompat) {
         val ctx = fragment.requireContext()
         fragment.findPreference<SwitchPreferenceCompat>("script.enabled")!!.apply {
@@ -52,7 +55,7 @@ object AutomationPreferences {
             setHorizontallyScrolling(true)
             minLines = 8; maxLines = 16
             setText((initialSource ?: CoreOverrides.extra(ctx, "script.source")).ifBlank { "function main(config) {\n  // config.rules.unshift(\"DOMAIN,example.com,DIRECT\");\n  return config;\n}" })
-            filters = arrayOf(android.text.InputFilter.LengthFilter(128 * 1024))
+            filters = scriptEditorFilters()
         }
         val padding = (20 * ctx.resources.displayMetrics.density).toInt()
         val container = android.widget.FrameLayout(ctx).apply { setPadding(padding, 0, padding, 0); addView(editor) }

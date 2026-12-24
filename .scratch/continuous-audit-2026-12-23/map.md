@@ -78,3 +78,4 @@
 - [x] [60](issues/60-socksfmt-null-password.md)
 - [x] [61](issues/61-fmt-default-port-and-vmess-single-query.md)
 - [x] [62](issues/62-vpncontroller-restart-race.md)
+- [x] [63](issues/63-script-editor-length-limit.md)

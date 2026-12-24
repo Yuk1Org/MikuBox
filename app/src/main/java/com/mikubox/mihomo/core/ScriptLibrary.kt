@@ -9,6 +9,7 @@ import java.util.UUID
 object ScriptLibrary {
     const val KEY = "script.library"
     const val NONE = "@none"
+    internal const val MAX_SCRIPT_BYTES = 256 * 1024
     data class Script(val id: String, val name: String, val source: String)
     data class Library(val scripts: List<Script>, val bindings: Map<String, String>)
 
@@ -33,7 +34,7 @@ object ScriptLibrary {
     }
     private fun validateContent(name: String, source: String) {
         require(name.isNotBlank() && name.length <= 80) { "Script name must contain 1–80 characters" }
-        require(source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "Script must contain 1–262144 UTF-8 bytes" }
+        require(source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) { "Script must contain 1–$MAX_SCRIPT_BYTES UTF-8 bytes" }
     }
     @Synchronized fun read(context: Context) = decode(CoreOverrides.extra(context, KEY))
     private fun write(context: Context, library: Library) {

@@ -12,9 +12,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.core.content.FileProvider
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -25,6 +23,7 @@ import com.miku.ray.databinding.ActivityLogcatBinding
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.extension.snackbarDefault
 import com.miku.ray.extension.snackbarSuccess
+import com.miku.ray.util.DiagnosticLogExport
 import com.miku.ray.util.Utils
 
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +80,14 @@ class LogcatActivity : BaseActivity(), SwipeRefreshLayout.OnRefreshListener {
 
     private fun shareLogcat() {
         lifecycleScope.launch(Dispatchers.IO) {
-            val logText = viewModel.getAll().joinToString("\n")
+            val now = Date()
+            val logText = DiagnosticLogExport.buildLogcatReport(
+                context = this@LogcatActivity,
+                chronologicalLines = viewModel.getAllUnfiltered().asReversed(),
+                activeFilter = viewModel.currentFilter(),
+                usedFallback = viewModel.usedFallback,
+                date = now,
+            )
 
             val result = try {
                 val shareDir = File(cacheDir, "shared_logs").apply {
@@ -90,8 +96,7 @@ class LogcatActivity : BaseActivity(), SwipeRefreshLayout.OnRefreshListener {
 
                 shareDir.listFiles()?.forEach { it.delete() }
 
-                val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-                val logFile = File(shareDir, "MikuRay_logcat_$timestamp.txt")
+                val logFile = File(shareDir, DiagnosticLogExport.logcatFileName(now))
                 logFile.writeText(logText, Charsets.UTF_8)
 
                 val uri = FileProvider.getUriForFile(

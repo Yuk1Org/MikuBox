@@ -2,7 +2,6 @@ package com.miku.ray.util
 
 import android.content.ClipData
 import android.content.Intent
-import android.os.Build
 import android.os.Process
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -10,9 +9,7 @@ import com.miku.ray.AngApplication
 import com.miku.ray.BuildConfig
 import com.miku.ray.R
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 /**
  * Ported from NekoBoxForAndroid's io.nekohasekai.sagernet.utils.CrashHandler.
@@ -58,28 +55,19 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
 
     private fun shareCrashLog(thread: Thread, throwable: Throwable) {
         val app = AngApplication.application
-
-        val report = buildString {
-            appendLine("MikuRay ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-            appendLine("Date: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())}")
-            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine()
-            appendLine("======= CRASH =======")
-            appendLine("Thread: $thread")
-            appendLine(throwable.stackTraceToString())
-            appendLine()
-            appendLine("======= RECENT LOG =======")
-            // InProcessLogBuffer.getAll() is newest-first; flip it back to
-            // chronological order for a readable report.
-            appendLine(InProcessLogBuffer.getAll().asReversed().joinToString("\n"))
-        }
+        val now = Date()
+        val report = DiagnosticLogExport.buildCrashReport(
+            context = app,
+            thread = thread,
+            throwable = throwable,
+            chronologicalLines = InProcessLogBuffer.getAllChronological(),
+            date = now,
+        )
 
         val shareDir = File(app.cacheDir, "shared_logs").apply { mkdirs() }
         shareDir.listFiles()?.forEach { it.delete() }
 
-        val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-        val logFile = File(shareDir, "MikuRay_crash_$timestamp.txt")
+        val logFile = File(shareDir, DiagnosticLogExport.crashFileName(now))
         logFile.writeText(report, Charsets.UTF_8)
 
         val uri = FileProvider.getUriForFile(app, "${BuildConfig.APPLICATION_ID}.cache", logFile)

@@ -398,8 +398,12 @@ class MikuVpnService : VpnService(), ServiceControl {
                 activeGroupName = profile?.groupId?.let { groupId ->
                     com.mikubox.mihomo.profile.ProfileGroups.list(this).firstOrNull { it.id == groupId }?.name
                 }
+                val startupAt = System.nanoTime()
                 val config = profile?.let { com.mikubox.mihomo.profile.ProfileRouting.apply(this, it) } ?: MihomoConfigStore.activeConfig(this)
                 require(config.isNotBlank()) { "Update the subscription before connecting" }
+                LogUtil.d(
+                    message = "[VPN] start begin gen=$request profileId=${profile?.id ?: "active"} configBytes=${config.toByteArray(Charsets.UTF_8).size}",
+                )
                 // The routing rules the core is about to be given come from this
                 // configuration, so the screen's list is refreshed against it —
                 // including the rules the user switched off there.
@@ -417,8 +421,12 @@ class MikuVpnService : VpnService(), ServiceControl {
                                 profileId = profile?.id,
                             ),
                         ).getOrThrow()
+                        val coreReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
+                        LogUtil.d(message = "[VPN] core prepared gen=$request elapsedMs=$coreReadyMs")
                         check(generation.get() == request) { "VPN startup cancelled" }
                         fd = establishTun() ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
+                        val tunReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
+                        LogUtil.d(message = "[VPN] tun established gen=$request fd=$fd elapsedMs=$tunReadyMs")
                         MihomoCore.attachTun(fd).getOrThrow()
                     }.onFailure { MihomoCore.stop() }
                 }
@@ -426,20 +434,23 @@ class MikuVpnService : VpnService(), ServiceControl {
                 descriptorClosed = true
                 if (startResult.isFailure) {
                     val failure = startResult.exceptionOrNull()
+                    val elapsedMs = (System.nanoTime() - startupAt) / 1_000_000L
                     // The message alone is not enough to place a Kotlin failure;
                     // keep the trace in the log for the diagnostics export.
-                    runCatching { failure?.let { LogUtil.e(message = "core start threw", throwable = it) } }
+                    runCatching { failure?.let { LogUtil.e(message = "[VPN] core start threw gen=$request elapsedMs=$elapsedMs", throwable = it) } }
                     if (generation.get() == request) reportStartFailure(failure?.message.orEmpty())
                     checkpointHandler.post { if (generation.get() == request) stopVpn() }
                     return@execute
                 }
                 // Native startup cannot be interrupted. Its result may already be obsolete.
                 if (generation.get() != request) {
+                    LogUtil.w(message = "[VPN] start superseded gen=$request currentGen=${generation.get()}")
                     CoreServiceRuntime.stop(this)
                     return@execute
                 }
                 com.mikubox.mihomo.core.MikuRayRoutingMode.onStarted(this, profile?.id)
                 MihomoTrafficStore.begin(profile)
+                val totalStartupMs = (System.nanoTime() - startupAt) / 1_000_000L
                 checkpointHandler.post {
                     if (generation.get() != request) return@post
                     checkpointHandler.removeCallbacks(startupTimeout)
@@ -458,8 +469,10 @@ class MikuVpnService : VpnService(), ServiceControl {
                     val address = AndroidVpnSettings.interfaceAddress(this@MikuVpnService)
                     LogUtil.i(
                         message =
-                        "tunnel up (fd=$fd, mtu=${AndroidVpnSettings.mtu(this@MikuVpnService)}" +
+                        "[VPN] tunnel up (gen=$request, elapsedMs=$totalStartupMs, fd=$fd" +
+                            ", mtu=${AndroidVpnSettings.mtu(this@MikuVpnService)}" +
                             ", addr=${address.ipv4Client}" +
+                            ", ipv6=${AndroidVpnSettings.ipv6Inbound(this@MikuVpnService)}" +
                             ", dns=${AndroidVpnSettings.tunDnsServers(this@MikuVpnService)}" +
                             ", bypassLan=${AndroidVpnSettings.bypassLan(this@MikuVpnService)}" +
                             "(${AndroidVpnSettings.bypassLanRaw(this@MikuVpnService)})" +

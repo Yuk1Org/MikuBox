@@ -100,13 +100,22 @@ object MihomoCore {
         overridesJson: String = "",
         homeName: String = "mihomo",
     ): Result<Unit> = runCatching {
+        val startedAt = System.nanoTime()
         val home = File(context.filesDir, homeName).apply { mkdirs() }
-        ensureGeodata(context, home)
+        val copied = ensureGeodata(context, home)
+        LogUtil.d(
+            message = "[Core] starting home=$homeName tunFd=$tunFd configBytes=${config.toByteArray(Charsets.UTF_8).size} " +
+                "dnsOverrideBytes=${dnsOverride.toByteArray(Charsets.UTF_8).size} " +
+                "overridesBytes=${overridesJson.toByteArray(Charsets.UTF_8).size} geodataCopied=$copied",
+        )
         if (nativeStart(config, home.absolutePath, tunFd, dnsOverride, overridesJson) != 0) {
             val detail = nativeLastError().ifBlank { context.getString(R.string.mihomo_start_failed) }
-            LogUtil.e(message = "core start failed: $detail")
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            LogUtil.e(message = "[Core] start failed elapsedMs=$elapsedMs: $detail")
             error(detail)
         }
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        LogUtil.i(message = "[Core] started home=$homeName tunFd=$tunFd elapsedMs=$elapsedMs")
     }
 
     /**
@@ -115,7 +124,8 @@ object MihomoCore {
      * the core aborts startup when they reference data it cannot load. Only
      * missing files are written so core-managed updates survive.
      */
-    private fun ensureGeodata(context: Context, home: File) {
+    private fun ensureGeodata(context: Context, home: File): Int {
+        var copied = 0
         for (name in GEODATA_FILES) {
             val target = File(home, name)
             if (target.exists()) continue
@@ -124,17 +134,38 @@ object MihomoCore {
                 context.assets.open(name).use { input ->
                     partial.outputStream().use { output -> input.copyTo(output) }
                 }
-                if (!partial.renameTo(target)) partial.delete()
-            }.onFailure { partial.delete() }
+                if (!partial.renameTo(target)) {
+                    partial.delete()
+                    LogUtil.w(message = "[Core] geodata rename failed file=$name")
+                } else {
+                    copied += 1
+                    LogUtil.d(message = "[Core] geodata restored file=$name bytes=${target.length()}")
+                }
+            }.onFailure { error ->
+                partial.delete()
+                LogUtil.w(message = "[Core] geodata restore failed file=$name: ${error.message}")
+            }
         }
+        return copied
     }
 
     fun stop() {
+        val startedAt = System.nanoTime()
         nativeStop()
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        LogUtil.d(message = "[Core] stopped elapsedMs=$elapsedMs")
     }
 
     fun attachTun(fd: Int): Result<Unit> = runCatching {
-        check(nativeAttachTun(fd) == 0) { nativeLastError() }
+        val startedAt = System.nanoTime()
+        val rc = nativeAttachTun(fd)
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        if (rc != 0) {
+            val detail = nativeLastError()
+            LogUtil.e(message = "[Core] attachTun failed fd=$fd elapsedMs=$elapsedMs: $detail")
+            error(detail)
+        }
+        LogUtil.i(message = "[Core] attachTun ok fd=$fd elapsedMs=$elapsedMs")
     }
 
     fun version(): String = nativeVersion()

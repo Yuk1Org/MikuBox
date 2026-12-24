@@ -142,19 +142,37 @@ object MihomoSubscriptionUpdater {
             )
         }
         val url = requireNotNull(profile.subscriptionUrl)
+        val safeEndpoint = runCatching {
+            val parsed = URL(url)
+            "${parsed.protocol}://${parsed.host}"
+        }.getOrDefault("invalid-url")
         val routeThroughProxy = profile.updateThroughProxy &&
             (profile.config.isNotBlank() || VpnController.isRunning)
+        val startedAt = System.nanoTime()
+        LogUtil.d(message = "[Sub] update begin id=${profile.id} endpoint=$safeEndpoint throughProxy=$routeThroughProxy")
         // A first download cannot depend on the configuration it is downloading.
         // Preserve the preference: only an empty subscription may bootstrap directly.
-        val body = fetch(context, url, routeThroughProxy)
-        val config = MihomoSubscriptionDecoder.toMihomoConfig(context, body)
-        val previous = proxyNames(profile.config)
-        val current = proxyNames(config)
-        MihomoProfileStore.updateSubscription(context, profile, config)
-        return UpdateResult(
-            added = current.filterNot(previous::contains),
-            deleted = previous.filterNot(current::contains),
-        )
+        return try {
+            val body = fetch(context, url, routeThroughProxy)
+            val config = MihomoSubscriptionDecoder.toMihomoConfig(context, body)
+            val previous = proxyNames(profile.config)
+            val current = proxyNames(config)
+            MihomoProfileStore.updateSubscription(context, profile, config)
+            val added = current.filterNot(previous::contains)
+            val deleted = previous.filterNot(current::contains)
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            LogUtil.i(
+                message = "[Sub] update ok id=${profile.id} bodyBytes=${body.toByteArray(Charsets.UTF_8).size} " +
+                    "proxies=${current.size} added=${added.size} deleted=${deleted.size} elapsedMs=$elapsedMs",
+            )
+            UpdateResult(added = added, deleted = deleted)
+        } catch (error: Exception) {
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            LogUtil.w(
+                message = "[Sub] update failed id=${profile.id} endpoint=$safeEndpoint elapsedMs=$elapsedMs: ${error.javaClass.simpleName}: ${error.message}",
+            )
+            throw error
+        }
     }
 
     /** Extracts named proxy entries from the top-level Mihomo YAML proxy list. */

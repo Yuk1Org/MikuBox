@@ -188,9 +188,13 @@ object VpnController {
                 // setting anyway, so a replay would only bounce the tunnel.
                 MikuVpnService.starting -> {
                     pendingRestartWhenConnected = true
+                    LogUtil.d(message = "[VPN] restart queued until tunnel connect completes")
                     false
                 }
-                else -> false
+                else -> {
+                    LogUtil.d(message = "[VPN] restart ignored (running=false starting=false)")
+                    false
+                }
             }
         }
         if (!shouldSchedule) return
@@ -201,7 +205,11 @@ object VpnController {
                 if (pendingRestart !== request) return@Runnable
                 pendingRestart = null
             }
-            if (!MikuVpnService.running) return@Runnable
+            if (!MikuVpnService.running) {
+                LogUtil.d(message = "[VPN] debounced restart dropped (running=false)")
+                return@Runnable
+            }
+            LogUtil.d(message = "[VPN] dispatching debounced restart")
             runCatching {
                 app.startService(
                     // The full, package-qualified action: the service matches

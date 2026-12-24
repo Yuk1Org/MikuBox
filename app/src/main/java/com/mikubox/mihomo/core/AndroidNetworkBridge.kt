@@ -31,13 +31,23 @@ object AndroidNetworkBridge {
             if (network != underlying) {
                 underlying = network
                 vpn?.setUnderlyingNetworks(network?.let { arrayOf(it) } ?: emptyArray())
-                com.miku.ray.util.LogUtil.i(message = "VPN underlying network: $network")
+                val caps = network?.let(cm::getNetworkCapabilities)
+                val transports = buildList {
+                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("ethernet")
+                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("wifi")
+                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("cellular")
+                }.joinToString(",").ifEmpty { "none" }
+                val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ?: false
+                com.miku.ray.util.LogUtil.i(
+                    message = "[Net] underlying network=$network transports=$transports validated=$validated",
+                )
             }
             val servers = (properties ?: network?.let(cm::getLinkProperties))?.dnsServers.orEmpty()
                 .mapNotNull { it.hostAddress }.distinct()
             if (servers != lastDns) {
                 MihomoCore.updateSystemDns(servers)
                 lastDns = servers
+                com.miku.ray.util.LogUtil.d(message = "[Net] system DNS updated count=${servers.size}")
             }
         }
         fun fallback(lost: Network? = null): Network? {

@@ -7,7 +7,7 @@ import java.util.Locale
 
 object LogUtil {
 
-    const val TAG_CORE = "XrayCore"
+    const val TAG_CORE = "MihomoCore"
 
     private const val DEFAULT_LEVEL = "warning"
     private const val CACHE_UNSET = Int.MIN_VALUE
@@ -37,7 +37,24 @@ object LogUtil {
 
     @Suppress("unused")
     fun refreshLogLevel() {
-        cachedMinPriority = parsePriority(readPersistedLevel())
+        val next = parsePriority(readPersistedLevel())
+        val previous = cachedMinPriority
+        cachedMinPriority = next
+        if (previous != CACHE_UNSET && previous != next) {
+            i(message = "[Log] level changed: ${priorityName(previous)} -> ${priorityName(next)}")
+        }
+    }
+
+    fun currentLevelName(): String = priorityName(minPriority())
+
+    private fun priorityName(priority: Int): String = when (priority) {
+        LogPriority.VERBOSE -> "verbose"
+        LogPriority.DEBUG -> "debug"
+        LogPriority.INFO -> "info"
+        LogPriority.WARN -> "warning"
+        LogPriority.ERROR -> "error"
+        Int.MAX_VALUE -> "none"
+        else -> DEFAULT_LEVEL
     }
 
     private fun minPriority(): Int {

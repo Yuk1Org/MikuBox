@@ -7,7 +7,7 @@ import java.util.LinkedList
 import java.util.Locale
 
 object InProcessLogBuffer {
-    private const val MAX_LINES = 2000
+    private const val MAX_LINES = 5000
 
     private val buffer: LinkedList<String> = LinkedList()
     private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
@@ -28,6 +28,9 @@ object InProcessLogBuffer {
 
     @Synchronized
     fun getAll(): List<String> = buffer.toList().reversed()
+
+    @Synchronized
+    fun getAllChronological(): List<String> = buffer.toList()
 
     @Synchronized
     fun clear() = buffer.clear()

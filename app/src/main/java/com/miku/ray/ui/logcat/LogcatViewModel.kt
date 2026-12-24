@@ -39,7 +39,11 @@ class LogcatViewModel : ViewModel() {
 
     fun getAll(): List<String> = _logs.value
 
-    private val ownTags = setOf(ANG_PACKAGE, LogUtil.TAG_CORE)
+    fun getAllUnfiltered(): List<String> = logsetsAll.toList()
+
+    fun currentFilter(): String = currentFilter
+
+    private val ownTags = setOf(ANG_PACKAGE, AppConfig.TAG, LogUtil.TAG_CORE)
 
     fun loadLogcat() {
         val bufferLines = InProcessLogBuffer.getAll()
@@ -71,7 +75,7 @@ class LogcatViewModel : ViewModel() {
         return try {
             val process = ProcessBuilder(
                 "logcat", "-d", "-v", "time",
-                "-s", "GoLog,${LogUtil.TAG_CORE},$ANG_PACKAGE,$CORE_TAG,AndroidRuntime,System.err,VpnService"
+                "-s", "GoLog,${LogUtil.TAG_CORE},$ANG_PACKAGE,${AppConfig.TAG},$CORE_TAG,AndroidRuntime,System.err,VpnService"
             )
             .redirectErrorStream(true)
             .start()

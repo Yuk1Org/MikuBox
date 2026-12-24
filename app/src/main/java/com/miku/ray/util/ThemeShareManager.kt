@@ -405,10 +405,14 @@ object ThemeShareManager {
     @Throws(IOException::class)
     private fun validateAssets(context: Context, assets: JSONArray): List<ValidatedAsset> {
         val validated = ArrayList<ValidatedAsset>(assets.length())
+        val seenIds = HashSet<String>()
         for (index in 0 until assets.length()) {
             val asset = assets.optJSONObject(index) ?: throw IOException("The theme asset at index $index is invalid.")
             val id = asset.optString("id")
             if (id !in (bannerAssets + soundAssets).map(AssetSpec::id) && id != "customFont") continue
+            if (!seenIds.add(id)) {
+                throw IOException("The theme contains duplicate asset '$id'.")
+            }
             val bytes = decodeAsset(asset) ?: run {
                 throw IOException("The theme asset '$id' is corrupt or exceeds the size limit.")
             }

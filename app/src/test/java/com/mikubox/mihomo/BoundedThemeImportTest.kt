@@ -495,4 +495,37 @@ class BoundedThemeImportTest {
         assertTrue(newFont.isFile)
         assertTrue(newFont.readBytes().contentEquals(realFont))
     }
+
+    @Test
+    fun duplicateAssetIdsAreRejectedWithoutMutatingExistingAssets() {
+        val (banner, sound, font) = seedExistingAssets()
+        val document = JSONObject().apply {
+            put("format", "mikuray-ui-theme")
+            put("version", 1)
+            put("settings", JSONObject())
+            put(
+                "assets",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("id", "homeBanner")
+                        put("fileName", "first.png")
+                        put("base64", Base64.encodeToString("first".toByteArray(), Base64.NO_WRAP))
+                    })
+                    put(JSONObject().apply {
+                        put("id", "homeBanner")
+                        put("fileName", "second.png")
+                        put("base64", Base64.encodeToString("second".toByteArray(), Base64.NO_WRAP))
+                    })
+                },
+            )
+        }
+        val uri = registerTheme("/duplicate-id.mikutheme", document.toString().toByteArray(Charsets.UTF_8))
+
+        val result = ThemeShareManager.importFrom(context, uri)
+
+        assertTrue("Duplicate asset ID must fail import, got $result", result is ThemeShareManager.ImportResult.Error)
+        assertTrue("Existing banner must remain intact", banner.exists())
+        assertTrue("Existing sound must remain intact", sound.exists())
+        assertTrue("Existing font must remain intact", font.exists())
+    }
 }

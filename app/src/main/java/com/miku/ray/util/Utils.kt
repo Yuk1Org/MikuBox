@@ -33,7 +33,7 @@ object Utils {
 
     private val IPV4_REGEX =
     Regex("^([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\\.([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\\.([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\\.([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])$")
-    private val IPV6_REGEX = Regex("^((?:[0-9A-Fa-f]{1,4}))?((?::[0-9A-Fa-f]{1,4}))*::((?:[0-9A-Fa-f]{1,4}))?((?::[0-9A-Fa-f]{1,4}))*|((?:[0-9A-Fa-f]{1,4}))((?::[0-9A-Fa-f]{1,4})){7}$")
+    private val HEX_GROUP_REGEX = Regex("^[0-9A-Fa-f]{1,4}$")
 
     fun getEditable(text: String?): Editable {
         return Editable.Factory.getInstance().newEditable(text.orEmpty())
@@ -50,7 +50,7 @@ object Utils {
     fun getClipboard(context: Context): String {
         return try {
             val cmb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cmb.primaryClip?.getItemAt(0)?.text.toString()
+            cmb.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to get clipboard content", e)
             ""
@@ -161,10 +161,25 @@ object Utils {
         var addr = value
         if (addr.startsWith("[")) {
             val closingBracket = addr.lastIndexOf(']')
-            if (closingBracket <= 1) return false
+            if (closingBracket <= 1 || closingBracket != addr.lastIndex) return false
             addr = addr.substring(1, closingBracket)
         }
-        return IPV6_REGEX.matches(addr)
+        if (addr.isEmpty() || addr.contains(":::")) return false
+        val compressed = addr.split("::")
+        return when (compressed.size) {
+            1 -> {
+                val groups = compressed[0].split(':')
+                groups.size == 8 && groups.all { HEX_GROUP_REGEX.matches(it) }
+            }
+            2 -> {
+                val left = if (compressed[0].isEmpty()) emptyList() else compressed[0].split(':')
+                val right = if (compressed[1].isEmpty()) emptyList() else compressed[1].split(':')
+                left.size + right.size <= 7 &&
+                    left.all { HEX_GROUP_REGEX.matches(it) } &&
+                    right.all { HEX_GROUP_REGEX.matches(it) }
+            }
+            else -> false
+        }
     }
 
     fun isCoreDNSAddress(s: String): Boolean {

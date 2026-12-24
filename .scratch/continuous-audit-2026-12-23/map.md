@@ -81,3 +81,4 @@
 - [x] [63](issues/63-script-editor-length-limit.md)
 - [x] [64](issues/64-user-asset-case-insensitive-builtin.md)
 - [x] [65](issues/65-utils-sub-url-loopback-check.md)
+- [x] [66](issues/66-utils-ipv6-and-clipboard.md)

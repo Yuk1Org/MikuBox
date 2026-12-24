@@ -23,7 +23,8 @@ import java.io.File
 
 object MikuRayGroupFileManager {
 
-    const val FILE_EXTENSION = ".mikuray"
+    const val FILE_EXTENSION = ".mikubox"
+    const val LEGACY_FILE_EXTENSION = ".mikuray"
 
     fun buildGroupExportPayload(subscriptionId: String, groupName: String): MikuRayExportPayload? {
         val impl = MikuProfiles.impl ?: return buildLegacyGroupExportPayload(subscriptionId, groupName)
@@ -120,7 +121,7 @@ object MikuRayGroupFileManager {
     fun decryptPayloadFromFile(bytes: ByteArray, password: String): MikuRayExportPayload {
         val json = MikuRayFileCrypto.decrypt(bytes, password)
         return JsonUtil.fromJsonSafe(json, MikuRayExportPayload::class.java)
-        ?: throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikuray payload")
+        ?: throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikubox payload")
     }
 
     fun importPayload(payload: MikuRayExportPayload, targetSubscriptionId: String): Int {
@@ -255,7 +256,7 @@ object MikuRayGroupFileManager {
     }
 
     fun sanitizeFileName(name: String): String {
-        val cleaned = name.trim().ifEmpty { "MikuRay" }
+        val cleaned = name.trim().ifEmpty { "MikuBox" }
         return cleaned.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
     }
 }

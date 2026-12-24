@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="test_build_info_title">Build pengujian</string>
-    <string name="test_build_info_message">Ini adalah build pengujian MikuRay. Kalau menemukan bug, kabari owner atau laporkan di Telegram grup dengan men-tag owner.\n\nTelegram channel: %1$s</string>
+    <string name="test_build_info_message">Ini adalah build pengujian MikuBox. Kalau menemukan bug, kabari owner atau laporkan di Telegram grup dengan men-tag owner.\n\nTelegram channel: %1$s</string>
     <string name="test_build_info_channel">@uwuowoumuchannel</string>
     <string name="test_build_info_dont_show_again">Jangan tampilkan lagi</string>
     <string name="app_widget_name">Tombol Switch</string>
@@ -567,13 +567,13 @@ Nama Paket — cuma bisa kalo kamu pake Xray TUN, routeOnly aktif, dan Android 1
 
     <string name="title_export_group_file">Ekspor/bagikan grup sebagai file</string>
     <string name="title_import_mikuray_count">%d konfig berhasil diimpor</string>
-    <string name="title_import_mikuray_error">Gagal impor file .mikuray</string>
-    <string name="title_import_mikuray_wrong_password">Password salah atau file .mikuray rusak</string>
+    <string name="title_import_mikuray_error">Gagal impor file .mikubox / .mikuray</string>
+    <string name="title_import_mikuray_wrong_password">Password salah atau file .mikubox / .mikuray rusak</string>
 
     <string name="mikuray_password_export_title">Bikin password</string>
-    <string name="mikuray_password_export_desc">Password ini bakal dipakai buat enkripsi file .mikuray-nya. Kamu butuh password yang sama buat impor filenya lagi, jadi jangan sampai lupa.</string>
+    <string name="mikuray_password_export_desc">Password ini bakal dipakai buat enkripsi file .mikubox-nya. Kamu butuh password yang sama buat impor filenya lagi, jadi jangan sampai lupa.</string>
     <string name="mikuray_password_import_title">Masukkan password</string>
-    <string name="mikuray_password_import_desc">File .mikuray ini terenkripsi. Masukkan password yang dipakai waktu ngeekspor filenya.</string>
+    <string name="mikuray_password_import_desc">File .mikubox / .mikuray ini terenkripsi. Masukkan password yang dipakai waktu ngeekspor filenya.</string>
     <string name="mikuray_password_confirm_button">Lanjut</string>
     <string name="mikuray_password_hint">Password</string>
     <string name="mikuray_password_confirm_hint">Konfirmasi password</string>

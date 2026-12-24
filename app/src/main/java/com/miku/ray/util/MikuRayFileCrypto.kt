@@ -52,36 +52,36 @@ object MikuRayFileCrypto {
             buffer.put(cipherText)
             return buffer.array()
         } catch (e: Exception) {
-            throw MikuRayCryptoException("Failed to encrypt .mikuray payload", e)
+            throw MikuRayCryptoException("Failed to encrypt .mikubox payload", e)
         }
     }
 
     fun decrypt(fileBytes: ByteArray, password: String): String {
         try {
             if (!isMikuRayFile(fileBytes)) {
-                throw MikuRayCryptoException("Not a valid .mikuray file")
+                throw MikuRayCryptoException("Not a valid .mikubox/.mikuray file")
             }
             val buffer = ByteBuffer.wrap(fileBytes).order(ByteOrder.BIG_ENDIAN)
             buffer.position(MAGIC.size)
 
             if (buffer.remaining() < 2) {
-                throw MikuRayCryptoException("Truncated .mikuray file header")
+                throw MikuRayCryptoException("Truncated .mikubox/.mikuray file header")
             }
 
             val version = buffer.get()
             if (version != VERSION) {
-                throw MikuRayCryptoException("Unsupported .mikuray file version: $version")
+                throw MikuRayCryptoException("Unsupported .mikubox/.mikuray file version: $version")
             }
 
             val saltLength = buffer.get().toInt() and 0xFF
             if (saltLength !in 1..MAX_HEADER_FIELD_LENGTH || buffer.remaining() <= saltLength) {
-                throw MikuRayCryptoException("Invalid .mikuray salt length in header: $saltLength")
+                throw MikuRayCryptoException("Invalid .mikubox/.mikuray salt length in header: $saltLength")
             }
             val salt = ByteArray(saltLength).also { buffer.get(it) }
 
             val ivLength = buffer.get().toInt() and 0xFF
             if (ivLength !in 1..MAX_HEADER_FIELD_LENGTH || buffer.remaining() <= ivLength) {
-                throw MikuRayCryptoException("Invalid .mikuray IV length in header: $ivLength")
+                throw MikuRayCryptoException("Invalid .mikubox/.mikuray IV length in header: $ivLength")
             }
             val iv = ByteArray(ivLength).also { buffer.get(it) }
 
@@ -96,7 +96,7 @@ object MikuRayFileCrypto {
             throw e
         } catch (e: Exception) {
 
-            throw MikuRayCryptoException("Failed to decrypt .mikuray file (wrong password or corrupted file)", e)
+            throw MikuRayCryptoException("Failed to decrypt .mikubox/.mikuray file (wrong password or corrupted file)", e)
         }
     }
 

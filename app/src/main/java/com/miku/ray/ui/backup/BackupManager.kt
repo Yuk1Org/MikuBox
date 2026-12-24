@@ -203,7 +203,7 @@ object BackupManager {
     private fun importFromJson(context: Context, rawJson: String): ImportResult {
         val document = JSONObject(rawJson)
         if (document.optString("format") != FORMAT || document.optInt("version") != FORMAT_VERSION) {
-            return ImportResult.Error("This file is not a supported MikuRay backup.")
+            return ImportResult.Error("This file is not a supported MikuBox backup.")
         }
 
         val nativeBackup = document.optString("mihomo").takeIf { it.isNotBlank() }

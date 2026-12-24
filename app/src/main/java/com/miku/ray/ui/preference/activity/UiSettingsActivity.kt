@@ -166,7 +166,7 @@ class UiSettingsActivity : BaseActivity() {
         .joinToString("")
         .trim()
         .trim('.')
-        .ifBlank { "MikuRay-theme" }
+        .ifBlank { "MikuBox-theme" }
 
         return "$baseName$extension"
     }

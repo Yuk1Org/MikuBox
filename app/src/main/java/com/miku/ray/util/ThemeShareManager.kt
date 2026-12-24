@@ -193,7 +193,7 @@ object ThemeShareManager {
 
             val document = JSONObject(rawJson)
             if (document.optString("format") != FORMAT || document.optInt("version") != FORMAT_VERSION) {
-                return ImportResult.Error("This file is not a supported MikuRay theme.")
+                return ImportResult.Error("This file is not a supported MikuBox theme.")
             }
 
             val validatedAssets = validateAssets(context, document.optJSONArray("assets") ?: JSONArray())

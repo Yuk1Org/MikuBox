@@ -1906,7 +1906,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                         shareMikuRayFile(file)
                     }
                 } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Failed to export .mikuray file", e)
+                    LogUtil.e(AppConfig.TAG, "Failed to export .mikubox file", e)
                     withContext(Dispatchers.Main) {
                         hideLoading()
                         snackbarError(
@@ -1932,7 +1932,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                 )
             )
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to share .mikuray file", e)
+            LogUtil.e(AppConfig.TAG, "Failed to share .mikubox file", e)
             snackbarError(getString(R.string.title_export_group_file), title = getString(R.string.title_alerter_error))
         }
     }
@@ -1966,7 +1966,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                         }
                     }
                 } catch (e: MikuRayFileCrypto.MikuRayCryptoException) {
-                    LogUtil.e(AppConfig.TAG, "Failed to decrypt .mikuray file", e)
+                    LogUtil.e(AppConfig.TAG, "Failed to decrypt .mikubox/.mikuray file", e)
                     withContext(Dispatchers.Main) {
                         hideLoading()
                         snackbarError(
@@ -1975,7 +1975,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                         )
                     }
                 } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Failed to import .mikuray file", e)
+                    LogUtil.e(AppConfig.TAG, "Failed to import .mikubox/.mikuray file", e)
                     withContext(Dispatchers.Main) {
                         hideLoading()
                         snackbarError(

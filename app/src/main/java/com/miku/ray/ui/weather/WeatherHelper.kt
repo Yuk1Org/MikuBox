@@ -600,7 +600,7 @@ object WeatherHelper {
     fun getBody(url: String, httpClient: OkHttpClient): String? {
         val req = Request.Builder()
         .url(url)
-        .header("User-Agent", "MikuRay/${BuildConfig.VERSION_NAME} (Android)")
+        .header("User-Agent", "MikuBox/${BuildConfig.VERSION_NAME} (Android)")
         .header("Accept", "application/json")
         .build()
         return httpClient.newCall(req).execute().use { resp ->

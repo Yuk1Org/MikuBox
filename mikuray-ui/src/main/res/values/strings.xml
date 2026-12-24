@@ -10,7 +10,7 @@
     <string name="uwu_welcome_page1_desc" translatable="false">Free and open source V2Ray/Xray client for Android.</string>
     <string name="uwu_welcome_page2_desc" translatable="false">Supports VLESS, VMess, Trojan, Shadowsocks, and more.</string>
     <string name="test_build_info_title">Test build</string>
-    <string name="test_build_info_message">This is a test build of MikuRay. If you find a bug, please notify the owner or report it in the Telegram group by tagging the owner.\n\nTelegram channel: %1$s</string>
+    <string name="test_build_info_message">This is a test build of MikuBox. If you find a bug, please notify the owner or report it in the Telegram group by tagging the owner.\n\nTelegram channel: %1$s</string>
     <string name="test_build_info_channel">@uwuowoumuchannel</string>
     <string name="test_build_info_dont_show_again">Don’t show again</string>
     <string name="app_widget_name">Switch</string>
@@ -622,13 +622,13 @@ Package Name — only supported when using Xray TUN, routeOnly enabled, and Andr
 
     <string name="title_export_group_file">Export/share group as file</string>
     <string name="title_import_mikuray_count">Imported %d configs</string>
-    <string name="title_import_mikuray_error">Failed to import .mikuray file</string>
-    <string name="title_import_mikuray_wrong_password">Wrong password or corrupted .mikuray file</string>
+    <string name="title_import_mikuray_error">Failed to import .mikubox / .mikuray file</string>
+    <string name="title_import_mikuray_wrong_password">Wrong password or corrupted .mikubox / .mikuray file</string>
 
     <string name="mikuray_password_export_title">Set a password</string>
-    <string name="mikuray_password_export_desc">This password will encrypt the .mikuray file. You\'ll need it again to import the file, so don\'t lose it.</string>
+    <string name="mikuray_password_export_desc">This password will encrypt the .mikubox file. You\'ll need it again to import the file, so don\'t lose it.</string>
     <string name="mikuray_password_import_title">Enter password</string>
-    <string name="mikuray_password_import_desc">This .mikuray file is encrypted. Enter the password used when it was exported.</string>
+    <string name="mikuray_password_import_desc">This .mikubox / .mikuray file is encrypted. Enter the password used when it was exported.</string>
     <string name="mikuray_password_confirm_button">Continue</string>
     <string name="mikuray_password_hint">Password</string>
     <string name="mikuray_password_confirm_hint">Confirm password</string>

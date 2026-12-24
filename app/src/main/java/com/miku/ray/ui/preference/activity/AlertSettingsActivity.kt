@@ -143,28 +143,34 @@ class AlertSettingsActivity : BaseActivity() {
                         ?.takeIf { it.isNotBlank() } ?: "sound.m4a"
                         val extension = name.substringAfterLast('.', "m4a").lowercase()
                         val destination = File(directory, "$fileNamePrefix${System.currentTimeMillis()}.$extension")
-                        requireContext().contentResolver.openInputStream(sourceUri)?.use { input ->
-                            destination.outputStream().use { output ->
-                                ManagedAssetFiles.copyBounded(
-                                    input,
-                                    output,
-                                    ManagedAssetFiles.MAX_SOUND_BYTES,
-                                    "Sound",
-                                )
-                            }
-                        } ?: error("Unable to read audio")
-                        val savedUri = Uri.fromFile(destination)
-                        val mediaPlayer = MediaPlayer()
+                        val staged = File(directory, ".$fileNamePrefix${System.nanoTime()}.tmp.$extension")
                         try {
-                            mediaPlayer.setDataSource(requireContext(), savedUri)
-                            mediaPlayer.prepare()
+                            requireContext().contentResolver.openInputStream(sourceUri)?.use { input ->
+                                staged.outputStream().use { output ->
+                                    ManagedAssetFiles.copyBounded(
+                                        input,
+                                        output,
+                                        ManagedAssetFiles.MAX_SOUND_BYTES,
+                                        "Sound",
+                                    )
+                                }
+                            } ?: error("Unable to read audio")
+                            val mediaPlayer = MediaPlayer()
+                            try {
+                                mediaPlayer.setDataSource(requireContext(), Uri.fromFile(staged))
+                                mediaPlayer.prepare()
+                            } finally {
+                                mediaPlayer.release()
+                            }
+                            if (!staged.renameTo(destination)) {
+                                error("Failed to finalize sound file")
+                            }
+                            Uri.fromFile(destination)
                         } catch (error: Exception) {
+                            staged.delete()
                             destination.delete()
                             throw error
-                        } finally {
-                            mediaPlayer.release()
                         }
-                        savedUri
                     }.getOrNull()
                 }
                 if (savedUri == null) {

@@ -3,6 +3,7 @@ package com.mikubox.mihomo
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import com.miku.ray.AppConfig
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.ui.preference.activity.AboutUpdateActivity
@@ -187,7 +188,11 @@ class BoundedAssetImportTest {
         val method = fragment.javaClass.getDeclaredMethod("saveCustomBannerCharacter", Uri::class.java)
             .apply { isAccessible = true }
 
-        val saved = runCatching { method.invoke(fragment, uri) as? String }.getOrNull()
+        val saved = try {
+            method.invoke(fragment, uri) as? String
+        } catch (error: java.lang.reflect.InvocationTargetException) {
+            throw error.cause ?: error
+        }
 
         assertTrue("Oversized custom character must be rejected", saved == null)
         assertTrue("Previous custom character must survive", existing.isFile)
@@ -218,9 +223,19 @@ class BoundedAssetImportTest {
             String::class.java,
         ).apply { isAccessible = true }
 
+        org.robolectric.shadows.ShadowToast.reset()
         method.invoke(fragment, uri, AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI, "connect_sound_")
-        waitUntil { counter.get() > 0L && soundDir.listFiles()?.size == 1 }
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            counter.get() > 0L &&
+                latestToastText() == activity.getString(R.string.custom_sound_invalid)
+        }
 
+        assertEquals(
+            "Only the existing sound must remain (no orphaned partial file)",
+            listOf(existing.name),
+            soundDir.listFiles()?.map { it.name }.orEmpty(),
+        )
         assertTrue("Existing sound must survive", existing.isFile)
         assertEquals("old-sound", existing.readText())
         assertEquals(
@@ -231,12 +246,28 @@ class BoundedAssetImportTest {
         assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
     }
 
+    private fun latestToastText(): String? {
+        val raw = org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+        if (!raw.isNullOrEmpty()) return raw
+        val toastView = org.robolectric.shadows.ShadowToast.getLatestToast()?.view ?: return null
+        val texts = mutableListOf<String>()
+        fun collect(view: android.view.View) {
+            if (view is android.widget.TextView && !view.text.isNullOrBlank()) texts.add(view.text.toString())
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) collect(view.getChildAt(i))
+            }
+        }
+        collect(toastView)
+        return texts.joinToString(" ").takeIf { it.isNotBlank() }
+    }
+
     private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20L)
         }
+        throw AssertionError("Timed out after ${timeoutMs}ms waiting for condition")
     }
 
     @Test

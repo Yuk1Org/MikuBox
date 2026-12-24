@@ -264,6 +264,50 @@
             runs.
         -->
 
+        <!-- Home-screen widgets: exported only for system AppWidgetHost updates;
+             internal toggle/state/refresh broadcasts stay on non-exported receivers. -->
+        <receiver
+            android:name="com.miku.ray.receiver.WidgetProvider"
+            android:exported="true"
+            android:label="@string/app_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/app_widget_provider" />
+        </receiver>
+
+        <receiver
+            android:name="com.miku.ray.receiver.WidgetProvider$InternalReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="${applicationId}.action.activity" />
+                <action android:name="${applicationId}.action.widget.click" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.miku.ray.receiver.TrafficDetailWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_widget_traffic_detail_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/app_widget_traffic_detail_provider" />
+        </receiver>
+
+        <receiver
+            android:name="com.miku.ray.receiver.TrafficDetailWidgetProvider$InternalReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="${applicationId}.action.activity" />
+                <action android:name="${applicationId}.action.traffic_widget_refresh" />
+            </intent-filter>
+        </receiver>
+
         <!--
             The vendored application class initialises WorkManager itself (that is
             how MikuRay configures its background process), so the automatic

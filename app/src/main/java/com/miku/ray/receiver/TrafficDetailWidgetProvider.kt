@@ -3,6 +3,7 @@ package com.miku.ray.receiver
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -55,13 +56,21 @@ class TrafficDetailWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Exported solely for system AppWidgetHost broadcasts (APPWIDGET_UPDATE, etc.).
+        // Internal refresh/state broadcasts are delivered to non-exported InternalReceiver.
         super.onReceive(context, intent)
-        when (intent.action) {
-            AppConfig.BROADCAST_ACTION_TRAFFIC_WIDGET_REFRESH -> updateAll(context)
-            AppConfig.BROADCAST_ACTION_ACTIVITY -> {
-                val key = intent.getIntExtra("key", 0)
-                if (key == AppConfig.MSG_TRAFFIC_UPDATED || key in SERVICE_STATE_MESSAGES) {
-                    updateAll(context)
+    }
+
+    class InternalReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                AppConfig.BROADCAST_ACTION_TRAFFIC_WIDGET_REFRESH ->
+                    TrafficDetailWidgetProvider().updateAll(context)
+                AppConfig.BROADCAST_ACTION_ACTIVITY -> {
+                    val key = intent.getIntExtra("key", 0)
+                    if (key == AppConfig.MSG_TRAFFIC_UPDATED || key in SERVICE_STATE_MESSAGES) {
+                        TrafficDetailWidgetProvider().updateAll(context)
+                    }
                 }
             }
         }

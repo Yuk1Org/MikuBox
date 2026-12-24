@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.miku.ray.AppConfig
-import com.miku.ray.handler.SubscriptionUpdater
 import com.miku.ray.util.LogUtil
 
 /**
@@ -22,6 +21,23 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_MY_PACKAGE_REPLACED) return
 
         LogUtil.i(AppConfig.TAG, "BootReceiver: app updated, refreshing subscription schedule")
-        SubscriptionUpdater.sync(context)
+        val handler = onPackageReplaced
+        if (handler != null) {
+            handler(context)
+        } else {
+            // Fallback for test/non-MikuApp processes where MikuApp.onCreate has not wired the hook.
+            runCatching {
+                val clazz = Class.forName("com.mikubox.mihomo.profile.MihomoSubscriptionUpdater")
+                val instance = clazz.getField("INSTANCE").get(null)
+                clazz.getMethod("reconfigure", Context::class.java).invoke(instance, context)
+            }.onFailure { error ->
+                LogUtil.w(AppConfig.TAG, "BootReceiver: failed to reconfigure subscriptions: ${error.message}")
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        var onPackageReplaced: ((Context) -> Unit)? = null
     }
 }

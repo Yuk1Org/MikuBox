@@ -27,6 +27,9 @@ class MikuApp : com.miku.ray.AngApplication() {
         // The vendored subscription screens read and write this app's profiles
         // through the same seam.
         com.miku.ray.MikuSubscriptions.install(com.mikubox.mihomo.core.MikuRaySubscriptions)
+        com.miku.ray.receiver.BootReceiver.onPackageReplaced = { ctx ->
+            com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.reconfigure(ctx)
+        }
         com.miku.ray.MikuProfiles.install(com.mikubox.mihomo.core.MikuRayProfiles)
         com.miku.ray.MikuRouting.impl = com.mikubox.mihomo.core.MikuRayRoutingMode
         com.miku.ray.MikuSettings.impl = object : com.miku.ray.MikuSettings.Impl {
@@ -106,6 +109,7 @@ class MikuApp : com.miku.ray.AngApplication() {
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+        super.onActivityCreated(activity, savedInstanceState)
         // The palette is MikuRay's business: its own base activity applies the
         // chosen family, dynamic colour or custom seed. This app used to theme
         // every activity from its own manager first, and the two of them fought
@@ -120,11 +124,4 @@ class MikuApp : com.miku.ray.AngApplication() {
             com.miku.ray.util.CustomFontManager.applyToViewTree(typeface, activity.window.decorView)
         }
     }
-
-    override fun onActivityStarted(activity: Activity) = Unit
-    override fun onActivityResumed(activity: Activity) = Unit
-    override fun onActivityPaused(activity: Activity) = Unit
-    override fun onActivityStopped(activity: Activity) = Unit
-    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-    override fun onActivityDestroyed(activity: Activity) = Unit
 }

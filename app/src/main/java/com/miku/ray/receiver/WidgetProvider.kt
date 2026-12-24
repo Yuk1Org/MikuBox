@@ -4,6 +4,7 @@ import com.miku.ray.remixicon.R as RemixR
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -66,7 +67,7 @@ class WidgetProvider : AppWidgetProvider() {
         )
         remoteViews.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent)
 
-        val toggleIntent = Intent(context, WidgetProvider::class.java).apply {
+        val toggleIntent = Intent(context, InternalReceiver::class.java).apply {
             action = AppConfig.BROADCAST_ACTION_WIDGET_CLICK
         }
         val togglePendingIntent = PendingIntent.getBroadcast(
@@ -157,22 +158,31 @@ class WidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Exported solely for system AppWidgetHost broadcasts (APPWIDGET_UPDATE, etc.).
+        // Internal toggle/state broadcasts are delivered to non-exported InternalReceiver
+        // so third-party apps cannot toggle the VPN or spoof widget state.
         super.onReceive(context, intent)
-        if (AppConfig.BROADCAST_ACTION_WIDGET_CLICK == intent.action) {
-            if (CoreServiceManager.isRunning()) {
-                LauncherManager.stopService(context)
-            } else {
-                LauncherManager.startServiceFromToggle(context)
-            }
-        } else if (AppConfig.BROADCAST_ACTION_ACTIVITY == intent.action) {
-            AppWidgetManager.getInstance(context)?.let { manager ->
-                val isRunning = when (intent.getIntExtra("key", 0)) {
-                    AppConfig.MSG_STATE_RUNNING, AppConfig.MSG_STATE_START_SUCCESS -> true
-                    AppConfig.MSG_STATE_NOT_RUNNING, AppConfig.MSG_STATE_START_FAILURE, AppConfig.MSG_STATE_STOP_SUCCESS -> false
-                    else -> return
+    }
+
+    class InternalReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (AppConfig.BROADCAST_ACTION_WIDGET_CLICK == intent.action) {
+                if (CoreServiceManager.isRunning()) {
+                    LauncherManager.stopService(context)
+                } else {
+                    LauncherManager.startServiceFromToggle(context)
                 }
-                for (appWidgetId in manager.getAppWidgetIds(ComponentName(context, WidgetProvider::class.java))) {
-                    updateWidget(context, manager, appWidgetId, isRunning)
+            } else if (AppConfig.BROADCAST_ACTION_ACTIVITY == intent.action) {
+                AppWidgetManager.getInstance(context)?.let { manager ->
+                    val isRunning = when (intent.getIntExtra("key", 0)) {
+                        AppConfig.MSG_STATE_RUNNING, AppConfig.MSG_STATE_START_SUCCESS -> true
+                        AppConfig.MSG_STATE_NOT_RUNNING, AppConfig.MSG_STATE_START_FAILURE, AppConfig.MSG_STATE_STOP_SUCCESS -> false
+                        else -> return
+                    }
+                    val provider = WidgetProvider()
+                    for (appWidgetId in manager.getAppWidgetIds(ComponentName(context, WidgetProvider::class.java))) {
+                        provider.updateWidget(context, manager, appWidgetId, isRunning)
+                    }
                 }
             }
         }

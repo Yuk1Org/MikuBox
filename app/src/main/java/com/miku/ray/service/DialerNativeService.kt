@@ -38,6 +38,7 @@ class DialerNativeService : IDialerService {
         private val NEXT_SOCKET_ID = AtomicLong(0L)
 
         private const val CONTROL_SOCKET_IDLE = 0
+        private const val CONTROL_PROBE_MAX_BYTES = 2L * 1024L * 1024L
         private const val CONTROL_SOCKET_OPENING = 1
         private const val CONTROL_LOOP_DELAY_MS = 1000L
         private const val UNARY_BODY_WAIT_TIMEOUT_MS = 15_000L
@@ -199,14 +200,17 @@ class DialerNativeService : IDialerService {
         }
     }
 
-    private fun resolveControlWsUrl(rawAddr: String, probeClient: OkHttpClient): String? {
+    @androidx.annotation.VisibleForTesting
+    fun resolveControlWsUrl(rawAddr: String, probeClient: OkHttpClient): String? {
         val uri = parseDialerUri(rawAddr) ?: return null
         val probeUrl = buildDialerProbeUrl(rawAddr) ?: return null
         val request = Request.Builder().url(probeUrl).get().build()
         val token = runCatching {
             probeClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
-                extractControlToken(response.body?.string().orEmpty())
+                extractControlToken(
+                    com.miku.ray.util.HttpUtil.readBodyUtf8Bounded(response.body, CONTROL_PROBE_MAX_BYTES),
+                )
             }
         }.getOrNull() ?: return null
         val host = uri.host ?: return null

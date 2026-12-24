@@ -73,3 +73,4 @@
 - [x] [55](issues/55-fmtbase-query-param-parsing.md)
 - [x] [56](issues/56-subscription-proxy-names-yaml.md)
 - [x] [57](issues/57-theme-duplicate-asset-id.md)
+- [x] [58](issues/58-dialer-bounded-control-read.md)

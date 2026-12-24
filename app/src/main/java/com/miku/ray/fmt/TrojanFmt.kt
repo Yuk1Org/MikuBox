@@ -16,7 +16,7 @@ object TrojanFmt : FmtBase() {
         val uri = URI(Utils.fixIllegalUrl(str))
         config.remarks = Utils.decodeURIComponent(uri.fragment.orEmpty()).let { it.ifEmpty { "none" } }
         config.server = uri.idnHost
-        config.serverPort = uri.port.toString()
+        config.serverPort = (uri.port.takeIf { it > 0 } ?: 443).toString()
         config.password = uri.userInfo
 
         if (uri.rawQuery.isNullOrEmpty()) {

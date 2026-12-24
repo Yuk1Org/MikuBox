@@ -16,7 +16,7 @@ import java.net.URI
 
 object VmessFmt : FmtBase() {
     fun parse(str: String): ProfileItem? {
-        if (str.indexOf('?') > 0 && str.indexOf('&') > 0) {
+        if (str.indexOf('?') > 0 && str.indexOf('@') > 0) {
             return parseVmessStd(str)
         }
 
@@ -137,7 +137,7 @@ object VmessFmt : FmtBase() {
 
         config.remarks = Utils.decodeURIComponent(uri.fragment.orEmpty()).let { it.ifEmpty { "none" } }
         config.server = uri.idnHost
-        config.serverPort = uri.port.toString()
+        config.serverPort = (uri.port.takeIf { it > 0 } ?: 443).toString()
         config.password = uri.userInfo
         config.method = AppConfig.DEFAULT_SECURITY
 

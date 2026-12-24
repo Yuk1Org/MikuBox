@@ -76,3 +76,4 @@
 - [x] [58](issues/58-dialer-bounded-control-read.md)
 - [x] [59](issues/59-backup-json-override-validation.md)
 - [x] [60](issues/60-socksfmt-null-password.md)
+- [x] [61](issues/61-fmt-default-port-and-vmess-single-query.md)

@@ -4,7 +4,11 @@ import android.app.Application
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.fmt.FmtBase
+import com.miku.ray.fmt.Hysteria2Fmt
 import com.miku.ray.fmt.SocksFmt
+import com.miku.ray.fmt.TrojanFmt
+import com.miku.ray.fmt.VlessFmt
+import com.miku.ray.fmt.VmessFmt
 import com.miku.ray.fmt.WireguardFmt
 import com.miku.ray.util.Utils
 import java.net.URI
@@ -70,5 +74,19 @@ class FmtParsingRegressionTest {
         item.password = "pw"
         val withPass = SocksFmt.toUri(item).substringBefore('@')
         assertEquals("alice:pw", Utils.decode(Utils.decodeURIComponent(withPass)))
+    }
+
+    @Test
+    fun fmtParsersDefaultOmittedPortTo443AndParseSingleParamVmess() {
+        assertEquals("443", TrojanFmt.parse("trojan://pw@t.example#T").serverPort)
+        assertEquals("443", Hysteria2Fmt.parse("hy2://pw@h.example?sni=h.example#H").serverPort)
+        assertEquals("443", VlessFmt.parse("vless://uuid@v.example?security=tls#V")?.serverPort)
+
+        val vmess = VmessFmt.parse("vmess://uuid@m.example?security=tls#M")
+        assertEquals("m.example", vmess?.server)
+        assertEquals("443", vmess?.serverPort)
+        assertEquals("tls", vmess?.security)
+
+        assertEquals("8443", TrojanFmt.parse("trojan://pw@t.example:8443#T2").serverPort)
     }
 }

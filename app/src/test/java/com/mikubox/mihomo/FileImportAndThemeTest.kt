@@ -294,14 +294,12 @@ class FileImportAndThemeTest {
 
     @Test
     fun mainActivityHandleIncomingFileIntentRoutesBackupsAndThemesToConfirmationOnly() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
-        val activity = controller.get()
+        val backupController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(Intent.ACTION_VIEW, Uri.parse("file:///tmp/restore.mikubackup")),
+        ).create().start().resume()
         try {
-            val handle = MainActivity::class.java
-                .getDeclaredMethod("handleIncomingFileIntent", Intent::class.java)
-                .apply { isAccessible = true }
-
-            handle.invoke(activity, Intent(Intent.ACTION_VIEW, Uri.parse("file:///tmp/restore.mikubackup")))
+            val activity = backupController.get()
             val backupDialog = ShadowDialog.getLatestDialog()
             assertNotNull("Backup ACTION_VIEW must show confirmation dialog", backupDialog)
             assertTrue("Backup confirmation dialog must be showing", backupDialog.isShowing)
@@ -311,7 +309,7 @@ class FileImportAndThemeTest {
             )
 
             ShadowDialog.reset()
-            handle.invoke(activity, Intent(Intent.ACTION_VIEW, Uri.parse("file:///tmp/theme.mikutheme")))
+            backupController.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse("file:///tmp/theme.mikutheme")))
             val themeDialog = ShadowDialog.getLatestDialog()
             assertNotNull("Theme ACTION_VIEW must show confirmation dialog", themeDialog)
             assertTrue("Theme confirmation dialog must be showing", themeDialog.isShowing)
@@ -320,7 +318,7 @@ class FileImportAndThemeTest {
                 allDialogTexts(themeDialog).contains(activity.getString(com.miku.ray.R.string.ui_theme_import_title)),
             )
         } finally {
-            controller.pause().stop().destroy()
+            backupController.pause().stop().destroy()
         }
     }
 

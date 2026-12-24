@@ -16,6 +16,7 @@ import com.miku.ray.ui.main.ProxyMemberAdapter
 import com.mikubox.mihomo.core.CoreOverrides
 import com.mikubox.mihomo.core.MihomoCoreSettings
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,11 +49,18 @@ class TunPrefsAndAdapterTest {
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    @After
+    fun tearDown() {
+        UiFeedbackShadowMmkv.reset()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_core_settings", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
     @Test
     fun tunNatAndIcmpPreferencesPersistAndEmitOverridesJson() {
         val fragment = hostVpnPreferencesFragment()
         val ctx = fragment.requireContext()
-        bindVpnPreferences(fragment)
 
         val natPref = fragment.findPreference<ListPreference>("tun.endpoint-independent-nat")
         val icmpPref = fragment.findPreference<ListPreference>("tun.disable-icmp-forwarding")
@@ -124,7 +132,6 @@ class TunPrefsAndAdapterTest {
 
         val fragment = hostVpnPreferencesFragment()
         val ctx = fragment.requireContext()
-        bindVpnPreferences(fragment)
 
         val natPref = fragment.findPreference<ListPreference>("tun.endpoint-independent-nat")
         val icmpPref = fragment.findPreference<ListPreference>("tun.disable-icmp-forwarding")
@@ -229,28 +236,13 @@ class TunPrefsAndAdapterTest {
         assertTrue(changedPositions.isEmpty())
     }
 
-    private fun bindVpnPreferences(fragment: PreferenceFragmentCompat) {
-        val bindingsClass = Class.forName("com.mikubox.mihomo.core.MihomoPreferenceBindings")
-        val ctor = bindingsClass.getDeclaredConstructor(PreferenceFragmentCompat::class.java).apply {
-            isAccessible = true
-        }
-        val bindings = ctor.newInstance(fragment)
-        bindingsClass.getDeclaredMethod("bindVpn").apply { isAccessible = true }.invoke(bindings)
-    }
-
     private fun hostVpnPreferencesFragment(): PreferenceFragmentCompat {
         val host = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
         host.setTheme(R.style.AppThemeBase)
-        val fragment = VpnXmlTestFragment()
+        val fragment = com.mikubox.mihomo.core.MihomoVpnSettingsFragment()
         host.supportFragmentManager.beginTransaction()
             .add(android.R.id.content, fragment)
             .commitNow()
         return fragment
-    }
-
-    class VpnXmlTestFragment : PreferenceFragmentCompat() {
-        override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-            addPreferencesFromResource(R.xml.pref_vpn_settings)
-        }
     }
 }

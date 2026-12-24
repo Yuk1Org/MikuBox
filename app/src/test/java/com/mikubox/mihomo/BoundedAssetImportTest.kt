@@ -50,6 +50,7 @@ class BoundedAssetImportTest {
 
     @After
     fun tearDown() {
+        org.robolectric.shadows.ShadowMediaPlayer.resetStaticState()
         controllers.asReversed().forEach { runCatching { it.pause().stop().destroy() } }
         controllers.clear()
         UiFeedbackShadowMmkv.reset()
@@ -137,6 +138,14 @@ class BoundedAssetImportTest {
             "No partial banner files may remain",
             File(context.filesDir, ManagedAssetFiles.BANNERS).listFiles().isNullOrEmpty(),
         )
+
+        val validUri = register("/valid-banner.gif") { java.io.ByteArrayInputStream("gif-bytes".toByteArray()) }
+        val savedUri = kotlinx.coroutines.runBlocking {
+            invokeSuspend(fragment, method, context, validUri, "banner_", "gif") as Uri
+        }
+        val savedFile = File(savedUri.path.orEmpty())
+        assertTrue("Valid banner must be saved inside banners/", savedFile.isFile)
+        assertEquals("gif-bytes", savedFile.readText())
     }
 
     @Test
@@ -170,6 +179,14 @@ class BoundedAssetImportTest {
             "No partial theme banner files may remain",
             File(context.filesDir, ManagedAssetFiles.BANNERS).listFiles().isNullOrEmpty(),
         )
+
+        val validUri = register("/valid-theme-banner.jpg") { java.io.ByteArrayInputStream("jpg-bytes".toByteArray()) }
+        val savedUri = kotlinx.coroutines.runBlocking {
+            invokeSuspend(fragment, method, context, validUri, "theme_banner_", "jpg") as Uri
+        }
+        val savedFile = File(savedUri.path.orEmpty())
+        assertTrue("Valid theme banner must be saved inside banners/", savedFile.isFile)
+        assertEquals("jpg-bytes", savedFile.readText())
     }
 
     @Test
@@ -198,6 +215,18 @@ class BoundedAssetImportTest {
         assertTrue("Previous custom character must survive", existing.isFile)
         assertEquals("old", existing.readText())
         assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+
+        val validUri = register("/valid-character.png") { java.io.ByteArrayInputStream("new-char".toByteArray()) }
+        val validSaved = try {
+            method.invoke(fragment, validUri) as? String
+        } catch (error: java.lang.reflect.InvocationTargetException) {
+            throw error.cause ?: error
+        }
+        assertTrue("Valid custom character must return a file URI", validSaved != null)
+        val newFile = File(Uri.parse(validSaved!!).path.orEmpty())
+        assertTrue("New custom character file must exist", newFile.isFile)
+        assertEquals("new-char", newFile.readText())
+        assertTrue("Old managed character file must be replaced", !existing.exists())
     }
 
     @Test
@@ -244,6 +273,25 @@ class BoundedAssetImportTest {
             MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI),
         )
         assertTrue("Read past cap: ${counter.get()}", counter.get() <= max + 1L)
+
+        // Positive control: a valid sound replaces the old managed file and updates the preference.
+        org.robolectric.shadows.ShadowMediaPlayer.setMediaInfoProvider {
+            org.robolectric.shadows.ShadowMediaPlayer.MediaInfo(1_000, 0)
+        }
+        org.robolectric.shadows.ShadowToast.reset()
+        val validUri = register("/valid-sound.m4a") { java.io.ByteArrayInputStream("new-sound".toByteArray()) }
+        method.invoke(fragment, validUri, AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI, "connect_sound_")
+        waitUntil {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            latestToastText() == activity.getString(R.string.custom_sound_added)
+        }
+        val updatedUri = MmkvManager.decodeSettingsString(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI)
+        assertTrue("Valid sound must update preference", !updatedUri.isNullOrBlank() && updatedUri != Uri.fromFile(existing).toString())
+        val newSound = File(Uri.parse(updatedUri).path.orEmpty())
+        assertTrue("Valid sound file must be finalized on disk", newSound.isFile)
+        assertEquals("new-sound", newSound.readText())
+        assertTrue("Previous managed sound must be removed after valid import", !existing.exists())
+        assertEquals(listOf(newSound.name), soundDir.listFiles()?.map { it.name }.orEmpty())
     }
 
     private fun latestToastText(): String? {

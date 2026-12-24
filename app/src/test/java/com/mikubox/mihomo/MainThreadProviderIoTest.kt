@@ -119,6 +119,7 @@ class MainThreadProviderIoTest {
             if (condition()) return
             Thread.sleep(20L)
         }
+        throw AssertionError("Timed out after ${timeoutMs}ms waiting for condition")
     }
 
     class RecordingProvider : ContentProvider() {

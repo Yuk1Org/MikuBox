@@ -114,19 +114,31 @@ class ManagedAssetDeletionTest {
     }
 
     @Test
-    fun managedSoundDeletionDoesNotCallProviderDelete() {
+    fun managedSoundDeletionDeletesManagedFileAndNeverCallsProviderDelete() {
+        val soundsDir = File(context.filesDir, "sounds").apply { mkdirs() }
+        val managed = File(soundsDir, "connect_sound_old.m4a").apply { writeText("managed-sound") }
         val victimUri = Uri.parse("content://com.mikubox.mihomo.test.managed_assets/outside-sound")
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI, Uri.fromFile(managed).toString())
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DISCONNECT_SOUND_URI, victimUri.toString())
+
         val activity = launch(com.miku.ray.ui.preference.activity.AlertSettingsActivity::class.java)
         val fragment = activity.supportFragmentManager.findFragmentById(R.id.settings_container)
             as com.miku.ray.ui.preference.activity.AlertSettingsActivity.AlertSettingsFragment
-        val method = fragment.javaClass.getDeclaredMethod(
-            "deleteOldFile",
-            String::class.java,
-            kotlin.coroutines.Continuation::class.java,
-        ).apply { isAccessible = true }
+        val deletePref = fragment.findPreference<androidx.preference.Preference>("action_delete_custom_sounds")
+        assertTrue("Delete custom sounds preference must exist", deletePref != null)
+        deletePref!!.performClick()
+        val dialog = ShadowDialog.getLatestDialog()
+        assertTrue("Delete confirmation dialog must appear", dialog != null)
+        dialog.findViewById<android.widget.Button>(android.R.id.button1).performClick()
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline && managed.exists()) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
-        kotlinx.coroutines.runBlocking { invokeSuspend(fragment, method, victimUri.toString()) }
-
+        assertFalse("Managed sound file must be deleted", managed.exists())
         assertTrue(
             "Content provider delete must never be called for an old sound URI",
             Shadows.shadowOf(context.contentResolver).deletedUris.isEmpty(),

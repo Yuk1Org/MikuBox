@@ -24,6 +24,7 @@ import com.miku.ray.ui.preference.preferencesearch.PreferenceItem
 import com.miku.ray.ui.preference.preferencesearch.SearchConfiguration
 import com.mikubox.mihomo.core.AutomationPreferences
 import com.mikubox.mihomo.core.CoreOverrides
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -37,13 +38,27 @@ import org.robolectric.shadows.ShadowToast
 import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class)
+@Config(
+    sdk = [28],
+    application = Application::class,
+    shadows = [UiFeedbackShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.navigation_search_sandbox"],
+)
 class NavigationAndSearchTest {
     private lateinit var context: Context
 
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
+        UiFeedbackShadowMmkv.reset()
+        ShadowToast.reset()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @After
+    fun tearDown() {
+        UiFeedbackShadowMmkv.reset()
         ShadowToast.reset()
         context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
@@ -157,7 +172,6 @@ class NavigationAndSearchTest {
     fun scriptEmptyProfileToastsDoNotReuseOnDemandSetupMessage() {
         val fragment = hostAdvancedPreferencesFragment()
         val onDemandMessage = fragment.requireContext().getString(R.string.mihomo_on_demand_setup)
-        AutomationPreferences.bindScript(fragment)
 
         ShadowToast.reset()
         fragment.findPreference<Preference>("script.source")!!.performClick()
@@ -178,7 +192,6 @@ class NavigationAndSearchTest {
     fun enablingExternalControllerImmediatelyRefreshesAddressAndSecretPreferences() {
         val fragment = hostAdvancedPreferencesFragment()
         val ctx = fragment.requireContext()
-        bindAdvancedPreferences(fragment)
 
         val controllerPref = fragment.findPreference<ListPreference>("external-controller")!!
         val addressPref = fragment.findPreference<EditTextPreference>("external-controller.address")!!
@@ -203,7 +216,6 @@ class NavigationAndSearchTest {
     fun findProcessModeIsDisabledWithoutSummaryProviderCrashBelowApi29() {
         val fragment = hostAdvancedPreferencesFragment()
         val ctx = fragment.requireContext()
-        bindAdvancedPreferences(fragment)
 
         val findProcessPref = fragment.findPreference<Preference>("find-process-mode")!!
         assertFalse(findProcessPref.isEnabled)
@@ -314,16 +326,6 @@ class NavigationAndSearchTest {
         }
     }
 
-    private fun bindAdvancedPreferences(fragment: PreferenceFragmentCompat) {
-        val bindingsClass = Class.forName("com.mikubox.mihomo.core.MihomoPreferenceBindings")
-        val ctor = bindingsClass.getDeclaredConstructor(PreferenceFragmentCompat::class.java).apply {
-            isAccessible = true
-        }
-        val bindings = ctor.newInstance(fragment)
-        bindingsClass.getDeclaredMethod("bindAdvanced").apply { isAccessible = true }.invoke(bindings)
-    }
-
-
     private fun localizedContext(locale: Locale): Context {
         val config = Configuration(context.resources.configuration).apply {
             setLocale(locale)
@@ -334,16 +336,10 @@ class NavigationAndSearchTest {
     private fun hostAdvancedPreferencesFragment(): PreferenceFragmentCompat {
         val host = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
         host.setTheme(R.style.AppThemeBase)
-        val fragment = AdvancedXmlTestFragment()
+        val fragment = com.mikubox.mihomo.core.MihomoAdvancedSettingsFragment()
         host.supportFragmentManager.beginTransaction()
             .add(android.R.id.content, fragment)
             .commitNow()
         return fragment
-    }
-
-    class AdvancedXmlTestFragment : PreferenceFragmentCompat() {
-        override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-            addPreferencesFromResource(R.xml.pref_advanced_settings)
-        }
     }
 }

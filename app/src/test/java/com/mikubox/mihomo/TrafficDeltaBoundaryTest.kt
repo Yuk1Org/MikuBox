@@ -140,6 +140,21 @@ class TrafficDeltaBoundaryTest {
             "",
             MihomoTrafficDelta.take(mapOf("node" to MihomoCore.ProxyTraffic(1000, 0))),
         )
+
+        // Positive control: once the debounce expires, the restart intent fires and
+        // the subsequent core session boundary resets the baseline so new traffic counts.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_200))
+        val restartIntent = shadowOf(context).nextStartedService
+        assertEquals(
+            MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_RESTART),
+            restartIntent?.action,
+        )
+        CoreServiceRuntime.resetTrafficDelta = { MihomoTrafficDelta.reset() }
+        CoreServiceRuntime.start(this, action = { Result.success(Unit) })
+        assertEquals(
+            """[{"tag":"node","direction":"uplink","value":25}]""",
+            MihomoTrafficDelta.take(mapOf("node" to MihomoCore.ProxyTraffic(25, 0))),
+        )
     }
 
     private fun setVpnRunning(value: Boolean) {

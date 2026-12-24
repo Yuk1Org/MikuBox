@@ -14,7 +14,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.miku.ray.AngApplication
 import com.miku.ray.MikuProfiles
 import com.miku.ray.MikuSubscriptions
-import com.miku.ray.dto.entities.ProfileItem
+import com.miku.ray.R
+import com.miku.ray.handler.MmkvManager
 import com.miku.ray.dto.entities.SubscriptionCache
 import com.miku.ray.dto.entities.SubscriptionItem
 import com.miku.ray.enums.EConfigType
@@ -58,7 +59,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.xml.parsers.DocumentBuilderFactory
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class)
+@Config(
+    sdk = [28],
+    application = com.mikubox.mihomo.TestAngApplication::class,
+    shadows = [UiFeedbackShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.schemes_sub_refresh_sandbox"],
+)
 class SchemesAndSubRefreshTest {
     private lateinit var context: Context
     private var previousSubscriptionsImpl: MikuSubscriptions.Impl? = null
@@ -70,17 +76,19 @@ class SchemesAndSubRefreshTest {
         context = RuntimeEnvironment.getApplication()
         Shadows.shadowOf(context as Application)
             .grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        UiFeedbackShadowMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
-        previousSubscriptionsImpl = readField(MikuSubscriptions, "impl") as MikuSubscriptions.Impl
+        previousSubscriptionsImpl = readField(MikuSubscriptions, "impl") as MikuSubscriptions.Impl?
         previousProfilesImpl = readField(MikuProfiles, "impl") as MikuProfiles.Impl?
         previousBridgeContext = readField(MikuRayBridgeContext, "application") as Context?
     }
 
     @After
     fun tearDown() {
-        previousSubscriptionsImpl?.let { MikuSubscriptions.install(it) }
+        writeField(MikuSubscriptions, "impl", previousSubscriptionsImpl)
         writeField(MikuProfiles, "impl", previousProfilesImpl)
         writeField(MikuRayBridgeContext, "application", previousBridgeContext)
+        UiFeedbackShadowMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
@@ -206,38 +214,51 @@ class SchemesAndSubRefreshTest {
     @Test
     fun groupServerFragmentDispatchesAnytlsEditToServerAnytlsActivity() {
         writeField(MikuProfiles, "impl", null)
-
-        val mainActivity = allocateActivity(MainActivity::class.java)
-
-        val fragment = GroupServerFragment.newInstance("group-1")
-        val hostCallback = object : FragmentHostCallback<MainActivity>(mainActivity, Handler(Looper.getMainLooper()), 0) {
-            override fun onGetHost(): MainActivity = mainActivity
+        val profile = com.miku.ray.dto.entities.ProfileItem.create(EConfigType.ANYTLS).apply {
+            remarks = "AnyTLS Node"
+            subscriptionId = "group-1"
+            server = "anytls.example"
+            serverPort = "443"
+            password = "secret"
         }
-        writeField(fragment, "mHost", hostCallback)
-        val fakeViewModel = allocateInstance(MainViewModel::class.java)
-        writeField(fakeViewModel, "_isRunning", MutableStateFlow(false))
-        writeField(fakeViewModel, "isRunning", readField(fakeViewModel, "_isRunning"))
-        writeField(fragment, "mainViewModel\$delegate", lazyOf(fakeViewModel))
+        MmkvManager.encodeSubsList(mutableListOf("group-1"))
+        MmkvManager.encodeServerConfig("anytls-guid", profile)
 
-        val editServer = GroupServerFragment::class.java.getDeclaredMethod(
-            "editServer",
-            String::class.java,
-            ProfileItem::class.java,
-        ).apply { isAccessible = true }
-        editServer.invoke(fragment, "anytls-guid", ProfileItem.create(EConfigType.ANYTLS))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val mainActivity = controller.get()
+            val fragment = GroupServerFragment.newInstance("group-1")
+            mainActivity.supportFragmentManager.beginTransaction()
+                .add(android.R.id.content, fragment, "test-group-1")
+                .commitNow()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-        val started = Shadows.shadowOf(context as Application).nextStartedActivity
-        assertNotNull("editServer must start an editor activity for ANYTLS", started)
-        assertNotEquals(
-            "ANYTLS must not fall through to ServerVmessActivity",
-            ServerVmessActivity::class.java.name,
-            started.component?.className,
-        )
-        assertEquals(ServerAnytlsActivity::class.java.name, started.component?.className)
-        assertEquals("anytls-guid", started.getStringExtra("guid"))
-        assertEquals(EConfigType.ANYTLS.value, started.getIntExtra("createConfigType", -1))
-        assertEquals("group-1", started.getStringExtra("subscriptionId"))
-        assertFalse(started.getBooleanExtra("isRunning", true))
+            val recycler = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_view)
+            waitUntil { recycler.adapter?.itemCount == 1 }
+            recycler.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+            )
+            recycler.layout(0, 0, 1080, 1920)
+            val row = recycler.findViewHolderForAdapterPosition(0)!!.itemView
+            row.findViewById<View>(R.id.layout_edit).performClick()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val started = Shadows.shadowOf(context as Application).nextStartedActivity
+            assertNotNull("Clicking edit on an ANYTLS row must start its editor activity", started)
+            assertNotEquals(
+                "ANYTLS must not fall through to ServerVmessActivity",
+                ServerVmessActivity::class.java.name,
+                started.component?.className,
+            )
+            assertEquals(ServerAnytlsActivity::class.java.name, started.component?.className)
+            assertEquals("anytls-guid", started.getStringExtra("guid"))
+            assertEquals(EConfigType.ANYTLS.value, started.getIntExtra("createConfigType", -1))
+            assertEquals("group-1", started.getStringExtra("subscriptionId"))
+            assertFalse(started.getBooleanExtra("isRunning", true))
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test
@@ -254,58 +275,55 @@ class SchemesAndSubRefreshTest {
             updateThroughProxy = true,
         )
 
-        val activity = allocateActivity(SubSettingActivity::class.java)
-        writeField(
-            activity,
-            "lifecycleRegistry",
-            LifecycleRegistry(activity).apply { currentState = Lifecycle.State.RESUMED },
-        )
+        val controller = Robolectric.buildActivity(SubSettingActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val recycler = activity.findViewById<RecyclerView>(R.id.recycler_view)
+            fun layoutRecycler() {
+                recycler.measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+                )
+                recycler.layout(0, 0, 1080, 1920)
+            }
+            waitUntil { recycler.adapter?.itemCount == 1 }
+            layoutRecycler()
+            val firstToggle = recycler.findViewHolderForAdapterPosition(0)!!.itemView
+                .findViewById<android.widget.CompoundButton>(R.id.chk_enable)
+            assertTrue("Initial auto-update switch must be checked", firstToggle.isChecked)
 
-        val recycler = RecyclerView(context)
-        val emptyState = View(context)
-        val adapterClass = Class.forName("com.miku.ray.ui.subscription.SubSettingActivity\$SubscriptionAdapter")
-        val adapterCtor = adapterClass.getDeclaredConstructor(
-            Function2::class.java,
-            Function1::class.java,
-            Function2::class.java,
-            Function1::class.java,
-        ).apply { isAccessible = true }
-        val noop1: (String) -> Unit = {}
-        val noop2: (String, Any) -> Unit = { _, _ -> }
-        val adapter = adapterCtor.newInstance(noop2, noop1, noop2, noop1)
+            firstToggle.performClick()
+            waitUntil {
+                layoutRecycler()
+                !MikuSubscriptions.list().single { it.id == profile.id }.autoUpdate &&
+                    recycler.findViewHolderForAdapterPosition(0)?.itemView
+                        ?.findViewById<android.widget.CompoundButton>(R.id.chk_enable)?.isChecked == false
+            }
+            val afterDisable = MikuSubscriptions.list().single { it.id == profile.id }
+            assertFalse(afterDisable.autoUpdate)
+            assertEquals(0L, afterDisable.intervalMinutes)
+            assertTrue(afterDisable.throughProxy)
+            assertTrue(
+                "Disabling auto-update must preserve updateWhenConnectedOnly",
+                afterDisable.updateWhenConnectedOnly,
+            )
 
-        writeField(activity, "recycler", recycler)
-        writeField(activity, "emptyState", emptyState)
-        writeField(activity, "adapter", adapter)
-        writeField(activity, "query", "")
-
-        val setAutoUpdate = SubSettingActivity::class.java.getDeclaredMethod(
-            "setAutoUpdate",
-            String::class.java,
-            Boolean::class.javaPrimitiveType,
-        ).apply { isAccessible = true }
-
-        setAutoUpdate.invoke(activity, profile.id, false)
-        waitUntil { !MikuSubscriptions.list().single { it.id == profile.id }.autoUpdate }
-        val afterDisable = MikuSubscriptions.list().single { it.id == profile.id }
-        assertFalse(afterDisable.autoUpdate)
-        assertEquals(0L, afterDisable.intervalMinutes)
-        assertTrue(afterDisable.throughProxy)
-        assertTrue(
-            "Disabling auto-update must preserve updateWhenConnectedOnly",
-            afterDisable.updateWhenConnectedOnly,
-        )
-
-        setAutoUpdate.invoke(activity, profile.id, true)
-        waitUntil { MikuSubscriptions.list().single { it.id == profile.id }.autoUpdate }
-        val afterEnable = MikuSubscriptions.list().single { it.id == profile.id }
-        assertTrue(afterEnable.autoUpdate)
-        assertTrue(afterEnable.intervalMinutes >= 15L)
-        assertTrue(afterEnable.throughProxy)
-        assertTrue(
-            "Re-enabling auto-update must preserve updateWhenConnectedOnly",
-            afterEnable.updateWhenConnectedOnly,
-        )
+            val secondToggle = recycler.findViewHolderForAdapterPosition(0)!!.itemView
+                .findViewById<android.widget.CompoundButton>(R.id.chk_enable)
+            assertFalse("Switch must reflect disabled auto-update before re-enabling", secondToggle.isChecked)
+            secondToggle.performClick()
+            waitUntil { MikuSubscriptions.list().single { it.id == profile.id }.autoUpdate }
+            val afterEnable = MikuSubscriptions.list().single { it.id == profile.id }
+            assertTrue(afterEnable.autoUpdate)
+            assertTrue(afterEnable.intervalMinutes >= 15L)
+            assertTrue(afterEnable.throughProxy)
+            assertTrue(
+                "Re-enabling auto-update must preserve updateWhenConnectedOnly",
+                afterEnable.updateWhenConnectedOnly,
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
@@ -586,24 +604,5 @@ class SchemesAndSubRefreshTest {
             }
         }
         throw NoSuchFieldException("Field '$name' not found on ${target.javaClass.name}")
-    }
-
-    private fun <T : android.app.Activity> allocateActivity(cls: Class<T>): T {
-        val plain = Robolectric.buildActivity(android.app.Activity::class.java).get()
-        val activity = allocateInstance(cls)
-        writeField(activity, "mBase", context)
-        writeField(activity, "mApplication", context as Application)
-        writeField(activity, "mInstrumentation", readField(plain, "mInstrumentation"))
-        writeField(activity, "mMainThread", readField(plain, "mMainThread"))
-        writeField(activity, "mToken", readField(plain, "mToken"))
-        return activity
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> allocateInstance(cls: Class<T>): T {
-        val unsafeClass = Class.forName("sun.misc.Unsafe")
-        val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
-        val unsafe = unsafeField.get(null)
-        return unsafeClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, cls) as T
     }
 }

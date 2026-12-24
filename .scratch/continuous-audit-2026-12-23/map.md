@@ -64,3 +64,4 @@
 - [x] [46](issues/46-reset-settings-native-stores.md)
 - [x] [47](issues/47-httputil-https-proxy-auth-leak.md)
 - [x] [48](issues/48-yaml-codepoint-limit.md)
+- [x] [49](issues/49-traffic-sample-cache-boundary.md)

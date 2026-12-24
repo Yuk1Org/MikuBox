@@ -42,8 +42,13 @@ object MihomoTrafficStore {
      * Folding always reads the counters directly, so nothing is lost by serving
      * the screens a value that is at most one sample old.
      */
-    private var sessionReadAt = 0L
+    private var sessionReadAt = -SESSION_SAMPLE_MS
     private var sessionByProxy: Map<String, MihomoCore.ProxyTraffic> = emptyMap()
+
+    private fun invalidateSampleCache() {
+        sessionReadAt = -SESSION_SAMPLE_MS
+        sessionByProxy = emptyMap()
+    }
 
     private fun sampledProxyTraffic(): Map<String, MihomoCore.ProxyTraffic> {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -67,6 +72,7 @@ object MihomoTrafficStore {
             downloadBaseline = it.downloadTotal
         }
         proxyBaseline = emptyMap()
+        invalidateSampleCache()
         Unit
     }
 
@@ -76,6 +82,7 @@ object MihomoTrafficStore {
     fun finish(context: Context) = synchronized(lock) {
         fold(context)
         activeProfileId = null
+        invalidateSampleCache()
         Unit
     }
 
@@ -119,6 +126,7 @@ object MihomoTrafficStore {
             uploadBaseline = traffic.uploadTotal
             downloadBaseline = traffic.downloadTotal
             proxyBaseline = proxyTrafficProvider()
+            invalidateSampleCache()
         }
         prefs(context).edit()
             .remove("$profileId.upload")
@@ -152,6 +160,7 @@ object MihomoTrafficStore {
         uploadBaseline = traffic.uploadTotal
         downloadBaseline = traffic.downloadTotal
         proxyBaseline = session
+        invalidateSampleCache()
     }
 
     /**

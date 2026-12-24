@@ -15,7 +15,9 @@ import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.dto.entities.SubscriptionCache
 import com.miku.ray.dto.entities.SubscriptionItem
 import com.miku.ray.enums.EConfigType
+import com.miku.ray.extension.isComplexType
 import com.miku.ray.extension.isNotNullEmpty
+import com.miku.ray.fmt.AnytlsFmt
 import com.miku.ray.fmt.ClashMetaFmt
 import com.miku.ray.fmt.CustomFmt
 import com.miku.ray.fmt.Hysteria2Fmt
@@ -27,6 +29,7 @@ import com.miku.ray.fmt.V2rayNFmt
 import com.miku.ray.fmt.VlessFmt
 import com.miku.ray.fmt.VmessFmt
 import com.miku.ray.fmt.WireguardFmt
+import com.miku.ray.ui.server.ConfigDocument
 import com.miku.ray.util.HttpUtil
 import com.miku.ray.util.JsonUtil
 import com.miku.ray.util.LogUtil
@@ -35,6 +38,8 @@ import com.miku.ray.util.SubscriptionImportChoice
 import com.miku.ray.util.SubscriptionUserinfoParser
 import com.miku.ray.util.Utils
 import kotlinx.coroutines.CancellationException
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.net.URI
 
 object AngConfigManager {
@@ -61,12 +66,12 @@ object AngConfigManager {
 
     fun share2Clipboard(context: Context, guid: String): Int {
         try {
-            val conf = shareConfig(guid)
-            if (TextUtils.isEmpty(conf)) {
+            val uri = shareUriOrNull(guid)
+            if (uri.isNullOrBlank()) {
                 return -1
             }
 
-            Utils.setClipboard(context, conf)
+            Utils.setClipboard(context, uri)
 
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to share config to clipboard", e)
@@ -77,19 +82,33 @@ object AngConfigManager {
 
     fun shareNonCustomConfigsToClipboard(context: Context, serverList: List<String>): Int {
         try {
-            val sb = StringBuilder()
-            for (guid in serverList) {
-                val url = shareConfig(guid)
-                if (TextUtils.isEmpty(url)) {
-                    continue
+            val nativeProfiles = com.miku.ray.MikuProfiles.impl
+            if (nativeProfiles != null) {
+                val entries = serverList.mapNotNull { guid ->
+                    val uri = shareUriOrNull(guid)
+                    val yaml = nativeProfiles.get(guid)?.config
+                        ?.let(::normalizeYamlDocument)
+                        ?.takeIf { it.isNotEmpty() }
+                    if (uri == null && yaml == null) null else (uri to yaml)
                 }
-                sb.append(url)
-                sb.appendLine()
+                if (entries.isEmpty()) return 0
+
+                val exportedText = if (entries.all { it.first != null }) {
+                    entries.joinToString("\n") { it.first!! }
+                } else {
+                    entries.mapNotNull { it.second ?: it.first }.joinToString("\n---\n")
+                }
+                if (exportedText.isNotEmpty()) {
+                    Utils.setClipboard(context, exportedText)
+                }
+                return entries.size
             }
-            if (sb.count() > 0) {
-                Utils.setClipboard(context, sb.toString())
+
+            val uris = serverList.mapNotNull { shareUriOrNull(it) }
+            if (uris.isNotEmpty()) {
+                Utils.setClipboard(context, uris.joinToString("\n"))
             }
-            return sb.lines().count() - 1
+            return uris.size
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to share non-custom configs to clipboard", e)
             return -1
@@ -128,7 +147,9 @@ object AngConfigManager {
             }.getOrNull()?.takeIf { it.isNotBlank() }
                 ?: MmkvManager.decodeServerConfig(guid)?.remarks?.takeIf { it.isNotBlank() }
                 ?: guid
-            val conf = shareConfig(guid)
+            val conf = shareUriOrNull(guid)
+                ?: com.miku.ray.MikuProfiles.impl?.get(guid)?.config
+                ?: ""
             createQrCodeResult(conf, displayName)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to share config as QR code", e)
@@ -158,26 +179,260 @@ object AngConfigManager {
         return 0
     }
 
-    private fun shareConfig(guid: String): String {
-        com.miku.ray.MikuProfiles.impl?.get(guid)?.let { return it.config }
-        try {
-            val config = MmkvManager.decodeServerConfig(guid) ?: return ""
-
-            return config.configType.protocolScheme + when (config.configType) {
-                EConfigType.VMESS -> VmessFmt.toUri(config)
-                EConfigType.SHADOWSOCKS -> ShadowsocksFmt.toUri(config)
-                EConfigType.SOCKS -> SocksFmt.toUri(config)
-                EConfigType.VLESS -> VlessFmt.toUri(config)
-                EConfigType.TROJAN -> TrojanFmt.toUri(config)
-                EConfigType.WIREGUARD -> WireguardFmt.toUri(config)
-                EConfigType.HYSTERIA2 -> Hysteria2Fmt.toUri(config)
-                EConfigType.ANYTLS -> com.miku.ray.fmt.AnytlsFmt.toUri(config)
-                else -> {}
+    /**
+     * Returns a real share URI (single-node link) or subscription URL for [guid],
+     * or null when the profile can only be shared as full Mihomo YAML.
+     */
+    fun shareUriOrNull(guid: String): String? {
+        if (guid.isBlank()) return null
+        return try {
+            val subscription = runCatching {
+                com.miku.ray.MikuSubscriptions.list().firstOrNull { it.id == guid }
+            }.getOrNull()
+            if (subscription != null && subscription.url.isNotBlank()) {
+                return subscription.url.trim()
             }
+
+            val nativeProfiles = com.miku.ray.MikuProfiles.impl
+            if (nativeProfiles != null) {
+                val profile = nativeProfiles.get(guid) ?: return null
+                return singleNodeShareUriFromYaml(profile.config, profile.name)
+            }
+
+            val config = MmkvManager.decodeServerConfig(guid) ?: return null
+            if (config.configType.isComplexType()) return null
+            formatProfileUri(config)
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to share config for GUID: $guid", e)
-            return ""
+            LogUtil.e(AppConfig.TAG, "Failed to build share URI for GUID: $guid", e)
+            null
         }
+    }
+
+    private fun formatProfileUri(config: ProfileItem, schemeOverride: String? = null): String? {
+        val body = when (config.configType) {
+            EConfigType.VMESS -> VmessFmt.toUri(config)
+            EConfigType.SHADOWSOCKS -> ShadowsocksFmt.toUri(config)
+            EConfigType.SOCKS, EConfigType.HTTP -> SocksFmt.toUri(config)
+            EConfigType.VLESS -> VlessFmt.toUri(config)
+            EConfigType.TROJAN -> TrojanFmt.toUri(config)
+            EConfigType.WIREGUARD -> WireguardFmt.toUri(config)
+            EConfigType.HYSTERIA2 -> Hysteria2Fmt.toUri(config)
+            EConfigType.ANYTLS -> AnytlsFmt.toUri(config)
+            else -> return null
+        }
+        if (body.isBlank()) return null
+        return (schemeOverride ?: config.configType.protocolScheme) + body
+    }
+
+    private fun singleNodeShareUriFromYaml(yaml: String, fallbackName: String): String? {
+        val root = runCatching {
+            Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(yaml) as? Map<*, *>
+        }.getOrNull() ?: return null
+        val providers = root["proxy-providers"] as? Map<*, *>
+        if (!providers.isNullOrEmpty()) return null
+        val proxies = root["proxies"] as? List<*> ?: return null
+        if (proxies.size != 1) return null
+        val proxy = proxies.single() as? Map<*, *> ?: return null
+
+        val type = proxy.yamlString("type")?.lowercase() ?: return null
+        val server = proxy.yamlString("server") ?: return null
+        val port = proxy.yamlInt("port")?.takeIf { it in 1..65535 }?.toString() ?: return null
+        val remarks = fallbackName.trim().ifEmpty { proxy.yamlString("name").orEmpty() }
+
+        var schemeOverride: String? = null
+        val item = when (type) {
+            "vmess" -> {
+                val uuid = proxy.yamlString("uuid") ?: return null
+                ProfileItem.create(EConfigType.VMESS).apply {
+                    password = uuid
+                    method = proxy.yamlString("cipher") ?: "auto"
+                    applyYamlTransport(proxy)
+                    security = if (proxy.yamlBool("tls")) AppConfig.TLS else ""
+                    sni = proxy.yamlString("servername") ?: proxy.yamlString("server-name")
+                    fingerPrint = proxy.yamlString("client-fingerprint")
+                    alpn = proxy.yamlStringList("alpn")
+                    insecure = proxy.yamlBoolOrNull("skip-cert-verify")
+                }
+            }
+            "vless" -> {
+                val uuid = proxy.yamlString("uuid") ?: return null
+                val realityPubKey = proxy.yamlString("reality-opts", "public-key")
+                ProfileItem.create(EConfigType.VLESS).apply {
+                    password = uuid
+                    method = "none"
+                    flow = proxy.yamlString("flow")
+                    applyYamlTransport(proxy)
+                    security = when {
+                        realityPubKey != null -> AppConfig.REALITY
+                        proxy.yamlBool("tls") -> AppConfig.TLS
+                        else -> "none"
+                    }
+                    sni = proxy.yamlString("servername") ?: proxy.yamlString("server-name")
+                    publicKey = realityPubKey
+                    shortId = proxy.yamlString("reality-opts", "short-id")
+                    spiderX = proxy.yamlString("reality-opts", "spider-x")
+                    fingerPrint = proxy.yamlString("client-fingerprint")
+                    alpn = proxy.yamlStringList("alpn")
+                    insecure = proxy.yamlBoolOrNull("skip-cert-verify")
+                }
+            }
+            "trojan" -> {
+                val pwd = proxy.yamlString("password") ?: return null
+                ProfileItem.create(EConfigType.TROJAN).apply {
+                    password = pwd
+                    applyYamlTransport(proxy)
+                    security = AppConfig.TLS
+                    sni = proxy.yamlString("sni") ?: proxy.yamlString("servername")
+                    fingerPrint = proxy.yamlString("client-fingerprint")
+                    alpn = proxy.yamlStringList("alpn")
+                    insecure = proxy.yamlBoolOrNull("skip-cert-verify")
+                }
+            }
+            "ss", "shadowsocks" -> {
+                val cipher = proxy.yamlString("cipher") ?: proxy.yamlString("method") ?: return null
+                val pwd = proxy.yamlString("password") ?: return null
+                ProfileItem.create(EConfigType.SHADOWSOCKS).apply {
+                    method = cipher
+                    password = pwd
+                }
+            }
+            "socks", "socks5" -> ProfileItem.create(EConfigType.SOCKS).apply {
+                username = proxy.yamlString("username")
+                password = proxy.yamlString("password")
+            }
+            "http", "https" -> {
+                if (type == "https" || proxy.yamlBool("tls")) {
+                    schemeOverride = "https://"
+                }
+                ProfileItem.create(EConfigType.HTTP).apply {
+                    username = proxy.yamlString("username")
+                    password = proxy.yamlString("password")
+                }
+            }
+            "hysteria2", "hy2" -> {
+                val pwd = proxy.yamlString("password") ?: return null
+                ProfileItem.create(EConfigType.HYSTERIA2).apply {
+                    password = pwd
+                    security = AppConfig.TLS
+                    sni = proxy.yamlString("sni") ?: proxy.yamlString("servername")
+                    alpn = proxy.yamlStringList("alpn")
+                    insecure = proxy.yamlBoolOrNull("skip-cert-verify")
+                    obfsPassword = proxy.yamlString("obfs-password")
+                    portHopping = proxy.yamlString("ports")
+                    pinnedCA256 = proxy.yamlString("fingerprint")
+                }
+            }
+            "wireguard" -> {
+                val priv = proxy.yamlString("private-key") ?: return null
+                val pub = proxy.yamlString("public-key") ?: return null
+                val addresses = listOfNotNull(proxy.yamlString("ip"), proxy.yamlString("ipv6"))
+                    .joinToString(",")
+                ProfileItem.create(EConfigType.WIREGUARD).apply {
+                    secretKey = priv
+                    publicKey = pub
+                    localAddress = addresses.ifBlank { AppConfig.WIREGUARD_LOCAL_ADDRESS_V4 }
+                    preSharedKey = proxy.yamlString("pre-shared-key")
+                    mtu = proxy.yamlInt("mtu")
+                    reserved = proxy.yamlStringList("reserved")
+                }
+            }
+            "anytls" -> {
+                val pwd = proxy.yamlString("password") ?: return null
+                ProfileItem.create(EConfigType.ANYTLS).apply {
+                    password = pwd
+                    sni = proxy.yamlString("sni") ?: proxy.yamlString("servername")
+                    alpn = proxy.yamlStringList("alpn")
+                    fingerPrint = proxy.yamlString("client-fingerprint")
+                    insecure = proxy.yamlBoolOrNull("skip-cert-verify")
+                }
+            }
+            else -> return null
+        }
+
+        item.remarks = remarks
+        item.server = server
+        item.serverPort = port
+        return formatProfileUri(item, schemeOverride)
+    }
+
+    private fun ProfileItem.applyYamlTransport(proxy: Map<*, *>) {
+        val rawNetwork = proxy.yamlString("network")?.lowercase() ?: "tcp"
+        network = when {
+            rawNetwork == "ws" && proxy.yamlBool("ws-opts", "v2ray-http-upgrade") -> "httpupgrade"
+            rawNetwork == "mkcp" -> "kcp"
+            else -> rawNetwork
+        }
+        when (network) {
+            "ws", "httpupgrade" -> {
+                host = proxy.yamlString("ws-opts", "headers", "Host")
+                path = proxy.yamlString("ws-opts", "path")
+            }
+            "grpc" -> {
+                serviceName = proxy.yamlString("grpc-opts", "grpc-service-name")
+            }
+            "h2" -> {
+                host = proxy.yamlStringList("h2-opts", "host")
+                path = proxy.yamlString("h2-opts", "path")
+            }
+            "http" -> {
+                host = proxy.yamlStringList("http-opts", "headers", "Host")
+                path = proxy.yamlStringList("http-opts", "path")
+            }
+            "xhttp" -> {
+                host = proxy.yamlString("xhttp-opts", "host")
+                path = proxy.yamlString("xhttp-opts", "path")
+                xhttpMode = proxy.yamlString("xhttp-opts", "mode")
+            }
+            "kcp" -> {
+                headerType = proxy.yamlString("mkcp-opts", "header")
+                seed = proxy.yamlString("mkcp-opts", "seed")
+            }
+        }
+    }
+
+    private fun normalizeYamlDocument(yaml: String): String {
+        var text = yaml.replace("\r\n", "\n").replace("\r", "\n").trim()
+        while (text.startsWith("---\n") || text == "---") {
+            text = text.removePrefix("---").trimStart('\n').trim()
+        }
+        while (text.endsWith("\n...") || text == "...") {
+            text = text.removeSuffix("...").trimEnd('\n').trim()
+        }
+        return text
+    }
+
+    private fun Map<*, *>.yamlValue(vararg keys: String): Any? {
+        var current: Any? = this
+        for (key in keys) current = (current as? Map<*, *>)?.get(key)
+        return current
+    }
+
+    private fun Map<*, *>.yamlString(vararg keys: String): String? = when (val value = yamlValue(*keys)) {
+        is String -> value.trim().takeIf { it.isNotEmpty() }
+        is Number -> value.toString()
+        else -> null
+    }
+
+    private fun Map<*, *>.yamlInt(vararg keys: String): Int? = when (val value = yamlValue(*keys)) {
+        is Number -> value.toInt()
+        is String -> value.trim().toIntOrNull()
+        else -> null
+    }
+
+    private fun Map<*, *>.yamlBool(vararg keys: String): Boolean = yamlBoolOrNull(*keys) == true
+
+    private fun Map<*, *>.yamlBoolOrNull(vararg keys: String): Boolean? = when (val value = yamlValue(*keys)) {
+        is Boolean -> value
+        is String -> value.trim().toBooleanStrictOrNull()
+        else -> null
+    }
+
+    private fun Map<*, *>.yamlStringList(vararg keys: String): String? = when (val value = yamlValue(*keys)) {
+        is Iterable<*> -> value.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            .joinToString(",")
+            .takeIf { it.isNotBlank() }
+        is String -> value.trim().takeIf { it.isNotEmpty() }
+        else -> null
     }
 
     suspend fun importBatchConfig(

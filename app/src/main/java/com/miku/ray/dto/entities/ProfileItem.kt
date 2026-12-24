@@ -100,10 +100,12 @@ data class ProfileItem(
     }
 
     override fun equals(other: Any?): Boolean {
-        if (other == null) return false
-        val obj = other as ProfileItem
+        if (this === other) return true
+        if (other !is ProfileItem) return false
+        val obj = other
 
-        return (this.server == obj.server
+        return (this.configType == obj.configType
+            && this.server == obj.server
             && this.serverPort == obj.serverPort
             && this.password == obj.password
             && this.method == obj.method

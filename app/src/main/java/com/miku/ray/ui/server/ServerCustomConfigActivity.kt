@@ -178,11 +178,18 @@ class ServerCustomConfigActivity : BaseActivity() {
                 snackbarError(getString(R.string.toast_pinned_server_delete_blocked), title = getString(R.string.title_alerter_error))
                 return true
             }
-            showDeleteConfirmDialog(context = this, messageRes = R.string.del_config_dialog_comfirm_message) {
+            val performDelete = {
                 MmkvManager.removeServer(editGuid)
                 SettingsChangeManager.makeSetupGroupTab()
                 toastSuccess(R.string.toast_delete_success)
                 finish()
+            }
+            if (MmkvManager.decodeSettingsBool(AppConfig.PREF_CONFIRM_REMOVE, true)) {
+                showDeleteConfirmDialog(context = this, messageRes = R.string.del_config_dialog_comfirm_message) {
+                    performDelete()
+                }
+            } else {
+                performDelete()
             }
         }
         return true
@@ -214,11 +221,6 @@ class ServerCustomConfigActivity : BaseActivity() {
     }
 
     override fun onOptionsItemSelected(item: MenuItem) = when (item.itemId) {
-        0x6d03 -> { setVisualMode(!visualMode); true }
-        0x6d02 -> {
-            ProfileGroupPicker.choose(this, selectedGroup) { selectedGroup = it.id }
-            true
-        }
         R.id.del_config -> {
             deleteServer()
             true

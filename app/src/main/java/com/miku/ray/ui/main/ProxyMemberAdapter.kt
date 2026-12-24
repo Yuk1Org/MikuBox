@@ -44,11 +44,18 @@ class ProxyMemberAdapter(
 
     /** name → region code, read once per screen: it walks the MMKV store. */
     private var regions: Map<String, String> = emptyMap()
+    private var canProbe: Boolean = true
 
-    fun submit(members: List<Member>, selected: String?, regions: Map<String, String>) {
+    fun submit(
+        members: List<Member>,
+        selected: String?,
+        regions: Map<String, String>,
+        canProbe: Boolean = true,
+    ) {
         this.members = members
         this.selected = selected
         this.regions = regions
+        this.canProbe = canProbe
         notifyDataSetChanged()
     }
 
@@ -92,9 +99,19 @@ class ProxyMemberAdapter(
             bindDelay(member)
             bindLead(member)
 
-            // Wiping a pin is a choice about the group, not a node to probe.
-            binding.memberTest.visibility = if (member.automatic) View.INVISIBLE else View.VISIBLE
-            binding.memberTest.setOnClickListener { onTest(member.name) }
+            // Wiping a pin is a choice about the group, not a node to probe,
+            // and per-node probing only applies to the profile currently running.
+            val showProbe = canProbe && !member.automatic
+            binding.memberTest.visibility = when {
+                !canProbe -> View.GONE
+                member.automatic -> View.INVISIBLE
+                else -> View.VISIBLE
+            }
+            binding.memberTest.isEnabled = showProbe
+            binding.memberTest.isClickable = showProbe
+            binding.memberTest.setOnClickListener(
+                if (showProbe) View.OnClickListener { onTest(member.name) } else null,
+            )
             binding.root.setOnClickListener { onPick(if (member.automatic) "" else member.name) }
         }
 

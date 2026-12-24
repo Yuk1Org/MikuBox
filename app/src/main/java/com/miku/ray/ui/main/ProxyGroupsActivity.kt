@@ -173,6 +173,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
             // A selector is never "automatic": it always has a chosen member.
             selected = if (group?.automatic == true && !group.pinned) "" else group?.selected,
             regions = ExitRegion.measuredRegions(),
+            canProbe = live,
         )
 
         binding.memberList.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
@@ -291,6 +292,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     /** Probes every member of the visible group, streaming results in as they land. */
     private fun testGroup() {
+        if (!live) return
         val group = groups.getOrNull(current) ?: return
         val impl = impl ?: return
         if (probeJob?.isActive == true) return
@@ -319,6 +321,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     /** Probes one member, from its row's action button. */
     private fun probe(name: String) {
+        if (!live) return
         val impl = impl ?: return
         if (name.isBlank()) return
         val groupName = groups.getOrNull(current)?.name ?: return

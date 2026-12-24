@@ -483,6 +483,15 @@ object MmkvManager {
     }
 
     fun resetGroupTraffic(subscriptionId: String) {
+        if (subscriptionId.isBlank()) {
+            decodeAllServerList().forEach { guid -> resetProfileTraffic(guid) }
+            val groupIds = (decodeSubsList() + DEFAULT_SUBSCRIPTION_ID).distinct()
+            groupIds.forEach { subId ->
+                serverAffStorage.remove(groupTrafficUpKey(subId))
+                serverAffStorage.remove(groupTrafficDownKey(subId))
+            }
+            return
+        }
         val subId = getSubscriptionId(subscriptionId)
         decodeServerList(subId).forEach { guid -> resetProfileTraffic(guid) }
         serverAffStorage.remove(groupTrafficUpKey(subId))

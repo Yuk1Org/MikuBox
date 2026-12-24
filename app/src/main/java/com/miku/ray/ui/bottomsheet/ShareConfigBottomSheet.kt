@@ -5,11 +5,8 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import com.miku.ray.AppConfig
 import com.miku.ray.R
-import com.miku.ray.enums.EConfigType
-import com.miku.ray.extension.isComplexType
-import com.miku.ray.handler.MmkvManager
+import com.miku.ray.handler.AngConfigManager
 
 class ShareConfigBottomSheet : BaseBottomSheetFragment() {
 
@@ -64,10 +61,7 @@ class ShareConfigBottomSheet : BaseBottomSheetFragment() {
 
         view.findViewById<View>(R.id.share_file)?.setOnClickListener(clickListener)
 
-        val typeEnum = EConfigType.fromInt(configType)
-        val isCustomConfig = typeEnum?.isComplexType() == true
-
-        if (isCustomConfig) {
+        if (AngConfigManager.shareUriOrNull(configGuid).isNullOrBlank()) {
             shareClipboardView?.visibility = View.GONE
         }
     }

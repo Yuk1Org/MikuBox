@@ -27,15 +27,19 @@ object MikuRayGroupFileManager {
 
     fun buildGroupExportPayload(subscriptionId: String, groupName: String): MikuRayExportPayload? {
         val impl = MikuProfiles.impl ?: return buildLegacyGroupExportPayload(subscriptionId, groupName)
-        val subId = subscriptionId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
+        val exportAll = subscriptionId.isBlank()
         impl.sync()
 
         val profiles = impl.list()
-            .filter { it.groupId == subId }
+            .let { list -> if (exportAll) list else list.filter { it.groupId == subscriptionId } }
             .map { exportedProfile(it) }
         if (profiles.isEmpty()) return null
 
-        val groupSettings = MmkvManager.decodeSubscription(subId)?.copy(remarks = groupName)
+        val groupSettings = if (exportAll) {
+            null
+        } else {
+            MmkvManager.decodeSubscription(subscriptionId)?.copy(remarks = groupName)
+        }
 
         return MikuRayExportPayload(
             type = MikuRayExportPayload.TYPE_GROUP,
@@ -61,14 +65,22 @@ object MikuRayGroupFileManager {
     }
 
     private fun buildLegacyGroupExportPayload(subscriptionId: String, groupName: String): MikuRayExportPayload? {
-        val subId = subscriptionId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
-        val guids = MmkvManager.decodeServerList(subId)
+        val exportAll = subscriptionId.isBlank()
+        val guids = if (exportAll) {
+            MmkvManager.decodeAllServerList()
+        } else {
+            MmkvManager.decodeServerList(subscriptionId)
+        }
         if (guids.isEmpty()) return null
 
         val profiles = guids.mapNotNull { buildLegacyExportedProfile(it) }
         if (profiles.isEmpty()) return null
 
-        val groupSettings = MmkvManager.decodeSubscription(subId)?.copy(remarks = groupName)
+        val groupSettings = if (exportAll) {
+            null
+        } else {
+            MmkvManager.decodeSubscription(subscriptionId)?.copy(remarks = groupName)
+        }
 
         return MikuRayExportPayload(
             type = MikuRayExportPayload.TYPE_GROUP,

@@ -28,9 +28,7 @@ import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.ui.server.ServerAnytlsActivity
 import com.miku.ray.ui.server.ServerCustomConfigActivity
-import com.miku.ray.ui.server.ServerGroupActivity
 import com.miku.ray.ui.server.ServerHysteria2Activity
-import com.miku.ray.ui.server.ServerProxyChainActivity
 import com.miku.ray.ui.server.ServerShadowsocksActivity
 import com.miku.ray.ui.server.ServerSocksActivity
 import com.miku.ray.ui.server.ServerTrojanActivity
@@ -41,9 +39,6 @@ import com.miku.ray.extension.snackbarDefault
 import com.miku.ray.extension.snackbarSuccess
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.helper.SimpleItemTouchHelperCallback
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.miku.ray.util.showBlur
-import com.miku.ray.remixicon.R as RemixR
 
 class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
     private val ownerActivity: MainActivity
@@ -312,16 +307,10 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
         .putExtra("createConfigType", profile.configType.value)
         .putExtra("subscriptionId", subId)
         when (profile.configType) {
-            EConfigType.CUSTOM -> {
-                ownerActivity.startActivity(intent.setClass(ownerActivity, ServerCustomConfigActivity::class.java))
-            }
-
-            EConfigType.POLICYGROUP -> {
-                ownerActivity.startActivity(intent.setClass(ownerActivity, ServerGroupActivity::class.java))
-            }
-
+            EConfigType.CUSTOM,
+            EConfigType.POLICYGROUP,
             EConfigType.PROXYCHAIN -> {
-                ownerActivity.startActivity(intent.setClass(ownerActivity, ServerProxyChainActivity::class.java))
+                ownerActivity.startActivity(intent.setClass(ownerActivity, ServerCustomConfigActivity::class.java))
             }
 
             EConfigType.VMESS -> {
@@ -373,7 +362,7 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
             return
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_CONFIRM_REMOVE)) {
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_CONFIRM_REMOVE, true)) {
             showDeleteConfirmDialog(context = ownerActivity, messageRes = R.string.del_config_dialog_comfirm_message) {
                 removeServerSub(guid, position)
             }
@@ -392,24 +381,6 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
             message = getString(R.string.toast_delete_success),
             title = remarks
         )
-    }
-
-    private fun togglePinServer(guid: String, currentlyPinned: Boolean) {
-        val actionLabel = getString(
-            if (currentlyPinned) R.string.action_unpin_server else R.string.action_pin_server
-        )
-        MaterialAlertDialogBuilder(ownerActivity)
-        .setTitle(R.string.title_pin_server)
-        .setIcon(RemixR.drawable.rmx_map_pushpin_line)
-        .setItems(arrayOf(actionLabel)) { _, _ ->
-            val nowPinned = mainViewModel.togglePinServer(guid)
-            ownerActivity.snackbarSuccess(
-                getString(if (nowPinned) R.string.toast_server_pinned else R.string.toast_server_unpinned),
-                title = getString(R.string.title_alerter_success)
-            )
-        }
-        .setNegativeButton(android.R.string.cancel, null)
-        .showBlur()
     }
 
     private fun setSelectServer(guid: String) {
@@ -450,10 +421,6 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
 
         override fun onShare(guid: String, profile: ProfileItem, position: Int, more: Boolean) {
             ownerActivity.showShareBottomSheet(guid, profile.configType.value)
-        }
-
-        override fun onPinToggle(guid: String, position: Int, isPinned: Boolean) {
-            togglePinServer(guid, isPinned)
         }
 
         override fun onOpenGroups(guid: String) {

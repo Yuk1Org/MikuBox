@@ -39,7 +39,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import com.king.camera.scan.CameraScan
 import com.miku.ray.AppConfig
@@ -65,7 +64,6 @@ import com.miku.ray.handler.MikuRayGroupFileManager
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import com.miku.ray.handler.SettingsManager
-import com.miku.ray.handler.SubscriptionUpdater
 import com.miku.ray.ui.about.AboutActivity
 import com.miku.ray.ui.backup.BackupActivity
 import com.miku.ray.ui.backup.BackupManager
@@ -143,18 +141,6 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
 
     private val TAG_HOME_BANNER_DEFAULT = "DEFAULT_HOME_BANNER"
     private val TAG_HOME_BANNER_HIDDEN = "HIDDEN_HOME_BANNER"
-
-    private val tabSelectedListener = object : TabLayout.OnTabSelectedListener {
-        override fun onTabSelected(tab: TabLayout.Tab) {
-            applyTabSelectedStyle(tab, true, tab.position, binding.tabGroup.tabCount)
-        }
-
-        override fun onTabUnselected(tab: TabLayout.Tab) {
-            applyTabSelectedStyle(tab, false, tab.position, binding.tabGroup.tabCount)
-        }
-
-        override fun onTabReselected(tab: TabLayout.Tab) {}
-    }
 
     private val requestVpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) startV2Ray()
@@ -239,7 +225,6 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             }
         }
 
-        SubscriptionUpdater.sync()
         syncWeatherBackgroundUpdates()
 
         mainViewModel.reloadServerList()
@@ -1446,14 +1431,6 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         iconView.visibility = View.VISIBLE
     }
 
-    private fun applyTabSelectedStyle(
-        tab: TabLayout.Tab?,
-        selected: Boolean,
-        position: Int = tab?.position ?: 0,
-        tabCount: Int = binding.tabGroup.tabCount
-    ) {
-    }
-
     private fun setupGroupTab() {
         lifecycleScope.launch(Dispatchers.IO) {
             // Reused group fragments need new contents as well as new tab metadata.
@@ -1507,16 +1484,6 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                         }
                     }
                 }.also { it.attach() }
-
-                binding.tabGroup.post {
-                    for (i in 0 until binding.tabGroup.tabCount) {
-                        val tab = binding.tabGroup.getTabAt(i)
-                        applyTabSelectedStyle(tab, i == binding.tabGroup.selectedTabPosition, i, binding.tabGroup.tabCount)
-                    }
-                }
-
-                binding.tabGroup.removeOnTabSelectedListener(tabSelectedListener)
-                binding.tabGroup.addOnTabSelectedListener(tabSelectedListener)
 
                 if (targetIndex >= 0) {
                     binding.viewPager.setCurrentItem(targetIndex, false)

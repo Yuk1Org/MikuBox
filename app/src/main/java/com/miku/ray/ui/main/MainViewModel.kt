@@ -391,7 +391,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportAllServer(): Int {
         val serverListCopy =
         if (subscriptionId.isEmpty() && keywordFilter.isEmpty()) {
-            serverList
+            MmkvManager.decodeAllServerList()
         } else {
             serversCache.map { it.guid }.toList()
         }
@@ -481,7 +481,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCountryCodesForGroup() {
         cancelCountryCodeTest()
-        MmkvManager.clearAllCountryCodes(MmkvManager.decodeServerList(subscriptionId))
+        val targetGuids = if (subscriptionId.isBlank()) {
+            MmkvManager.decodeAllServerList()
+        } else {
+            MmkvManager.decodeServerList(subscriptionId)
+        }
+        MmkvManager.clearAllCountryCodes(targetGuids)
         notifyListChanged(-1)
     }
 
@@ -629,25 +634,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeDuplicateServer(): Int {
-        val serversCacheCopy = serversCache.toList().toMutableList()
+        val serversCacheCopy = serversCache.toList()
         val deleteServer = mutableListOf<String>()
         val pinnedServers = MmkvManager.decodePinnedServers()
+        val selectedGuid = MmkvManager.getSelectServer()
 
-        serversCacheCopy.forEachIndexed { index, sc ->
-            val profile = sc.profile
-            if (profile.configType.isComplexType()) {
-                return@forEachIndexed
+        val nativeProfiles = MikuProfiles.impl
+        if (nativeProfiles != null) {
+            val groupedByConfig = LinkedHashMap<String, MutableList<String>>()
+            for (sc in serversCacheCopy) {
+                val rawConfig = nativeProfiles.get(sc.guid)?.config ?: continue
+                val key = normalizeCanonicalConfig(rawConfig)
+                if (key.isEmpty()) continue
+                groupedByConfig.getOrPut(key) { mutableListOf() }.add(sc.guid)
             }
-
-            serversCacheCopy.forEachIndexed { index2, sc2 ->
-                if (index2 > index) {
-                    val profile2 = sc2.profile
-                    if (profile2.configType.isComplexType()) {
-                        return@forEachIndexed
+            for (guids in groupedByConfig.values) {
+                if (guids.size <= 1) continue
+                val kept = guids.filter { pinnedServers.contains(it) }.toMutableSet()
+                if (kept.isEmpty()) {
+                    kept.add(guids.firstOrNull { it == selectedGuid } ?: guids.first())
+                }
+                for (guid in guids) {
+                    if (guid !in kept && !pinnedServers.contains(guid)) {
+                        deleteServer.add(guid)
                     }
+                }
+            }
+        } else {
+            serversCacheCopy.forEachIndexed { index, sc ->
+                val profile = sc.profile
+                if (profile.configType.isComplexType()) {
+                    return@forEachIndexed
+                }
 
-                    if (profile == profile2 && !deleteServer.contains(sc2.guid) && !pinnedServers.contains(sc2.guid)) {
-                        deleteServer.add(sc2.guid)
+                serversCacheCopy.forEachIndexed { index2, sc2 ->
+                    if (index2 > index) {
+                        val profile2 = sc2.profile
+                        if (profile2.configType.isComplexType()) {
+                            return@forEachIndexed
+                        }
+
+                        if (profile == profile2 && !deleteServer.contains(sc2.guid) && !pinnedServers.contains(sc2.guid)) {
+                            deleteServer.add(sc2.guid)
+                        }
                     }
                 }
             }
@@ -658,6 +687,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         return deleteServer.count()
     }
+
+    private fun normalizeCanonicalConfig(config: String): String =
+        config.replace("\r\n", "\n").replace("\r", "\n").trim()
 
     fun removeAllServer(): Int {
         val count =
@@ -763,10 +795,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetGroupTraffic() {
-        val groupId = subscriptionId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
-        val profileIds = MikuProfiles.impl?.list().orEmpty()
-            .filter { it.groupId == groupId }
-            .map { it.id }
+        val profileIds = if (subscriptionId.isBlank()) {
+            MikuProfiles.impl?.list().orEmpty().map { it.id }
+        } else {
+            MikuProfiles.impl?.list().orEmpty()
+                .filter { it.groupId == subscriptionId }
+                .map { it.id }
+        }
         MikuCoreBridge.resetProfileTraffic(profileIds)
         MmkvManager.resetGroupTraffic(subscriptionId)
         notifyListChanged(-1)
@@ -824,7 +859,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 testId = activeTestId.orEmpty(),
             )
         )
-        MmkvManager.clearAllTestDelayResults(MmkvManager.decodeServerList(subscriptionId))
+        val targetGuids = if (subscriptionId.isBlank()) {
+            MmkvManager.decodeAllServerList()
+        } else {
+            MmkvManager.decodeServerList(subscriptionId)
+        }
+        MmkvManager.clearAllTestDelayResults(targetGuids)
         updateCache()
         notifyListChanged(-1)
     }

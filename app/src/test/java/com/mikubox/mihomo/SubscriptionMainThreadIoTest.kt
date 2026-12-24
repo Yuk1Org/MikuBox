@@ -286,33 +286,40 @@ class SubscriptionMainThreadIoTest {
         loadGate = gate
         val intent = Intent(context, SubEditActivity::class.java)
             .putExtra("subId", subscription.id)
-        val first = Robolectric.buildActivity(SubEditActivity::class.java, intent).create().get()
-        assertTrue("Editor should start loading the subscription", loadStarted.await(3, TimeUnit.SECONDS))
-
+        val firstController = Robolectric.buildActivity(SubEditActivity::class.java, intent).create()
+        val first = firstController.get()
         val state = Bundle()
-        SubEditActivity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java)
-            .apply { isAccessible = true }
-            .invoke(first, state)
-        gate.countDown()
-        loadGate = null
-
-        val second = Robolectric.buildActivity(SubEditActivity::class.java, intent)
-            .setup(state)
-            .get()
-        val urlField = second.findViewById<EditText>(R.id.et_url)
-        waitUntil {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            urlField.text.toString() == subscription.url
-        }
-        val menu = MenuBuilder(second)
-        val saveItem = menu.add(0, 0x3001, 0, android.R.string.ok)
-        assertTrue(second.onOptionsItemSelected(saveItem))
-        waitUntil {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            movedToGroup.get()
+        try {
+            assertTrue("Editor should start loading the subscription", loadStarted.await(10, TimeUnit.SECONDS))
+            SubEditActivity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java)
+                .apply { isAccessible = true }
+                .invoke(first, state)
+        } finally {
+            gate.countDown()
+            loadGate = null
+            firstController.pause().stop().destroy()
         }
 
-        assertEquals("Recreated editor must preserve the original group", "group-1", movedGroupId)
+        val secondController = Robolectric.buildActivity(SubEditActivity::class.java, intent).setup(state)
+        try {
+            val second = secondController.get()
+            val urlField = second.findViewById<EditText>(R.id.et_url)
+            waitUntil(message = "Recreated editor did not finish loading subscription URL") {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                urlField.text.toString() == subscription.url
+            }
+            val menu = MenuBuilder(second)
+            val saveItem = menu.add(0, 0x3001, 0, android.R.string.ok)
+            assertTrue(second.onOptionsItemSelected(saveItem))
+            waitUntil(message = "Recreated editor save did not invoke moveToGroup") {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                movedToGroup.get()
+            }
+
+            assertEquals("Recreated editor must preserve the original group", "group-1", movedGroupId)
+        } finally {
+            secondController.pause().stop().destroy()
+        }
     }
 
     @Test
@@ -367,11 +374,16 @@ class SubscriptionMainThreadIoTest {
         throw NoSuchFieldException("Field '$name' not found on ${target.javaClass.name}")
     }
 
-    private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
+    private fun waitUntil(
+        timeoutMs: Long = 10_000L,
+        message: String = "Timed out after ${timeoutMs}ms waiting for condition",
+        condition: () -> Boolean,
+    ) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20L)
         }
+        throw AssertionError(message)
     }
 }

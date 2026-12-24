@@ -234,7 +234,8 @@ class SchemesAndSubRefreshTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val recycler = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_view)
-            waitUntil { recycler.adapter?.itemCount == 1 }
+            // MainRecyclerAdapter always appends 1 footer row (data.size + 1).
+            waitUntil { recycler.adapter?.itemCount == 2 }
             recycler.measure(
                 View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
@@ -326,13 +327,14 @@ class SchemesAndSubRefreshTest {
         }
     }
 
-    private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean) {
+    private fun waitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             if (condition()) return
             Thread.sleep(20L)
         }
+        throw AssertionError("Timed out after ${timeoutMs}ms waiting for condition")
     }
 
     @Test

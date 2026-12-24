@@ -1112,11 +1112,12 @@ class UiFeedbackAndWeatherTest {
         return messages.lastOrNull()?.text?.toString() ?: latestToastText()
     }
 
-    private fun waitUntil(timeoutMs: Long = 3000L, condition: () -> Boolean) {
+    private fun waitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20L)
         }
+        throw AssertionError("Timed out after ${timeoutMs}ms waiting for condition")
     }
 }

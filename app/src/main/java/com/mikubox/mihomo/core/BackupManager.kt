@@ -72,7 +72,13 @@ object BackupManager {
                 when (type) {
                     "s" -> {
                         val value = entry.getString("v")
-                        if (name == "miku_core_overrides" && key == "extra.${ScriptLibrary.KEY}") ScriptLibrary.decode(value)
+                        if (name == "miku_core_overrides") {
+                            when (key) {
+                                "extra.${ScriptLibrary.KEY}" -> ScriptLibrary.decode(value)
+                                "extra.hosts", "extra.dns.nameserver-policy" ->
+                                    if (value.isNotBlank()) JSONObject(value)
+                            }
+                        }
                         if (name == "mihomo_profiles") {
                             when (key) {
                                 "profiles" -> com.mikubox.mihomo.profile.MihomoProfileStore.validateBackupContent(value)

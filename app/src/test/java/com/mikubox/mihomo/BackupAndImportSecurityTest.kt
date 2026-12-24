@@ -807,6 +807,43 @@ class BackupAndImportSecurityTest {
     }
 
     @Test
+    fun backupRestoreRejectsMalformedHostsAndNameserverPolicyJson() {
+        installNativeProfileBridge()
+        val prefs = context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("extra.hosts", """{"ok.test":"1.2.3.4"}""")
+            .putString("extra.dns.nameserver-policy", """{"+.ok.test":"1.1.1.1"}""")
+            .commit()
+
+        for (badKey in listOf("extra.hosts", "extra.dns.nameserver-policy")) {
+            val corruptNative = JSONObject()
+                .put("version", 1)
+                .put("stores", JSONObject().put(
+                    "miku_core_overrides",
+                    JSONObject().put(badKey, JSONObject().put("t", "s").put("v", "{not-json")),
+                ))
+                .toString()
+            val backup = JSONObject()
+                .put("format", "mikuray-backup")
+                .put("version", 1)
+                .put("mihomo", corruptNative)
+                .put("files", JSONArray().put(JSONObject()
+                    .put("path", "dummy.mmkv")
+                    .put("base64", Base64.encodeToString("mmkv".toByteArray(), Base64.NO_WRAP))))
+                .toString()
+            val backupFile = File(tempDir, "corrupt-$badKey.mikubackup").apply {
+                writeText(backup, Charsets.UTF_8)
+            }
+
+            val result = BackupManager.importFromFile(context, backupFile)
+            assertTrue("Malformed $badKey must fail import, got $result", result is BackupManager.ImportResult.Error)
+        }
+        assertEquals("""{"ok.test":"1.2.3.4"}""", prefs.getString("extra.hosts", null))
+        assertEquals("""{"+.ok.test":"1.1.1.1"}""", prefs.getString("extra.dns.nameserver-policy", null))
+        assertEquals(0, ShadowMmkv.restoreCalls)
+    }
+
+    @Test
     fun backupExportDeletesTempBannerAndSoundFilesOnSuccess() {
         val bannerUri = testUri("/banner.jpg")
         val soundUri = testUri("/sound.bin")

@@ -61,3 +61,4 @@
 - [x] [43](issues/43-per-app-filtered-import.md)
 - [x] [44](issues/44-backup-font-size-limit.md)
 - [x] [45](issues/45-exit-picker-stale-region.md)
+- [x] [46](issues/46-reset-settings-native-stores.md)

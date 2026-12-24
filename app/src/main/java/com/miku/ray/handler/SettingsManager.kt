@@ -515,6 +515,26 @@ object SettingsManager {
 
     fun resetAllSettings(context: Context) {
         MmkvManager.clearAllSettings()
+        listOf(
+            "mihomo_core_settings",
+            "mihomo_vpn_settings",
+            "miku_core_overrides",
+            "miku_dns_settings",
+            "miku_dns_overrides",
+            "miku_android_routes",
+            "mihomo_routing_choices",
+        ).forEach { name ->
+            val editor = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+                .edit().clear()
+            check(editor.commit()) { "Could not reset $name" }
+        }
+        val profilePrefs = context.applicationContext
+            .getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        val profileEditor = profilePrefs.edit()
+        profilePrefs.all.keys
+            .filter { it.startsWith("routing:") || it.startsWith("routing-policies:") }
+            .forEach(profileEditor::remove)
+        check(profileEditor.commit()) { "Could not reset profile routing settings" }
         clearManagedSettingsFiles(context)
         CustomFontManager.clearFont(context)
         LauncherAliasSwitcher.applyAliases(
@@ -524,6 +544,7 @@ object SettingsManager {
         )
         ensureDefaultSettings()
         initRoutingRulesets(context)
+        setNightMode()
         SettingsChangeManager.notifyUiCustomizationChanged()
     }
 

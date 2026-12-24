@@ -4,13 +4,19 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.appcompat.app.AppCompatDelegate
 import com.miku.ray.AppConfig
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsManager
+import com.mikubox.mihomo.core.CoreOverrides
+import com.mikubox.mihomo.core.DnsOverrides
+import com.mikubox.mihomo.core.MihomoCoreSettings
+import com.mikubox.mihomo.core.VpnRoutes
 import com.miku.ray.util.CustomFontManager
 import com.miku.ray.util.LauncherAliasSwitcher
+import com.mikubox.mihomo.profile.ProfileRouting
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +53,7 @@ class ResetAllSettingsResourcesTest {
 
     @After
     fun tearDown() {
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         UiFeedbackShadowMmkv.reset()
         CustomFontManager.clearFont(context)
     }
@@ -106,6 +113,44 @@ class ResetAllSettingsResourcesTest {
             pm.getComponentEnabledSetting(
                 ComponentName(context.packageName, "com.miku.ray.ui.LauncherMikuTealMiku1"),
             ),
+        )
+    }
+
+    @Test
+    fun resetAllSettingsClearsNativeCoreVpnDnsAndRoutePreferences() {
+        MihomoCoreSettings.setAllowLan(context, true)
+        CoreOverrides.setExtra(context, "vpn.allow-bypass", "false")
+        DnsOverrides.setNameserver(context, "1.1.1.1")
+        VpnRoutes.setCustom(context, "10.0.0.0/8")
+        val routingPrefs = context.getSharedPreferences("mihomo_routing_choices", Context.MODE_PRIVATE)
+        routingPrefs.edit().putString("exit:kept-profile", "JP").commit()
+        val profilePrefs = context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+        profilePrefs.edit()
+            .putString("profiles", "[]")
+            .putBoolean("routing:kept-profile", false)
+            .putStringSet("routing-policies:kept-profile", setOf("Ads"))
+            .commit()
+        MmkvManager.encodeSettings(AppConfig.PREF_UI_MODE_NIGHT, "2")
+        SettingsManager.setNightMode()
+
+        SettingsManager.resetAllSettings(context)
+
+        assertFalse("allow-lan should return to its default", MihomoCoreSettings.allowLan(context))
+        assertEquals("VPN allow-bypass override should be cleared", "", CoreOverrides.extra(context, "vpn.allow-bypass"))
+        assertEquals("DNS nameserver override should be cleared", "", DnsOverrides.nameserver(context))
+        assertEquals("Custom VPN routes should be cleared", "", VpnRoutes.custom(context))
+        assertTrue("Routing choices should be cleared", routingPrefs.all.isEmpty())
+        assertTrue("Profile routing switches should be cleared", ProfileRouting.enabled(context, "kept-profile"))
+        assertTrue("Profile policy switches should be cleared", ProfileRouting.disabledPolicies(context, "kept-profile").isEmpty())
+        assertTrue(
+            "Server profiles must survive resetting settings",
+            context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE)
+                .getString("profiles", null) == "[]",
+        )
+        assertEquals(
+            "Night mode should return to follow-system after reset",
+            AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
+            AppCompatDelegate.getDefaultNightMode(),
         )
     }
 }

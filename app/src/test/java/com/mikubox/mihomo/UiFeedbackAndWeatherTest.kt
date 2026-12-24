@@ -96,6 +96,11 @@ class UiFeedbackShadowMmkv {
     }
 
     @Implementation
+    fun clearAll() {
+        store().clear()
+    }
+
+    @Implementation
     fun encode(key: String, value: String?): Boolean {
         if (value == null) store().remove(key) else store()[key] = value
         return true

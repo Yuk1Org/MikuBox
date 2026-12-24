@@ -71,14 +71,26 @@ object WireguardFmt : FmtBase() {
         config.mtu = Utils.parseInt(interfaceParams["mtu"] ?: AppConfig.WIREGUARD_LOCAL_MTU)
         config.publicKey = peerParams["publickey"].orEmpty()
         config.preSharedKey = peerParams["presharedkey"]?.nullIfBlank()
-        val endpoint = peerParams["endpoint"].orEmpty()
-        val endpointParts = endpoint.split(":", limit = 2)
-        if (endpointParts.size == 2) {
-            config.server = endpointParts[0]
-            config.serverPort = endpointParts[1]
+        val endpoint = peerParams["endpoint"].orEmpty().trim()
+        if (endpoint.startsWith("[")) {
+            val closeBracket = endpoint.indexOf(']')
+            if (closeBracket > 1) {
+                config.server = endpoint.substring(1, closeBracket)
+                val rest = endpoint.substring(closeBracket + 1)
+                config.serverPort = if (rest.startsWith(":")) rest.substring(1) else ""
+            } else {
+                config.server = endpoint
+                config.serverPort = ""
+            }
         } else {
-            config.server = endpoint
-            config.serverPort = ""
+            val endpointParts = endpoint.split(":", limit = 2)
+            if (endpointParts.size == 2) {
+                config.server = endpointParts[0]
+                config.serverPort = endpointParts[1]
+            } else {
+                config.server = endpoint
+                config.serverPort = ""
+            }
         }
         config.reserved = peerParams["reserved"] ?: "0,0,0"
 

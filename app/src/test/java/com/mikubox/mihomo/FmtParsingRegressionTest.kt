@@ -1,0 +1,42 @@
+package com.mikubox.mihomo
+
+import android.app.Application
+import com.miku.ray.fmt.FmtBase
+import com.miku.ray.fmt.WireguardFmt
+import java.net.URI
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], application = Application::class)
+class FmtParsingRegressionTest {
+
+    @Test
+    fun wireguardConfParsesBracketedIpv6AndIpv4Endpoints() {
+        val ipv6Conf = """
+            [Interface]
+            PrivateKey = privkey
+            Address = 10.0.0.2/32
+
+            [Peer]
+            PublicKey = pubkey
+            Endpoint = [2001:db8::1]:51820
+        """.trimIndent()
+        val ipv6Item = WireguardFmt.parseWireguardConfFile(ipv6Conf)
+        assertEquals("2001:db8::1", ipv6Item.server)
+        assertEquals("51820", ipv6Item.serverPort)
+
+        val ipv6NoPortConf = ipv6Conf.replace("[2001:db8::1]:51820", "[2001:db8::1]")
+        val ipv6NoPort = WireguardFmt.parseWireguardConfFile(ipv6NoPortConf)
+        assertEquals("2001:db8::1", ipv6NoPort.server)
+        assertEquals("", ipv6NoPort.serverPort)
+
+        val ipv4Conf = ipv6Conf.replace("[2001:db8::1]:51820", "198.51.100.7:51820")
+        val ipv4Item = WireguardFmt.parseWireguardConfFile(ipv4Conf)
+        assertEquals("198.51.100.7", ipv4Item.server)
+        assertEquals("51820", ipv4Item.serverPort)
+    }
+}

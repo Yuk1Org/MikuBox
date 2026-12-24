@@ -12,13 +12,13 @@ An Android universal proxy toolchain powered by **Mihomo**.
 
 [![Banner](https://raw.githubusercontent.com/HatsuneMikuUwU/MikuBoxForAndroid/main/image/uwu_banner.png)]()
 
-## v0.2.12 安全加固与诊断日志
+## v0.2.13 入口修复、二维码导出与品牌统一
 
-- **安全与边界加固**：在 HTTPS 跳转与重定向时剥离 `Proxy-Authorization`，为 HTTP 响应、备份/主题导入导出及托管资源加入大小与路径边界校验；完整 YAML 解析上限与 **16 MiB** 订阅上限对齐，脚本编辑器同步对齐 **256 KiB** 上限。
-- **诊断与日志导出**：日志与崩溃导出统一以 `MikuBox` 命名（`MikuBox_logcat_*.txt` / `MikuBox_crash_*.txt`），自动打包轮转持久化的核心日志 `core.log.1`、`core.log` 与 `core-stderr.log`，并保留 Go 核心 `logrus` 日志级别与启动/停止耗时。
-- **连接与保活模型（自 v0.2.11）**：仅保留**手动连接 + 运行时前台保活**，无应用自主唤醒、后台恢复守护或自动重连；配置、DNS 与规则供应器就绪后才建立 TUN，划掉任务或息屏保持连接，进程被系统终止后保持断开。如需系统级自动维护连接，请使用 Android「始终开启的 VPN」。
+- **二维码导出与分享**：补齐单节点、YAML 配置与订阅 URL 的二维码 PNG 保存与系统分享（`MikuBox_qr_*.png`），按 2953 字节容量显式提示超限；`share_clipboard` 仅在有真实单节点 URI/订阅 URL 时显示。
+- **死入口与交互全面修复**：接线服务器指示器样式选择面板、恢复「从最近任务中隐藏」与全部 182 个启动器静态快捷方式、注册桌面开关/流量详情小组件（内部广播隔离到非导出接收器）、修复暗色/纯黑/动态取色/ISP 摘要/确认删除/“All” 标签页范围/小数超时/Hysteria2 带宽与端口跳跃往返，并清理死 XML 与不受支持的 Xray 表单控件。
+- **品牌与导出统一**：配置归档导出扩展名切换为 `.mikubox`（保留 `MKRY` 魔数与旧 `.mikuray` 导入兼容），同步更新备份/主题错误文案、默认主题名、`WeatherHelper` User-Agent、维护者卡片与测试构建提示为 `MikuBox` / `Yuk1Org`。
 
-详见 [v0.2.12 更新说明](docs/releases/v0.2.12.md) 与 [v0.2.11 更新说明](docs/releases/v0.2.11.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
+详见 [v0.2.13 更新说明](docs/releases/v0.2.13.md) 与 [v0.2.12 更新说明](docs/releases/v0.2.12.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
 
 ## 配置与连接管理
 

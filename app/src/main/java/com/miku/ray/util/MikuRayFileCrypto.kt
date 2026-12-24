@@ -16,6 +16,7 @@ object MikuRayFileCrypto {
 
     private const val SALT_LENGTH = 16
     private const val IV_LENGTH = 12
+    private const val MAX_HEADER_FIELD_LENGTH = 64
     private const val GCM_TAG_BITS = 128
     private const val PBKDF2_ITERATIONS = 120_000
     private const val KEY_LENGTH_BITS = 256
@@ -63,15 +64,25 @@ object MikuRayFileCrypto {
             val buffer = ByteBuffer.wrap(fileBytes).order(ByteOrder.BIG_ENDIAN)
             buffer.position(MAGIC.size)
 
+            if (buffer.remaining() < 2) {
+                throw MikuRayCryptoException("Truncated .mikuray file header")
+            }
+
             val version = buffer.get()
             if (version != VERSION) {
                 throw MikuRayCryptoException("Unsupported .mikuray file version: $version")
             }
 
-            val saltLength = buffer.get().toInt()
+            val saltLength = buffer.get().toInt() and 0xFF
+            if (saltLength !in 1..MAX_HEADER_FIELD_LENGTH || buffer.remaining() <= saltLength) {
+                throw MikuRayCryptoException("Invalid .mikuray salt length in header: $saltLength")
+            }
             val salt = ByteArray(saltLength).also { buffer.get(it) }
 
-            val ivLength = buffer.get().toInt()
+            val ivLength = buffer.get().toInt() and 0xFF
+            if (ivLength !in 1..MAX_HEADER_FIELD_LENGTH || buffer.remaining() <= ivLength) {
+                throw MikuRayCryptoException("Invalid .mikuray IV length in header: $ivLength")
+            }
             val iv = ByteArray(ivLength).also { buffer.get(it) }
 
             val cipherText = ByteArray(buffer.remaining()).also { buffer.get(it) }

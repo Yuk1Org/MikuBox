@@ -83,3 +83,4 @@
 - [x] [65](issues/65-utils-sub-url-loopback-check.md)
 - [x] [66](issues/66-utils-ipv6-and-clipboard.md)
 - [x] [67](issues/67-restore-origin-server-list.md)
+- [x] [68](issues/68-mycontextwrapper-copy-config.md)

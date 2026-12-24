@@ -44,10 +44,14 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             "ndk;29.0.13599879" "cmake;3.22.1"
 
+      - name: Check locale key coverage
+        run: python3 tools/locale-coverage.py --ci
+
       - name: Verify Kotlin and native regressions
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:testMihomoBridge :app:lintDebug --no-daemon --console=plain
+          ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+          ./gradlew :app:testMihomoBridge :app:lintDebug --no-daemon --console=plain
 
       - name: Restore the release signing keystore
         run: echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore

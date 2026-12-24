@@ -45,7 +45,7 @@
             app:widgetLayout="@layout/uwu_widget_material_switch" />
 
         <androidx.preference.SwitchPreferenceCompat
-            android:defaultValue="false"
+            android:defaultValue="true"
             android:icon="@drawable/rmx_router_line"
             android:key="pref_show_isp_info"
             android:summary="@string/summary_pref_show_isp_info"

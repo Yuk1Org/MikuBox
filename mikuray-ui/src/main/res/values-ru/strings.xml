@@ -814,8 +814,8 @@
     <string name="uwu_banner_settings_summary">"Добро пожаловать в
 настройки, выберите
 нужный вам раздел."</string>
-    <string name="uwu_maintainer_title">Приложение находится в разработке</string>
-    <string name="uwu_maintainer_summary">HatsuneMikuUwU Development</string>
+    <string name="uwu_maintainer_title">Поддерживается Yuk1Org</string>
+    <string name="uwu_maintainer_summary">MikuBox · https://github.com/Yuk1Org/MikuBox</string>
     <string name="uwu_name_title">Название приложения</string>
     <string name="uwu_version_name_title">Название версии</string>
     <string name="uwu_version_code_title">Код версии</string>

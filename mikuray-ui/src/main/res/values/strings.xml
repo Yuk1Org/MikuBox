@@ -859,8 +859,8 @@ Package Name — only supported when using Xray TUN, routeOnly enabled, and Andr
 menu, please select
 whichever option
 you need."</string>
-    <string name="uwu_maintainer_title">This app is under maintenance</string>
-    <string name="uwu_maintainer_summary">HatsuneMikuUwU Development</string>
+    <string name="uwu_maintainer_title">Maintained by Yuk1Org</string>
+    <string name="uwu_maintainer_summary">MikuBox · https://github.com/Yuk1Org/MikuBox</string>
     <string name="uwu_name_title">App Name</string>
     <string name="uwu_version_name_title">Version Name</string>
     <string name="uwu_version_code_title">Version Code</string>

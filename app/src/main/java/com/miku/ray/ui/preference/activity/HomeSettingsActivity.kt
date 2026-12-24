@@ -19,6 +19,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.extension.snackbarDefault
+import com.miku.ray.handler.ExitIpSnapshot
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import com.miku.ray.helper.MmkvPreferenceDataStore
@@ -162,6 +163,12 @@ class HomeSettingsActivity : BaseActivity() {
                 } else {
                     getString(R.string.summary_pref_show_isp_info)
                 }
+                true
+            }
+
+            showIspInfo?.setOnPreferenceChangeListener { _, newValue ->
+                MmkvManager.encodeSettings(AppConfig.PREF_SHOW_ISP_INFO, newValue as Boolean)
+                ExitIpSnapshot.invalidate()
                 true
             }
 

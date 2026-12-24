@@ -39,6 +39,10 @@ class CheckUpdateActivity : BaseActivity() {
             checkForUpdates(binding.checkPreRelease.isChecked)
         }
 
+        binding.checkUpdateCard.setOnClickListener {
+            binding.checkPreRelease.toggle()
+        }
+
         binding.checkPreRelease.setOnCheckedChangeListener { _, isChecked ->
             MmkvManager.encodeSettings(AppConfig.PREF_CHECK_UPDATE_PRE_RELEASE, isChecked)
         }

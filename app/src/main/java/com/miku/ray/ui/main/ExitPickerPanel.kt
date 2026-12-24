@@ -212,11 +212,17 @@ class ExitPickerPanel(
         pills.forEachIndexed { index, view ->
             view.setOnClickListener {
                 category = entries[index].first
-                pills.forEachIndexed { i, p -> p.isSelected = i == index }
+                pills.forEachIndexed { i, p -> p.applyPillSelection(i == index) }
                 refilter()
             }
         }
         return row
+    }
+
+    private fun TextView.applyPillSelection(selected: Boolean) {
+        isSelected = selected
+        typeface = Typeface.create(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        setTextColor(if (selected) onAccent else variant)
     }
 
     private fun pill(label: String, selected: Boolean, onClick: () -> Unit): TextView =
@@ -227,9 +233,7 @@ class ExitPickerPanel(
             setPadding(dp(14), 0, dp(14), 0)
             isClickable = true
             isFocusable = true
-            isSelected = selected
-            typeface = Typeface.create(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-            setTextColor(if (selected) onAccent else variant)
+            applyPillSelection(selected)
             background = RippleDrawable(
                 ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, 31)),
                 StateListDrawable().apply {

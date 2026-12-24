@@ -294,7 +294,7 @@ class UiSettingsActivity : BaseActivity() {
                     dynamicColorBanner?.isChecked = false
                 }
 
-                dynamicColorBanner?.isEnabled = !enabled && disableHomeBannerEnabled()
+                dynamicColorBanner?.isEnabled = !enabled && !disableHomeBannerEnabled()
                 appTheme?.isEnabled = !enabled
 
                 SettingsChangeManager.requestRecreate()
@@ -597,8 +597,8 @@ class UiSettingsActivity : BaseActivity() {
         }
 
         private fun isNightModeAfterChange(mode: Int): Boolean = when (mode) {
-            1    -> true
-            2    -> false
+            1    -> false
+            2    -> true
             3    -> !ThemeManager.isAutoDayTime()
             else -> ThemeManager.isDarkMode(requireActivity())
         }

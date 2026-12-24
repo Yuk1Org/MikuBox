@@ -312,6 +312,13 @@ class BannerSettingsActivity : BaseActivity() {
         private fun setupSelectedBannerPreferences() {
             updateIndicatorStyleEnabledState()
 
+            indicatorStyle?.setOnPreferenceClickListener {
+                IndicatorStyleBottomSheet(requireContext()) {
+                    SettingsChangeManager.notifyUiCustomizationChanged()
+                }.show()
+                true
+            }
+
             selectedBannerStyleEnabled?.apply {
                 isChecked = MmkvManager.decodeSettingsBool(AppConfig.PREF_SELECTED_BANNER_STYLE_ENABLED, false)
                 setOnPreferenceChangeListener { _, newValue ->

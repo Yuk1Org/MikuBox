@@ -801,8 +801,8 @@ Nama Paket — cuma bisa kalo kamu pake Xray TUN, routeOnly aktif, dan Android 1
 settingan, monggo
 pilih aja opsi mana
 yang kamu butuhin."</string>
-    <string name="uwu_maintainer_title">Aplikasi ini dalam pemeliharaan</string>
-    <string name="uwu_maintainer_summary">Tim Developer HatsuneMikuUwU</string>
+    <string name="uwu_maintainer_title">Dikelola oleh Yuk1Org</string>
+    <string name="uwu_maintainer_summary">MikuBox · https://github.com/Yuk1Org/MikuBox</string>
     <string name="uwu_name_title">Nama App</string>
     <string name="uwu_version_name_title">Nama Versi</string>
     <string name="uwu_version_code_title">Kode Versi</string>

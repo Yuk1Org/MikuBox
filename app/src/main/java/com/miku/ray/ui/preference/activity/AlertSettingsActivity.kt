@@ -128,7 +128,12 @@ class AlertSettingsActivity : BaseActivity() {
         private fun customSoundSummary(preferenceKey: String): String {
             val uriString = MmkvManager.decodeSettingsString(preferenceKey).orEmpty()
             return if (uriString.isBlank()) {
-                getString(R.string.summary_pref_custom_connect_sound)
+                val defaultSummaryRes = if (preferenceKey == AppConfig.PREF_CUSTOM_DISCONNECT_SOUND_URI) {
+                    R.string.summary_pref_custom_disconnect_sound
+                } else {
+                    R.string.summary_pref_custom_connect_sound
+                }
+                getString(defaultSummaryRes)
             } else {
                 File(Uri.parse(uriString).path.orEmpty()).name.ifBlank { uriString }
             }

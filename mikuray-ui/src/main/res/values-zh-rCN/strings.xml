@@ -815,8 +815,8 @@
 请选择任何你
 需要的和必须
 的功能选项"</string>
-    <string name="uwu_maintainer_title">本应用由以下团队维护</string>
-    <string name="uwu_maintainer_summary">HatsuneMikuUwU 开发团队</string>
+    <string name="uwu_maintainer_title">由 Yuk1Org 维护</string>
+    <string name="uwu_maintainer_summary">MikuBox · https://github.com/Yuk1Org/MikuBox</string>
     <string name="uwu_name_title">应用名称</string>
     <string name="uwu_version_name_title">版本名称</string>
     <string name="uwu_version_code_title">版本代码</string>

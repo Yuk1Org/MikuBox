@@ -84,10 +84,11 @@ func MihomoStart(configText *C.char, homeDir *C.char, tunFD C.int, dnsOverride *
 func MihomoStop() {
 	core.Lock()
 	defer core.Unlock()
-	log.Infoln("[Stop] closing traffic sampler")
+	started := time.Now()
+	log.Infoln("[Stop] closing traffic sampler and listeners")
 	shutdownCore()
 	core.running = false
-	log.Infoln("[Stop] done")
+	log.Infoln("[Stop] done elapsedMs=%d", time.Since(started).Milliseconds())
 }
 
 // MihomoAttachTun adopts a descriptor only after providers, DNS and routing are ready.
@@ -109,13 +110,16 @@ func attachTun(fd int) error {
 	if !core.running || core.pendingTun == nil || fd < 0 {
 		return errors.New("VPN core is not prepared for a TUN descriptor")
 	}
+	started := time.Now()
 	conf := *core.pendingTun
 	core.pendingTun = nil
 	conf.FileDescriptor = fd
 	listener.ReCreateTun(conf, tunnel.Tunnel)
 	if !listener.LastTunConf.Enable {
+		log.Errorln("[TUN] listener failed to start fd=%d elapsedMs=%d", fd, time.Since(started).Milliseconds())
 		return errors.New("TUN listener failed to start, see the core log")
 	}
+	log.Infoln("[TUN] attached fd=%d mtu=%d stack=%s elapsedMs=%d", fd, conf.MTU, conf.Stack, time.Since(started).Milliseconds())
 	return nil
 }
 
@@ -484,6 +488,7 @@ func MihomoValidateDns(dnsYaml *C.char) *C.char {
 }
 
 func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson string) ([]string, error) {
+	startedAt := time.Now()
 	core.pendingTun = nil
 	vpnMode := tunFD >= 0 || tunFD == deferredTunFD
 	constant.SetHomeDir(homeDir)
@@ -500,6 +505,8 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	// Anything the Go runtime writes on its way out - a panic, an abort - lands
 	// in this file instead of Android's /dev/null.
 	setStderrFile(filepath.Join(homeDir, "core-stderr.log"))
+	log.Infoln("[Start] begin vpnMode=%t tunFD=%d configBytes=%d dnsOverrideBytes=%d overridesBytes=%d",
+		vpnMode, tunFD, len(configText), len(dnsOverride), len(overridesJson))
 
 	// Keep the user's Mihomo configuration intact, but Android owns these TUN
 	// fields because it created the interface and its descriptor.
@@ -519,11 +526,14 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 			return nil, err
 		}
 		if source, ok := scriptOptions["miku-override-script"].(string); ok && strings.TrimSpace(source) != "" {
+			scriptStarted := time.Now()
 			var err error
 			raw, err = evaluateScript(raw, source, 2*time.Second)
 			if err != nil {
+				log.Warnln("[Script] failed bytes=%d elapsedMs=%d err=%s", len(source), time.Since(scriptStarted).Milliseconds(), err.Error())
 				return nil, err
 			}
+			log.Debugln("[Script] applied bytes=%d elapsedMs=%d", len(source), time.Since(scriptStarted).Milliseconds())
 		}
 	}
 
@@ -708,6 +718,8 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	// The sampler measures from here on, so the app can report what this
 	// connection consumed and how it was split across nodes and groups.
 	startTrafficSampler()
+	log.Infoln("[Start] ready vpnMode=%t groups=%d deferredTun=%t elapsedMs=%d",
+		vpnMode, len(order), tunFD == deferredTunFD, time.Since(startedAt).Milliseconds())
 	return order, nil
 }
 

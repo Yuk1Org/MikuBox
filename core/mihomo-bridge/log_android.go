@@ -13,8 +13,8 @@ static void miku_log_write(int prio, const char* tag, const char* msg) {
 import "C"
 
 import (
+	"io"
 	"os"
-	"sync"
 	"unsafe"
 
 	"github.com/sirupsen/logrus"
@@ -23,57 +23,35 @@ import (
 
 const androidLogTag = "MikuBox"
 
-// coreLogMaxBytes bounds the persisted core log; it is truncated in place once
-// the limit is reached so an export always carries the latest session.
-const coreLogMaxBytes = 1 << 20
+type androidLogHook struct{}
 
-var (
-	coreLogMu   sync.Mutex
-	coreLogFile *os.File
-)
-
-// androidLogWriter forwards the core's structured log to logcat and to a file.
-// logcat keeps only a few seconds of history on chatty devices, so the file is
-// what log exports read for a failed connection attempt.
-type androidLogWriter struct{}
-
-func (androidLogWriter) Write(p []byte) (int, error) {
-	message := C.CString(string(p))
-	tag := C.CString(androidLogTag)
-	C.miku_log_write(C.ANDROID_LOG_INFO, tag, message)
-	C.free(unsafe.Pointer(message))
-	C.free(unsafe.Pointer(tag))
-
-	coreLogMu.Lock()
-	if coreLogFile != nil {
-		if info, err := coreLogFile.Stat(); err == nil && info.Size() > coreLogMaxBytes {
-			_ = coreLogFile.Truncate(0)
-			_, _ = coreLogFile.Seek(0, 0)
-		}
-		_, _ = coreLogFile.Write(p)
-	}
-	coreLogMu.Unlock()
-	return len(p), nil
+func (androidLogHook) Levels() []logrus.Level {
+	return logrus.AllLevels
 }
 
-// setCoreLogFile starts a fresh persisted log for the session that is starting.
+func (androidLogHook) Fire(entry *logrus.Entry) error {
+	logcatMsg := formatCoreLogMessage(entry)
+	msg := C.CString(logcatMsg)
+	tag := C.CString(androidLogTag)
+	C.miku_log_write(C.int(androidPriorityForLogrus(entry.Level)), tag, msg)
+	C.free(unsafe.Pointer(msg))
+	C.free(unsafe.Pointer(tag))
+	coreLog.write([]byte(formatCoreLogEntry(entry)))
+	return nil
+}
+
+// setCoreLogFile rotates any previous session's core.log into core.log.1 and
+// opens a fresh persisted log for the session that is starting.
 func setCoreLogFile(path string) {
-	coreLogMu.Lock()
-	defer coreLogMu.Unlock()
-	if coreLogFile != nil {
-		_ = coreLogFile.Close()
-		coreLogFile = nil
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err == nil {
-		coreLogFile = file
-	}
+	_ = coreLog.open(path)
 }
 
 // Package initialization order guarantees the mihomo log package has already
-// pointed logrus at stdout, so this override takes effect for every core log.
+// pointed logrus at stdout, so redirecting stdout to Discard and installing
+// our hook preserves exact logrus severities without duplicate writes.
 func init() {
-	logrus.SetOutput(androidLogWriter{})
+	logrus.SetOutput(io.Discard)
+	logrus.AddHook(androidLogHook{})
 }
 
 // setStderrFile redirects the process' stderr into [path].

@@ -1,8 +1,7 @@
 name: Build release
 
-# Cutting a tag builds the signed release APKs and publishes them as a
-# draft GitHub release. Publish after verifying signed assets; the in-app
-# updater only reads published releases.
+# Cutting a tag builds the signed release APKs and publishes them directly as
+# a GitHub release so the in-app updater picks them up immediately.
 # Touching this file re-registers the workflow with Actions — the 2026-09
 # branch history rewrite dropped it from the registry, so tag pushes
 # silently did nothing until it was pushed again.
@@ -103,7 +102,7 @@ jobs:
       - name: Publish the GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          draft: false
           body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
           files: |

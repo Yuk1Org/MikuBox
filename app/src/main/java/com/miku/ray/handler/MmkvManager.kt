@@ -351,7 +351,7 @@ object MmkvManager {
         profileFullStorage.remove(guid)
         serverAffStorage.remove(guid)
         serverRawStorage.remove(guid)
-        unpinServer(guid)
+        unpinServers(listOf(guid))
     }
 
     fun removeServers(guids: List<String>, subscriptionId: String) {
@@ -362,10 +362,7 @@ object MmkvManager {
         if (serverList.removeAll(guids)) {
             encodeServerList(serverList, subId)
         }
-        val pinnedServers = decodePinnedServers()
-        if (pinnedServers.removeAll(guids.toSet())) {
-            settingsStorage.encode(KEY_PINNED_SERVERS, pinnedServers)
-        }
+        unpinServers(guids)
 
         val selectedServer = getSelectServer()
         guids.forEach { guid ->
@@ -392,6 +389,7 @@ object MmkvManager {
             serverAffStorage.remove(guid)
             serverRawStorage.remove(guid)
         }
+        unpinServers(serverList)
         removeFromOriginServerList(serverList, subId)
 
         serverList.clear()
@@ -981,9 +979,10 @@ object MmkvManager {
         return nowPinned
     }
 
-    private fun unpinServer(guid: String) {
+    private fun unpinServers(guids: Collection<String>) {
+        if (guids.isEmpty()) return
         val pinnedServers = decodePinnedServers()
-        if (pinnedServers.remove(guid)) {
+        if (pinnedServers.removeAll(guids.toSet())) {
             settingsStorage.encode(KEY_PINNED_SERVERS, pinnedServers)
         }
     }

@@ -40,11 +40,17 @@ class NativeProfileLifecycleAuditTest {
     private lateinit var context: Context
     private lateinit var application: TestAngApplication
     private lateinit var viewModel: MainViewModel
+    private var previousProfilesImpl: MikuProfiles.Impl? = null
+    private var previousCoreBridgeImpl: MikuCoreBridge.Impl? = null
+    private var previousBridgeContext: Context? = null
 
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         application = context as TestAngApplication
+        previousProfilesImpl = readStaticField(MikuProfiles, "impl") as MikuProfiles.Impl?
+        previousCoreBridgeImpl = readStaticField(MikuCoreBridge, "impl") as MikuCoreBridge.Impl?
+        previousBridgeContext = readStaticField(MikuRayBridgeContext, "application") as Context?
         shadowOf(context as Application)
             .grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         UiFeedbackShadowMmkv.reset()
@@ -61,6 +67,16 @@ class NativeProfileLifecycleAuditTest {
         UiFeedbackShadowMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE).edit().clear().commit()
+        writeStaticField(MikuProfiles, "impl", previousProfilesImpl)
+        writeStaticField(MikuCoreBridge, "impl", previousCoreBridgeImpl)
+        writeStaticField(MikuRayBridgeContext, "application", previousBridgeContext)
+    }
+
+    private fun readStaticField(target: Any, name: String): Any? =
+        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
+
+    private fun writeStaticField(target: Any, name: String, value: Any?) {
+        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
     }
 
     private fun createSyncedProfile(name: String, groupId: String = com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID): MihomoProfileStore.Profile {
@@ -183,7 +199,7 @@ class NativeProfileLifecycleAuditTest {
     }
 
     @Test
-    fun resettingAllClearsEveryNativeProfileButPreservesDailyHistoryKeys() {
+    fun resettingAllClearsEveryNativeProfileTotalsAndDailyHistoryKeys() {
         val first = createSyncedProfile("First")
         val second = createSyncedProfile("Second")
         MihomoProfileStore.select(context, first.id)
@@ -206,6 +222,21 @@ class NativeProfileLifecycleAuditTest {
         assertEquals(99L, trafficPrefs.getLong("unrelated.upload", 0))
         assertEquals(null, MmkvManager.getTotalTrafficDetail())
         assertEquals(0L to 0L, MmkvManager.getTodayTrafficDetail())
+    }
+
+    @Test
+    fun removingSubscriptionUnpinsDeletedServersWithoutAffectingOtherGroups() {
+        val groupA = MikuProfiles.impl!!.createGroup("Group A")
+        val groupB = MikuProfiles.impl!!.createGroup("Group B")
+        val deletedNode = createSyncedProfile("Deleted Node", groupA.id)
+        val keptNode = createSyncedProfile("Kept Node", groupB.id)
+        assertTrue(MmkvManager.togglePinnedServer(deletedNode.id))
+        assertTrue(MmkvManager.togglePinnedServer(keptNode.id))
+
+        MmkvManager.removeSubscription(groupA.id)
+
+        assertFalse("Deleted group's server must be unpinned", MmkvManager.isServerPinned(deletedNode.id))
+        assertTrue("Other group's pinned server must remain pinned", MmkvManager.isServerPinned(keptNode.id))
     }
 
     @Test

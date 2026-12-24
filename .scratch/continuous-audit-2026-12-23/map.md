@@ -85,3 +85,6 @@
 - [x] [67](issues/67-restore-origin-server-list.md)
 - [x] [68](issues/68-mycontextwrapper-copy-config.md)
 - [x] [69](issues/69-mikuray-crypto-header-validation.md)
+- [x] [70](issues/70-dialer-wss-scheme.md)
+- [x] [71](issues/71-alert-sound-partial-file-leak.md)
+- [x] [72](issues/72-remove-subscription-unpin-servers.md)

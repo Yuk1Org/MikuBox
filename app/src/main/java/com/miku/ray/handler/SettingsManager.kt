@@ -38,6 +38,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Collections
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 object SettingsManager {
@@ -412,14 +413,22 @@ object SettingsManager {
         ?: AppConfig.DELAY_TEST_URL
     }
 
-    fun getRealPingConcurrency(): Int {
-        val value = MmkvManager.decodeSettingsString(AppConfig.PREF_REAL_PING_CONCURRENCY)?.toIntOrNull() ?: 16
-        return value.coerceIn(1, 128)
-    }
+    private const val DEFAULT_REAL_PING_CONCURRENCY = 16
+    const val DEFAULT_COUNTRY_CODE_TIMEOUT_SECONDS = 5.0
+    private const val MIN_COUNTRY_CODE_TIMEOUT_SECONDS = 1.0
+    private const val MAX_COUNTRY_CODE_TIMEOUT_SECONDS = 15.0
+
+    fun getRealPingConcurrency(): Int = DEFAULT_REAL_PING_CONCURRENCY
+
+    fun parseCountryCodeTimeoutSeconds(raw: String?): Double? =
+        raw?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            ?.coerceIn(MIN_COUNTRY_CODE_TIMEOUT_SECONDS, MAX_COUNTRY_CODE_TIMEOUT_SECONDS)
 
     fun getCountryCodeTestTimeout(): Int {
-        val seconds = MmkvManager.decodeSettingsString(AppConfig.PREF_COUNTRY_CODE_TIMEOUT)?.toIntOrNull() ?: 5
-        return seconds.coerceIn(1, 15) * 1000
+        val seconds = parseCountryCodeTimeoutSeconds(
+            MmkvManager.decodeSettingsString(AppConfig.PREF_COUNTRY_CODE_TIMEOUT)
+        ) ?: DEFAULT_COUNTRY_CODE_TIMEOUT_SECONDS
+        return (seconds * 1000.0).roundToInt()
     }
 
     fun getLocale(): Locale {

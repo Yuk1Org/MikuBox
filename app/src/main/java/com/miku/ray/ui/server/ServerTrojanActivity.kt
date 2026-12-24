@@ -4,19 +4,15 @@ import android.os.Bundle
 import android.text.TextUtils
 import android.view.Menu
 import android.view.MenuItem
-import androidx.lifecycle.lifecycleScope
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.databinding.ActivityServerTrojanBinding
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
-import com.miku.ray.extension.isNotNullEmpty
 import com.miku.ray.extension.snackbarError
-import com.miku.ray.extension.snackbarSuccess
 import com.miku.ray.extension.toastSuccess
 import com.miku.ray.handler.AngConfigManager
-import com.miku.ray.handler.CertificateFingerprintManager
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import com.miku.ray.ui.base.BaseActivity
@@ -24,12 +20,8 @@ import com.miku.ray.ui.server.fields.AddressPortFields
 import com.miku.ray.ui.server.fields.MuxFields
 import com.miku.ray.ui.server.fields.TlsFields
 import com.miku.ray.ui.server.fields.TransportFields
-import com.miku.ray.util.JsonUtil
 import com.miku.ray.util.Utils
 import com.miku.ray.util.showDeleteConfirmDialog
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class ServerTrojanActivity : BaseActivity() {
     private val binding by lazy { ActivityServerTrojanBinding.inflate(layoutInflater) }
@@ -48,7 +40,6 @@ class ServerTrojanActivity : BaseActivity() {
     private lateinit var addressPortFields: AddressPortFields
     private lateinit var transportFields: TransportFields
     private lateinit var tlsFields: TlsFields
-    private lateinit var muxFields: MuxFields
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,14 +53,12 @@ class ServerTrojanActivity : BaseActivity() {
         addressPortFields = AddressPortFields(binding.root)
         transportFields = TransportFields(binding.root)
         tlsFields = TlsFields(binding.root)
-        muxFields = MuxFields(binding.root)
+        MuxFields.hideSection(binding.root)
 
         setupToolbar(binding.toolbar, showHomeAsUp = true, title = (config?.configType ?: createConfigType).toString(), subtitle = getString(R.string.subtitle_server_config))
 
         transportFields.setOnNetworkChanged { network -> transportFields.updateForNetwork(network, config) }
         tlsFields.setOnSecurityChanged { security -> tlsFields.updateForSecurity(security) }
-        tlsFields.setOnFetchCertClick { fetchPinnedCA256ForCurrentConfig() }
-        muxFields.setOnEnabledChanged { enabled -> muxFields.updateForEnabled(enabled) }
 
         if (config != null) {
             bindingServer(config)
@@ -84,7 +73,6 @@ class ServerTrojanActivity : BaseActivity() {
 
         tlsFields.bind(config)
         transportFields.bind(config)
-        muxFields.bind(config)
         return true
     }
 
@@ -94,7 +82,6 @@ class ServerTrojanActivity : BaseActivity() {
 
         transportFields.clear()
         tlsFields.clear()
-        muxFields.clear()
         return true
     }
 
@@ -121,19 +108,10 @@ class ServerTrojanActivity : BaseActivity() {
             snackbarError(getString(R.string.server_lab_stream_security), title = getString(R.string.title_alerter_error))
             return false
         }
-        if (transportFields.extraText.isNotNullEmpty() && JsonUtil.parseString(transportFields.extraText) == null) {
-            snackbarError(getString(R.string.server_lab_xhttp_extra), title = getString(R.string.title_alerter_error))
-            return false
-        }
-        if (transportFields.finalMaskText.isNotNullEmpty() && JsonUtil.parseString(transportFields.finalMaskText) == null) {
-            snackbarError(getString(R.string.server_lab_final_mask), title = getString(R.string.title_alerter_error))
-            return false
-        }
 
         saveCommon(config)
         transportFields.save(config)
         tlsFields.save(config)
-        muxFields.save(config)
 
         config.description = AngConfigManager.generateDescription(config)
 
@@ -156,52 +134,6 @@ class ServerTrojanActivity : BaseActivity() {
     private fun saveCommon(config: ProfileItem) {
         addressPortFields.save(config)
         config.password = binding.etId.text.toString().trim()
-    }
-
-    private fun fetchPinnedCA256ForCurrentConfig() {
-        val config = buildCurrentProfileForCertificateFetch() ?: return
-
-        lifecycleScope.launch {
-            tlsFields.setFetchButtonEnabled(false)
-            try {
-                val sha256 = withContext(Dispatchers.IO) {
-                    CertificateFingerprintManager.fetchForManualFill(config)
-                }
-                if (sha256.isNullOrBlank()) {
-                    snackbarError(
-                        getString(R.string.toast_fetch_cert_sha256_failed),
-                        title = getString(R.string.title_alerter_error)
-                    )
-                } else {
-                    tlsFields.setPinnedCa256Text(sha256)
-                    snackbarSuccess(
-                        getString(R.string.toast_fetch_cert_sha256_success),
-                        title = getString(R.string.title_alerter_success)
-                    )
-                }
-            } finally {
-                tlsFields.setFetchButtonEnabled(true)
-            }
-        }
-    }
-
-    private fun buildCurrentProfileForCertificateFetch(): ProfileItem? {
-        if (TextUtils.isEmpty(addressPortFields.addressText)) {
-            snackbarError(getString(R.string.server_lab_address), title = getString(R.string.title_alerter_error))
-            return null
-        }
-        if (Utils.parseInt(addressPortFields.portText) <= 0) {
-            snackbarError(getString(R.string.server_lab_port), title = getString(R.string.title_alerter_error))
-            return null
-        }
-
-        val configType = MmkvManager.decodeServerConfig(editGuid)?.configType ?: createConfigType
-        val config = ProfileItem.create(configType)
-        saveCommon(config)
-        transportFields.save(config)
-        tlsFields.save(config)
-
-        return config
     }
 
     private fun deleteServer(): Boolean {

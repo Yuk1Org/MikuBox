@@ -56,9 +56,6 @@ class UserAssetAdapter(
             layoutRemove.setOnClickListener {
                 adapterListener?.onRemove(item.guid, position)
             }
-
-            layoutCard.setOnClickListener {
-            }
         }
     }
 

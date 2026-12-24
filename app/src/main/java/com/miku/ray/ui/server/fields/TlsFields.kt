@@ -3,7 +3,6 @@ package com.miku.ray.ui.server.fields
 import android.text.TextUtils
 import android.view.View
 import android.widget.AutoCompleteTextView
-import android.widget.Button
 import android.widget.EditText
 import com.miku.ray.AppConfig.REALITY
 import com.miku.ray.AppConfig.TLS
@@ -11,7 +10,17 @@ import com.miku.ray.R
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.util.Utils
 
-class TlsFields(view: View) {
+class TlsFields(
+    view: View,
+    private val allowPinnedCa256: Boolean = false,
+    private val allowFingerprint: Boolean = true,
+) {
+
+    companion object {
+        fun hideSection(view: View) {
+            hideFormSection(view.findViewById(R.id.lay_stream_security))
+        }
+    }
 
     private val streamSecuritys: Array<out String> = view.resources.getStringArray(R.array.streamsecurityxs)
     private val streamSecurityEntries: Array<out String> = view.resources.getStringArray(R.array.streamsecurityxs_entries)
@@ -27,11 +36,8 @@ class TlsFields(view: View) {
     private val etPublicKey: EditText? = view.findViewById(R.id.et_public_key)
     private val etShortId: EditText? = view.findViewById(R.id.et_short_id)
     private val etSpiderX: EditText? = view.findViewById(R.id.et_spider_x)
-    private val etMldsa65Verify: EditText? = view.findViewById(R.id.et_mldsa65_verify)
-    private val etEchConfigList: EditText? = view.findViewById(R.id.et_ech_config_list)
-    private val etVerifyPeerCertByName: EditText? = view.findViewById(R.id.et_verify_peer_cert_by_name)
     private val etPinnedCa256: EditText? = view.findViewById(R.id.et_pinned_ca256)
-    private val btnPinnedCa256Action: Button? = view.findViewById(R.id.btn_pinned_ca256_action)
+    private val btnPinnedCa256Action: View? = view.findViewById(R.id.btn_pinned_ca256_action)
 
     private val containerAllowInsecure: View? = view.findViewById(R.id.lay_allow_insecure)
     private val containerSni: View? = view.findViewById(R.id.lay_sni)
@@ -45,21 +51,32 @@ class TlsFields(view: View) {
     private val containerVerifyPeerCertByName: View? = view.findViewById(R.id.lay_verify_peer_cert_by_name)
     private val containerPinnedCa256: View? = view.findViewById(R.id.lay_pinned_ca256)
 
+    init {
+        hideUnsupportedControls()
+    }
+
+    private fun hideUnsupportedControls() {
+        listOf(
+            btnPinnedCa256Action,
+            containerEchConfigList,
+            containerVerifyPeerCertByName,
+            containerMldsa65Verify,
+        ).forEach { it?.visibility = View.GONE }
+        if (!allowPinnedCa256) {
+            containerPinnedCa256?.visibility = View.GONE
+        }
+        if (!allowFingerprint) {
+            containerFingerprint?.visibility = View.GONE
+            spStreamFingerprint?.visibility = View.GONE
+        }
+    }
+
     val selectedSecurityText: String
         get() {
             val displayText = spStreamSecurity?.text?.toString().orEmpty()
             val idx = Utils.arrayFind(streamSecurityEntries, displayText)
             return streamSecuritys.getOrElse(if (idx >= 0) idx else 0) { "" }
         }
-    val pinnedCa256Text: String? get() = etPinnedCa256?.text?.toString()
-
-    fun setPinnedCa256Text(value: String) {
-        etPinnedCa256?.text = Utils.getEditable(value)
-    }
-
-    fun setFetchButtonEnabled(enabled: Boolean) {
-        btnPinnedCa256Action?.isEnabled = enabled
-    }
 
     fun setOnSecurityChanged(onChanged: (security: String) -> Unit) {
         spStreamSecurity?.setOnItemClickListener { parent, _, position, _ ->
@@ -67,10 +84,6 @@ class TlsFields(view: View) {
             val idx = Utils.arrayFind(streamSecurityEntries, displayText)
             onChanged(streamSecuritys.getOrElse(if (idx >= 0) idx else 0) { "" })
         }
-    }
-
-    fun setOnFetchCertClick(onClick: () -> Unit) {
-        btnPinnedCa256Action?.setOnClickListener { onClick() }
     }
 
     fun isSecuritySelected(): Boolean {
@@ -92,50 +105,39 @@ class TlsFields(view: View) {
                     containerPublicKey,
                     containerShortId,
                     containerSpiderX,
-                    containerMldsa65Verify,
-                    containerEchConfigList,
-                    containerVerifyPeerCertByName,
                     containerPinnedCa256,
-                    btnPinnedCa256Action
                 ).forEach { it?.visibility = View.GONE }
             }
             isTLS -> {
                 listOf(
                     containerSni,
-                    containerFingerprint,
                     containerAlpn,
                     containerAllowInsecure,
-                    containerEchConfigList,
-                    containerVerifyPeerCertByName,
-                    containerPinnedCa256,
-                    btnPinnedCa256Action
                 ).forEach { it?.visibility = View.VISIBLE }
+                containerFingerprint?.visibility = if (allowFingerprint) View.VISIBLE else View.GONE
+                containerPinnedCa256?.visibility = if (allowPinnedCa256) View.VISIBLE else View.GONE
                 listOf(
                     containerPublicKey,
                     containerShortId,
                     containerSpiderX,
-                    containerMldsa65Verify
                 ).forEach { it?.visibility = View.GONE }
             }
             else -> {
                 listOf(
                     containerSni,
-                    containerFingerprint,
                     containerPublicKey,
                     containerShortId,
                     containerSpiderX,
-                    containerMldsa65Verify
                 ).forEach { it?.visibility = View.VISIBLE }
+                containerFingerprint?.visibility = if (allowFingerprint) View.VISIBLE else View.GONE
                 listOf(
                     containerAlpn,
                     containerAllowInsecure,
-                    containerEchConfigList,
-                    containerVerifyPeerCertByName,
                     containerPinnedCa256,
-                    btnPinnedCa256Action
                 ).forEach { it?.visibility = View.GONE }
             }
         }
+        hideUnsupportedControls()
     }
 
     fun bind(config: ProfileItem) {
@@ -150,9 +152,11 @@ class TlsFields(view: View) {
         updateForSecurity(streamSecuritys[streamSecurity])
 
         etSni?.text = Utils.getEditable(config.sni)
-        config.fingerPrint?.let {
-            val utlsIndex = Utils.arrayFind(uTlsItems, it)
-            if (utlsIndex >= 0) spStreamFingerprint?.setText(uTlsItems[utlsIndex], false)
+        if (allowFingerprint) {
+            config.fingerPrint?.let {
+                val utlsIndex = Utils.arrayFind(uTlsItems, it)
+                if (utlsIndex >= 0) spStreamFingerprint?.setText(uTlsItems[utlsIndex], false)
+            }
         }
         config.alpn?.let {
             val alpnIndex = Utils.arrayFind(alpns, it)
@@ -162,14 +166,13 @@ class TlsFields(view: View) {
         if (config.security == TLS) {
             val allowinsecure = Utils.arrayFind(allowinsecures, config.insecure.toString())
             if (allowinsecure >= 0) spAllowInsecure?.setText(allowinsecures[allowinsecure], false)
-            etEchConfigList?.text = Utils.getEditable(config.echConfigList)
-            etVerifyPeerCertByName?.text = Utils.getEditable(config.verifyPeerCertByName)
-            etPinnedCa256?.text = Utils.getEditable(config.pinnedCA256)
+            if (allowPinnedCa256) {
+                etPinnedCa256?.text = Utils.getEditable(config.pinnedCA256)
+            }
         } else if (config.security == REALITY) {
             etPublicKey?.text = Utils.getEditable(config.publicKey.orEmpty())
             etShortId?.text = Utils.getEditable(config.shortId.orEmpty())
             etSpiderX?.text = Utils.getEditable(config.spiderX.orEmpty())
-            etMldsa65Verify?.text = Utils.getEditable(config.mldsa65Verify.orEmpty())
         }
     }
 
@@ -183,6 +186,9 @@ class TlsFields(view: View) {
         }
         etSni?.text = null
         etPublicKey?.text = null
+        if (allowPinnedCa256) {
+            etPinnedCa256?.text = null
+        }
     }
 
     fun save(config: ProfileItem): Boolean {
@@ -197,10 +203,6 @@ class TlsFields(view: View) {
         val publicKey = etPublicKey?.text?.toString()
         val shortId = etShortId?.text?.toString()
         val spiderX = etSpiderX?.text?.toString()
-        val mldsa65Verify = etMldsa65Verify?.text?.toString()
-        val echConfigList = etEchConfigList?.text?.toString()
-        val verifyPeerCertByName = etVerifyPeerCertByName?.text?.toString()
-        val pinnedCA256 = etPinnedCa256?.text?.toString()
 
         val allowInsecure =
         if (allowInsecurePos < 0 || allowinsecures[allowInsecurePos].isBlank()) {
@@ -212,15 +214,14 @@ class TlsFields(view: View) {
         config.security = streamSecuritys[streamSecPos]
         config.insecure = allowInsecure
         config.sni = sniField
-        config.fingerPrint = uTlsItems[if (utlsPos >= 0) utlsPos else 0]
+        config.fingerPrint = if (allowFingerprint) uTlsItems[if (utlsPos >= 0) utlsPos else 0] else null
         config.alpn = alpns[if (alpnPos >= 0) alpnPos else 0]
         config.publicKey = publicKey
         config.shortId = shortId
         config.spiderX = spiderX
-        config.mldsa65Verify = mldsa65Verify
-        config.echConfigList = echConfigList
-        config.verifyPeerCertByName = verifyPeerCertByName
-        config.pinnedCA256 = pinnedCA256
+        if (allowPinnedCa256) {
+            config.pinnedCA256 = etPinnedCa256?.text?.toString()?.trim()
+        }
 
         return true
     }

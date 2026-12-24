@@ -30,7 +30,10 @@ object Hysteria2Fmt : FmtBase() {
 
             config.security = queryParam["security"] ?: AppConfig.TLS
             config.obfsPassword = queryParam["obfs-password"]
-            config.portHopping = queryParam["mport"]
+            config.portHopping = queryParam["mport"]?.trim()?.nullIfBlank()
+            config.portHoppingInterval = queryParam["hop-interval"]?.trim()?.nullIfBlank()
+            config.bandwidthUp = (queryParam["up"] ?: queryParam["upmbps"])?.trim()?.nullIfBlank()
+            config.bandwidthDown = (queryParam["down"] ?: queryParam["downmbps"])?.trim()?.nullIfBlank()
             config.pinnedCA256 = queryParam["pinSHA256"]
 
         }
@@ -50,8 +53,17 @@ object Hysteria2Fmt : FmtBase() {
             dicQuery["obfs"] = "salamander"
             dicQuery["obfs-password"] = config.obfsPassword.orEmpty()
         }
-        if (config.portHopping.isNotNullEmpty()) {
-            dicQuery["mport"] = config.portHopping.orEmpty()
+        config.portHopping?.trim()?.nullIfBlank()?.let {
+            dicQuery["mport"] = it
+        }
+        config.portHoppingInterval?.trim()?.nullIfBlank()?.let {
+            dicQuery["hop-interval"] = it
+        }
+        config.bandwidthUp?.trim()?.nullIfBlank()?.let {
+            dicQuery["up"] = it
+        }
+        config.bandwidthDown?.trim()?.nullIfBlank()?.let {
+            dicQuery["down"] = it
         }
         if (config.pinnedCA256.isNotNullEmpty()) {
             dicQuery["pinSHA256"] = config.pinnedCA256.orEmpty()

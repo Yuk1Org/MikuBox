@@ -298,7 +298,7 @@ class NavigationAndSearchTest {
             .mapNotNull { keyField.get(it) as? String }
             .toSet()
 
-        val hiddenKeys = listOf(
+        val removedDeadKeys = listOf(
             "on_demand",
             "on-demand.enabled",
             "on-demand.WIFI",
@@ -308,13 +308,42 @@ class NavigationAndSearchTest {
             "on-demand.excluded",
             "on-demand.permission",
             AppConfig.PREF_IS_BOOTED,
+            "global-client-fingerprint",
+            AppConfig.PREF_REAL_PING_CONCURRENCY,
         )
-        for (key in hiddenKeys) {
-            assertTrue("Parcel round-trip must preserve banned key '$key'", key in bannedKeys)
-            assertFalse("Hidden preference '$key' must be excluded from search index", key in indexedKeys)
+        for (key in removedDeadKeys) {
+            assertFalse("Removed preference '$key' must not need a bannedKey entry", key in bannedKeys)
+            assertFalse("Removed preference '$key' must not exist in preference XML/search index", key in indexedKeys)
         }
         assertTrue("Visible VPN setting 'ipv6' must stay searchable", "ipv6" in indexedKeys)
         assertTrue("Visible advanced setting 'unified-delay' must stay searchable", "unified-delay" in indexedKeys)
+
+        // Verify SearchConfiguration still preserves bannedKeys across a byte-level Parcel round-trip.
+        val bannedTestConfig = searchConfigCtor.newInstance()
+        SettingsActivity.configureSearch(bannedTestConfig, activity)
+        bannedTestConfig.ignorePreference("ipv6")
+        val bannedBundle = toBundle.invoke(bannedTestConfig) as Bundle
+        val bannedBytes = Parcel.obtain().let { parcel ->
+            try {
+                parcel.writeBundle(bannedBundle)
+                parcel.marshall()
+            } finally {
+                parcel.recycle()
+            }
+        }
+        val restoredBannedBundle = Parcel.obtain().let { parcel ->
+            try {
+                parcel.unmarshall(bannedBytes, 0, bannedBytes.size)
+                parcel.setDataPosition(0)
+                parcel.readBundle(SearchConfiguration::class.java.classLoader)!!
+            } finally {
+                parcel.recycle()
+            }
+        }
+        val restoredBannedConfig = fromBundle.invoke(null, restoredBannedBundle) as SearchConfiguration
+        @Suppress("UNCHECKED_CAST")
+        val roundTrippedBannedKeys = getBannedKeys.invoke(restoredBannedConfig) as List<String>
+        assertTrue("Parcel round-trip must preserve bannedKeys", "ipv6" in roundTrippedBannedKeys)
     }
 
     private fun assertNoQsTilePreferencesAction(element: org.w3c.dom.Element, label: String) {

@@ -4,7 +4,6 @@ import android.os.Bundle
 import android.text.TextUtils
 import android.view.Menu
 import android.view.MenuItem
-import androidx.lifecycle.lifecycleScope
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.databinding.ActivityServerHysteria2Binding
@@ -12,10 +11,8 @@ import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.extension.snackbarError
-import com.miku.ray.extension.snackbarSuccess
 import com.miku.ray.extension.toastSuccess
 import com.miku.ray.handler.AngConfigManager
-import com.miku.ray.handler.CertificateFingerprintManager
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
 import com.miku.ray.ui.base.BaseActivity
@@ -23,9 +20,6 @@ import com.miku.ray.ui.server.fields.AddressPortFields
 import com.miku.ray.ui.server.fields.TlsFields
 import com.miku.ray.util.Utils
 import com.miku.ray.util.showDeleteConfirmDialog
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class ServerHysteria2Activity : BaseActivity() {
     private val binding by lazy { ActivityServerHysteria2Binding.inflate(layoutInflater) }
@@ -54,12 +48,11 @@ class ServerHysteria2Activity : BaseActivity() {
         binding.serverScrollContent.applyEdgeToEdgeListInsets()
 
         addressPortFields = AddressPortFields(binding.root)
-        tlsFields = TlsFields(binding.root)
+        tlsFields = TlsFields(binding.root, allowPinnedCa256 = true, allowFingerprint = false)
 
         setupToolbar(binding.toolbar, showHomeAsUp = true, title = (config?.configType ?: createConfigType).toString(), subtitle = getString(R.string.subtitle_server_config))
 
         tlsFields.setOnSecurityChanged { security -> tlsFields.updateForSecurity(security) }
-        tlsFields.setOnFetchCertClick { fetchPinnedCA256ForCurrentConfig() }
 
         if (config != null) {
             bindingServer(config)
@@ -85,6 +78,11 @@ class ServerHysteria2Activity : BaseActivity() {
     private fun clearServer(): Boolean {
         addressPortFields.clear()
         binding.etId.text = null
+        binding.etObfsPassword.text = null
+        binding.etPortHop.text = null
+        binding.etPortHopInterval.text = null
+        binding.etBandwidthDown.text = null
+        binding.etBandwidthUp.text = null
 
         tlsFields.clear()
         return true
@@ -131,52 +129,11 @@ class ServerHysteria2Activity : BaseActivity() {
         addressPortFields.save(config)
         config.password = binding.etId.text.toString().trim()
 
-        config.obfsPassword = binding.etObfsPassword.text?.toString()
-        config.portHopping = binding.etPortHop.text?.toString()
+        config.obfsPassword = binding.etObfsPassword.text?.toString()?.trim()
+        config.portHopping = binding.etPortHop.text?.toString()?.trim()
         config.portHoppingInterval = binding.etPortHopInterval.text?.toString()?.trim()
-        config.bandwidthDown = binding.etBandwidthDown.text?.toString()
-        config.bandwidthUp = binding.etBandwidthUp.text?.toString()
-    }
-
-    private fun fetchPinnedCA256ForCurrentConfig() {
-        val config = buildCurrentProfileForCertificateFetch() ?: return
-
-        lifecycleScope.launch {
-            tlsFields.setFetchButtonEnabled(false)
-            try {
-                val sha256 = withContext(Dispatchers.IO) {
-                    CertificateFingerprintManager.fetchForManualFill(config)
-                }
-                if (sha256.isNullOrBlank()) {
-                    snackbarError(
-                        getString(R.string.toast_fetch_cert_sha256_failed),
-                        title = getString(R.string.title_alerter_error)
-                    )
-                } else {
-                    tlsFields.setPinnedCa256Text(sha256)
-                    snackbarSuccess(
-                        getString(R.string.toast_fetch_cert_sha256_success),
-                        title = getString(R.string.title_alerter_success)
-                    )
-                }
-            } finally {
-                tlsFields.setFetchButtonEnabled(true)
-            }
-        }
-    }
-
-    private fun buildCurrentProfileForCertificateFetch(): ProfileItem? {
-        if (TextUtils.isEmpty(addressPortFields.addressText)) {
-            snackbarError(getString(R.string.server_lab_address), title = getString(R.string.title_alerter_error))
-            return null
-        }
-
-        val configType = MmkvManager.decodeServerConfig(editGuid)?.configType ?: createConfigType
-        val config = ProfileItem.create(configType)
-        saveCommon(config)
-        tlsFields.save(config)
-
-        return config
+        config.bandwidthDown = binding.etBandwidthDown.text?.toString()?.trim()
+        config.bandwidthUp = binding.etBandwidthUp.text?.toString()?.trim()
     }
 
     private fun deleteServer(): Boolean {

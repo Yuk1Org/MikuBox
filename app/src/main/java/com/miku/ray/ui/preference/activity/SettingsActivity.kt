@@ -130,15 +130,6 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
                 index(R.xml.pref_vpn_settings).addBreadcrumb(context.getString(R.string.title_vpn_settings))
                 index(R.xml.pref_core_settings).addBreadcrumb(context.getString(R.string.title_core_settings))
                 index(R.xml.pref_advanced_settings).addBreadcrumb(context.getString(R.string.title_advanced))
-                ignorePreference("on_demand")
-                ignorePreference("on-demand.enabled")
-                ignorePreference("on-demand.WIFI")
-                ignorePreference("on-demand.CELLULAR")
-                ignorePreference("on-demand.ETHERNET")
-                ignorePreference("on-demand.OTHER")
-                ignorePreference("on-demand.excluded")
-                ignorePreference("on-demand.permission")
-                ignorePreference(AppConfig.PREF_IS_BOOTED)
             }
         }
     }

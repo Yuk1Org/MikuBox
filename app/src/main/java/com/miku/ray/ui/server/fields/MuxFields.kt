@@ -1,12 +1,41 @@
 package com.miku.ray.ui.server.fields
 
 import android.view.View
+import android.view.ViewGroup
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.util.Utils
+
+/**
+ * Hides a server-form section card and its preceding section header row.
+ */
+internal fun hideFormSection(anchor: View?) {
+    if (anchor == null) return
+    anchor.visibility = View.GONE
+    var card: View? = null
+    var current = anchor.parent
+    while (current is View) {
+        if (current is MaterialCardView) {
+            card = current
+            break
+        }
+        current = current.parent
+    }
+    val sectionCard = card ?: return
+    sectionCard.visibility = View.GONE
+    val parent = sectionCard.parent as? ViewGroup ?: return
+    val index = parent.indexOfChild(sectionCard)
+    if (index > 0) {
+        val header = parent.getChildAt(index - 1)
+        if (header !is MaterialCardView) {
+            header.visibility = View.GONE
+        }
+    }
+}
 
 /**
  * Per-profile Mux (connection multiplexing) fields.
@@ -18,6 +47,12 @@ import com.miku.ray.util.Utils
  * transports that genuinely can't use it).
  */
 class MuxFields(view: View) {
+
+    companion object {
+        fun hideSection(view: View) {
+            hideFormSection(view.findViewById(R.id.lay_mux_enabled))
+        }
+    }
 
     private val xudpQuicEntries: Array<out String> = view.resources.getStringArray(R.array.mux_xudp_quic_entries)
     private val xudpQuicValues: Array<out String> = view.resources.getStringArray(R.array.mux_xudp_quic_value)

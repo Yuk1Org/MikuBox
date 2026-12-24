@@ -212,6 +212,21 @@
         <item>0</item>
         <item>1</item>
         <item>2</item>
+        <item>3</item>
+    </string-array>
+
+    <string-array name="mihomo_vpn_route_mode_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+    </string-array>
+
+    <string-array name="mihomo_vpn_route_mode_entries" translatable="false">
+        <item>@string/mihomo_route_profile</item>
+        <item>@string/mihomo_route_public</item>
+        <item>@string/mihomo_route_all</item>
+        <item>@string/mihomo_route_custom</item>
     </string-array>
 
     <string-array name="vpn_interface_address_value" translatable="false">
@@ -593,9 +608,10 @@
     </string-array>
     
     <string-array name="vpn_bypass_lan">
-        <item>@string/vpn_bypass_lan_follow_config</item>
-        <item>@string/vpn_bypass_lan_bypass</item>
-        <item>@string/vpn_bypass_lan_not_bypass</item>
+        <item>@string/mihomo_route_profile</item>
+        <item>@string/mihomo_route_public</item>
+        <item>@string/mihomo_route_all</item>
+        <item>@string/mihomo_route_custom</item>
     </string-array>
     
     <string-array name="outbound_domain_resolve_method">

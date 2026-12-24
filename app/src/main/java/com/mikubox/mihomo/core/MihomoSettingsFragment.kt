@@ -43,9 +43,6 @@ class MihomoVpnSettingsFragment : com.miku.ray.ui.preference.activity.VpnSetting
     override fun onCreatePreferences(bundle: Bundle?, rootKey: String?) {
         super.onCreatePreferences(bundle, rootKey)
         MihomoPreferenceBindings(this).apply { bindVpn(); styleTitles() }
-        // The app no longer reconnects on network changes; the on-demand
-        // controls would be dead switches, so the whole category is hidden.
-        findPreference<Preference>("on_demand")?.isVisible = false
         val category = PreferenceCategory(requireContext()).apply { title = getString(R.string.mihomo_vpn_bg_category) }
         preferenceScreen.addPreference(category)
         category.addPreference(Preference(requireContext()).apply {
@@ -91,9 +88,6 @@ class MihomoAdvancedSettingsFragment : com.miku.ray.ui.preference.activity.Advan
     override fun onCreatePreferences(bundle: Bundle?, rootKey: String?) {
         super.onCreatePreferences(bundle, rootKey)
         MihomoPreferenceBindings(this).apply { bindAdvanced(); styleTitles() }
-        // The tunnel never starts on its own, so a "connect after boot" switch
-        // would promise something the app deliberately does not do.
-        findPreference<Preference>(com.miku.ray.AppConfig.PREF_IS_BOOTED)?.isVisible = false
     }
 }
 
@@ -272,7 +266,6 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
             summaryProvider = null
             summary = getString(R.string.mihomo_process_requirement)
         }
-        choice("global-client-fingerprint", CoreOverrides.ClientFingerprint.entries.map { it.name }, CoreOverrides.ClientFingerprint.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, CoreOverrides.clientFingerprint(ctx).name) { CoreOverrides.setClientFingerprint(ctx, CoreOverrides.ClientFingerprint.valueOf(it)) }
         choice("tls-verification", listOf("-1", "1", "0"), listOf(getString(R.string.mihomo_follow_profile), getString(R.string.mihomo_verify_tls), getString(R.string.mihomo_skip_tls)), CoreOverrides.tlsVerification(ctx).toString()) { CoreOverrides.setTlsVerification(ctx, it.toInt()) }
     }
 

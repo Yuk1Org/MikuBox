@@ -5,6 +5,7 @@ import android.text.TextUtils
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import com.google.android.material.textfield.TextInputLayout
 import com.miku.ray.AppConfig
 import com.miku.ray.AppConfig.WIREGUARD_LOCAL_ADDRESS_V4
 import com.miku.ray.AppConfig.WIREGUARD_LOCAL_MTU
@@ -13,7 +14,6 @@ import com.miku.ray.databinding.ActivityServerWireguardBinding
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
-import com.miku.ray.extension.nullIfBlank
 import com.miku.ray.extension.snackbarError
 import com.miku.ray.extension.toastSuccess
 import com.miku.ray.handler.AngConfigManager
@@ -50,6 +50,7 @@ class ServerWireguardActivity : BaseActivity() {
         binding.serverScrollContent.applyEdgeToEdgeListInsets()
 
         addressPortFields = AddressPortFields(binding.root)
+        hideFinalMaskField()
 
         setupToolbar(binding.toolbar, showHomeAsUp = true, title = (config?.configType ?: createConfigType).toString(), subtitle = getString(R.string.subtitle_server_config))
 
@@ -57,6 +58,18 @@ class ServerWireguardActivity : BaseActivity() {
             bindingServer(config)
         } else {
             clearServer()
+        }
+    }
+
+    private fun hideFinalMaskField() {
+        binding.etFm.visibility = View.GONE
+        var current = binding.etFm.parent
+        while (current is View) {
+            if (current is TextInputLayout) {
+                current.visibility = View.GONE
+                return
+            }
+            current = current.parent
         }
     }
 
@@ -70,7 +83,6 @@ class ServerWireguardActivity : BaseActivity() {
         binding.etReserved1.text = Utils.getEditable(config.reserved ?: "0,0,0")
         binding.etLocalAddress.text = Utils.getEditable(config.localAddress ?: WIREGUARD_LOCAL_ADDRESS_V4)
         binding.etLocalMtu.text = Utils.getEditable(config.mtu?.toString() ?: WIREGUARD_LOCAL_MTU)
-        binding.etFm.text = Utils.getEditable(config.finalMask)
         return true
     }
 
@@ -81,7 +93,6 @@ class ServerWireguardActivity : BaseActivity() {
         binding.etReserved1.text = Utils.getEditable("0,0,0")
         binding.etLocalAddress.text = Utils.getEditable(WIREGUARD_LOCAL_ADDRESS_V4)
         binding.etLocalMtu.text = Utils.getEditable(WIREGUARD_LOCAL_MTU)
-        binding.etFm.text = null
         return true
     }
 
@@ -134,7 +145,6 @@ class ServerWireguardActivity : BaseActivity() {
         config.reserved = binding.etReserved1.text.toString().trim()
         config.localAddress = binding.etLocalAddress.text.toString().trim()
         config.mtu = Utils.parseInt(binding.etLocalMtu.text.toString())
-        config.finalMask = binding.etFm.text?.toString()?.trim()?.nullIfBlank()
     }
 
     private fun deleteServer(): Boolean {

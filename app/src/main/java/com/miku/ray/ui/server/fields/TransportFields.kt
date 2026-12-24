@@ -8,17 +8,21 @@ import com.google.android.material.textfield.TextInputLayout
 import com.miku.ray.R
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.NetworkType
-import com.miku.ray.extension.nullIfBlank
 import com.miku.ray.util.Utils
 
 class TransportFields(private val view: View) {
+
+    companion object {
+        fun hideSection(view: View) {
+            hideFormSection(view.findViewById(R.id.til_network))
+        }
+    }
 
     private val networks: Array<out String> = view.resources.getStringArray(R.array.networks)
     private val tcpTypes: Array<out String> = view.resources.getStringArray(R.array.header_type_tcp)
     private val kcpAndQuicTypes: Array<out String> = view.resources.getStringArray(R.array.header_type_kcp_and_quic)
     private val grpcModes: Array<out String> = view.resources.getStringArray(R.array.mode_type_grpc)
     private val xhttpMode: Array<out String> = view.resources.getStringArray(R.array.xhttp_mode)
-    private val browserDialerModes: Array<out String> = view.resources.getStringArray(R.array.browser_dialer_mode)
 
     private val spNetwork: AutoCompleteTextView? = view.findViewById(R.id.sp_network)
     private val spHeaderType: AutoCompleteTextView? = view.findViewById(R.id.sp_header_type)
@@ -28,16 +32,18 @@ class TransportFields(private val view: View) {
     private val etRequestHost: EditText? = view.findViewById(R.id.et_request_host)
     private val etPath: EditText? = view.findViewById(R.id.et_path)
     private val layoutKcp: View? = view.findViewById(R.id.layout_kcp)
-    private val etKcpMtu: EditText? = view.findViewById(R.id.et_kcp_mtu)
-    private val etKcpTti: EditText? = view.findViewById(R.id.et_kcp_tti)
     private val layoutExtra: View? = view.findViewById(R.id.layout_extra)
-    private val etExtra: EditText? = view.findViewById(R.id.et_extra)
-    private val etFm: EditText? = view.findViewById(R.id.et_fm)
-    private val layoutBrowserDialer: TextInputLayout? = view.findViewById(R.id.layout_browser_dialer)
-    private val spBrowserDialerMode: AutoCompleteTextView? = view.findViewById(R.id.sp_browser_dialer_mode)
+    private val layoutFm: View? = view.findViewById(R.id.layout_fm)
+    private val layoutBrowserDialer: View? = view.findViewById(R.id.layout_browser_dialer)
 
-    val extraText: String? get() = etExtra?.text?.toString()
-    val finalMaskText: String? get() = etFm?.text?.toString()
+    init {
+        hideUnsupportedControls()
+    }
+
+    private fun hideUnsupportedControls() {
+        listOf(layoutKcp, layoutExtra, layoutFm, layoutBrowserDialer)
+            .forEach { it?.visibility = View.GONE }
+    }
 
     fun setOnNetworkChanged(onChanged: (network: String) -> Unit) {
         spNetwork?.setOnItemClickListener { parent, _, position, _ ->
@@ -114,24 +120,7 @@ class TransportFields(private val view: View) {
             }
         )
 
-        etExtra?.text = Utils.getEditable(
-            when (network) {
-                NetworkType.XHTTP.type -> config?.xhttpExtra
-                else -> null
-            }.orEmpty()
-        )
-        etFm?.text = Utils.getEditable(config?.finalMask)
-
-        layoutKcp?.visibility = if (network == NetworkType.KCP.type) View.VISIBLE else View.GONE
-        etKcpMtu?.text = Utils.getEditable(config?.kcpMtu?.toString().orEmpty())
-        etKcpTti?.text = Utils.getEditable(config?.kcpTti?.toString().orEmpty())
-
-        layoutExtra?.visibility = if (network == NetworkType.XHTTP.type) View.VISIBLE else View.GONE
-
-        layoutBrowserDialer?.visibility = when (network) {
-            NetworkType.WS.type, NetworkType.XHTTP.type -> View.VISIBLE
-            else -> View.GONE
-        }
+        hideUnsupportedControls()
     }
 
     fun bind(config: ProfileItem) {
@@ -142,11 +131,6 @@ class TransportFields(private val view: View) {
         } else {
             updateForNetwork("", config)
         }
-
-        val browserDialerMode = Utils.arrayFind(browserDialerModes, config.browserDialerMode.orEmpty())
-        if (browserDialerMode >= 0) {
-            spBrowserDialerMode?.setText(browserDialerModes[browserDialerMode], false)
-        }
     }
 
     fun clear() {
@@ -154,7 +138,6 @@ class TransportFields(private val view: View) {
             spNetwork?.setText(networks[0], false)
             updateForNetwork(networks[0], null)
         }
-        spBrowserDialerMode?.setText("", false)
     }
 
     fun save(profileItem: ProfileItem): Boolean {
@@ -179,22 +162,6 @@ class TransportFields(private val view: View) {
         profileItem.serviceName = path
         profileItem.authority = requestHost
         profileItem.xhttpMode = types[typePos]
-        profileItem.xhttpExtra = extraText?.trim().nullIfBlank()
-        profileItem.finalMask = finalMaskText?.trim()?.nullIfBlank()
-        profileItem.kcpMtu = etKcpMtu?.text?.toString()?.toIntOrNull()
-        profileItem.kcpTti = etKcpTti?.text?.toString()?.toIntOrNull()
-
-        val browserDialerMode = spBrowserDialerMode?.text?.toString().orEmpty()
-        val defaultDialerMode = browserDialerModes.firstOrNull().orEmpty()
-        profileItem.browserDialerMode =
-        if ((networks[networkPos] == NetworkType.WS.type || networks[networkPos] == NetworkType.XHTTP.type)
-            && browserDialerMode.isNotEmpty()
-            && browserDialerMode != defaultDialerMode
-        ) {
-            browserDialerMode
-        } else {
-            null
-        }
 
         return true
     }

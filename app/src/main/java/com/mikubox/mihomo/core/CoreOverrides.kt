@@ -7,7 +7,7 @@ import org.json.JSONObject
 /**
  * Structured overrides for the core's TUN section and for the core-wide knobs
  * the desktop clients group under "core" / "advanced": interface stack, timeouts,
- * process matching, geodata loading, TLS fingerprint and keep-alive.
+ * process matching, geodata loading and keep-alive.
  *
  * Options are [UNSET] by default and only appear in the JSON handed to the
  * bridge once the user changes them, so an imported profile keeps deciding
@@ -40,24 +40,11 @@ object CoreOverrides {
         FOLLOW(null), STANDARD("standard"), MEMORY("memconservative")
     }
 
-    /** A single client fingerprint for every outgoing TLS handshake. */
-    enum class ClientFingerprint(val value: String?) {
-        FOLLOW(null),
-        CHROME("chrome"),
-        FIREFOX("firefox"),
-        SAFARI("safari"),
-        IOS("ios"),
-        ANDROID("android"),
-        RANDOM("random"),
-        NONE("none"),
-    }
-
     private const val PREFS = "miku_core_overrides"
 
     private const val KEY_FIND_PROCESS = "find_process"
     private const val KEY_GEODATA_MODE = "geodata_mode"
     private const val KEY_GEODATA_LOADER = "geodata_loader"
-    private const val KEY_FINGERPRINT = "client_fingerprint"
     private const val KEY_KEEP_ALIVE = "keep_alive_interval"
     private const val KEY_DISABLE_KEEP_ALIVE = "disable_keep_alive"
     private const val KEY_MIXED_PORT = "mixed_port"
@@ -88,11 +75,6 @@ object CoreOverrides {
     /** Whether the core is told to use the .dat geodata files. */
     fun geodataMode(context: Context): Int = tri(context, KEY_GEODATA_MODE)
     fun setGeodataMode(context: Context, value: Int) = putTri(context, KEY_GEODATA_MODE, value)
-
-    fun clientFingerprint(context: Context): ClientFingerprint =
-        enumOr(prefs(context).getString(KEY_FINGERPRINT, null), ClientFingerprint.FOLLOW)
-    fun setClientFingerprint(context: Context, value: ClientFingerprint) =
-        edit(context) { putString(KEY_FINGERPRINT, value.name) }
 
     /** Seconds an idle connection is kept; 0 leaves the core's default. */
     fun keepAliveIdle(context: Context): Int = number(context, "keep_alive_idle")
@@ -257,7 +239,6 @@ object CoreOverrides {
         putFlag(this, "miku-tls-verify", tlsVerification(context))
         findProcess(context).value?.let { put("find-process-mode", it) }
         geodataLoader(context).value?.let { put("geodata-loader", it) }
-        clientFingerprint(context).value?.let { put("global-client-fingerprint", it) }
         putFlag(this, "geodata-mode", geodataMode(context))
         putFlag(this, "disable-keep-alive", disableKeepAlive(context))
         keepAliveIdle(context).takeIf { it > 0 }?.let { put("keep-alive-idle", it) }

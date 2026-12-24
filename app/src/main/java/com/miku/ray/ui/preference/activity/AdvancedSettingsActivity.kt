@@ -4,7 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
-import android.view.View
+import android.text.InputType
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -14,13 +14,14 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.handler.SettingsManager
 import com.miku.ray.helper.MmkvPreferenceDataStore
 import com.miku.ray.util.LogUtil
-import com.miku.ray.util.Utils
 import com.miku.ray.extension.toastError
 import com.miku.ray.ui.base.BaseActivity
 import com.miku.ray.ui.preference.SearchPreferenceHighlighter
 import com.miku.ray.ui.preference.CategoryStyleHelper
+import java.math.BigDecimal
 
 class AdvancedSettingsActivity : BaseActivity() {
 
@@ -41,7 +42,6 @@ class AdvancedSettingsActivity : BaseActivity() {
 
         private val systemVpnSettings by lazy { findPreference<Preference>(AppConfig.PREF_SYSTEM_VPN_SETTINGS) }
         private val ipApiUrl by lazy { findPreference<EditTextPreference>(AppConfig.PREF_IP_API_URL) }
-        private val realPingConcurrency by lazy { findPreference<EditTextPreference>(AppConfig.PREF_REAL_PING_CONCURRENCY) }
         private val countryCodeTimeout by lazy { findPreference<EditTextPreference>(AppConfig.PREF_COUNTRY_CODE_TIMEOUT) }
 
         override fun onCreatePreferences(bundle: Bundle?, s: String?) {
@@ -54,19 +54,22 @@ class AdvancedSettingsActivity : BaseActivity() {
             initPreferenceSummaries()
             CategoryStyleHelper.applyToFragment(this)
 
-            realPingConcurrency?.summary =
-            MmkvManager.decodeSettingsString(AppConfig.PREF_REAL_PING_CONCURRENCY, "16")
-            realPingConcurrency?.setOnPreferenceChangeListener { pref, newValue ->
-                val concurrency = (newValue as? String)?.toIntOrNull() ?: 16
-                pref.summary = concurrency.toString()
-                true
+            countryCodeTimeout?.setOnBindEditTextListener { edit ->
+                edit.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             }
-
-            countryCodeTimeout?.summary =
-            MmkvManager.decodeSettingsString(AppConfig.PREF_COUNTRY_CODE_TIMEOUT, "5")
+            val currentTimeout = SettingsManager.parseCountryCodeTimeoutSeconds(
+                MmkvManager.decodeSettingsString(AppConfig.PREF_COUNTRY_CODE_TIMEOUT)
+            ) ?: SettingsManager.DEFAULT_COUNTRY_CODE_TIMEOUT_SECONDS
+            countryCodeTimeout?.summary = formatTimeoutSeconds(currentTimeout)
             countryCodeTimeout?.setOnPreferenceChangeListener { pref, newValue ->
-                val timeoutSeconds = (newValue as? String)?.toIntOrNull() ?: 5
-                pref.summary = timeoutSeconds.toString()
+                val raw = (newValue as? String)?.trim().orEmpty()
+                if (raw.isEmpty()) {
+                    pref.summary = formatTimeoutSeconds(SettingsManager.DEFAULT_COUNTRY_CODE_TIMEOUT_SECONDS)
+                    return@setOnPreferenceChangeListener true
+                }
+                val parsed = SettingsManager.parseCountryCodeTimeoutSeconds(raw)
+                    ?: return@setOnPreferenceChangeListener false
+                pref.summary = formatTimeoutSeconds(parsed)
                 true
             }
 
@@ -134,9 +137,9 @@ class AdvancedSettingsActivity : BaseActivity() {
             }
             preferenceScreen?.let { traverse(it) }
         }
-    }
 
-    fun onModeHelpClicked(view: View) {
-        Utils.openUri(this, AppConfig.APP_WIKI_MODE)
+        private fun formatTimeoutSeconds(seconds: Double): String =
+            if (seconds % 1.0 == 0.0) seconds.toLong().toString()
+            else BigDecimal.valueOf(seconds).stripTrailingZeros().toPlainString()
     }
 }

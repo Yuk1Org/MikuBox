@@ -406,6 +406,9 @@ object MihomoSubscriptionDecoder {
                 setIfNotBlank("obfs", value = uri.getQueryParameter("obfs")?.takeUnless { it.equals("none", true) })
                 setIfNotBlank("obfs-password", value = uri.getQueryParameter("obfs-password"))
                 setIfNotBlank("ports", value = uri.getQueryParameter("mport"))
+                setIfNotBlank("hop-interval", value = uri.getQueryParameter("hop-interval")?.trim())
+                setIfNotBlank("up", value = (uri.getQueryParameter("up") ?: uri.getQueryParameter("upmbps"))?.trim())
+                setIfNotBlank("down", value = (uri.getQueryParameter("down") ?: uri.getQueryParameter("downmbps"))?.trim())
                 setIfNotBlank("fingerprint", value = uri.getQueryParameter("pinSHA256"))
                 splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
                     ?.let { set("alpn", value = it) }
@@ -697,7 +700,7 @@ object MihomoSubscriptionDecoder {
 
     private val TROJAN_TRANSPORTS = setOf("tcp", "ws", "grpc")
     private val PLUGIN_BOOL_KEYS = setOf("tls", "mux", "skip-cert-verify")
-    private val INT_PATHS = setOf(listOf("port"), listOf("alterId"), listOf("mtu"))
+    private val INT_PATHS = setOf(listOf("port"), listOf("alterId"), listOf("mtu"), listOf("hop-interval"))
     private val BOOL_PATHS = setOf(
         listOf("udp"),
         listOf("tls"),

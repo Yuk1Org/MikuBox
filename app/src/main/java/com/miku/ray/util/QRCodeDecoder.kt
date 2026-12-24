@@ -12,9 +12,13 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.util.EnumMap
 
 object QRCodeDecoder {
+    /** Max UTF-8 byte capacity of a version-40 QR code at error correction level L. */
+    const val MAX_QR_BYTES = 2953
+
     private val hints: Map<DecodeHintType, Any?> = EnumMap<DecodeHintType, Any?>(DecodeHintType::class.java).apply {
         this[DecodeHintType.TRY_HARDER] = true
         this[DecodeHintType.POSSIBLE_FORMATS] = listOf(BarcodeFormat.QR_CODE)
@@ -23,7 +27,11 @@ object QRCodeDecoder {
 
     fun createQRCode(text: String, size: Int = 800): Bitmap? {
         return runCatching {
-            val hints = mapOf(EncodeHintType.CHARACTER_SET to Charsets.UTF_8)
+            val hints = mapOf(
+                EncodeHintType.CHARACTER_SET to Charsets.UTF_8.name(),
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+                EncodeHintType.MARGIN to 2,
+            )
             val bitMatrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, hints)
             val pixels = IntArray(size * size) { i ->
                 if (bitMatrix.get(i % size, i / size)) 0xff000000.toInt() else 0xffffffff.toInt()

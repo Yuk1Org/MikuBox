@@ -1940,6 +1940,11 @@ yang kamu butuhin."</string>
     <string name="a11y_selected">Dipilih</string>
     <string name="a11y_status_card_test_action">Uji kecepatan profil terpilih</string>
     <string name="qr_code_description">Kode QR konfigurasi</string>
+    <string name="qr_save_image">Simpan PNG</string>
+    <string name="qr_share_image">Bagikan gambar</string>
+    <string name="qr_saved_success">Gambar kode QR disimpan</string>
+    <string name="qr_too_large">Terlalu besar untuk kode QR (%1$d byte, maks %2$d byte). Ekspor sebagai file atau salin konfigurasi lengkap.</string>
+    <string name="qr_share_link">Bagikan tautan</string>
     <string name="qr_flashlight_toggle">Buka/matikan senter</string>
     <string name="profile_editor_edit_row">Edit %1$s</string>
     <string name="a11y_navigate_back">Kembali</string>

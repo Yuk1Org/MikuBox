@@ -96,19 +96,47 @@ object AngConfigManager {
         }
     }
 
-    fun share2QRCode(guid: String): Bitmap? {
-        try {
-            val conf = shareConfig(guid)
-            if (TextUtils.isEmpty(conf)) {
-                return null
-            }
-            return QRCodeDecoder.createQRCode(conf)
+    sealed class QrShareResult {
+        data class Ready(val bitmap: Bitmap, val content: String, val name: String) : QrShareResult()
+        data class TooLarge(val byteCount: Int, val maxBytes: Int) : QrShareResult()
+        data object Unavailable : QrShareResult()
+    }
 
+    fun createQrCodeResult(content: String, name: String): QrShareResult {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return QrShareResult.Unavailable
+        val byteCount = trimmed.toByteArray(Charsets.UTF_8).size
+        if (byteCount > QRCodeDecoder.MAX_QR_BYTES) {
+            return QrShareResult.TooLarge(byteCount, QRCodeDecoder.MAX_QR_BYTES)
+        }
+        val bitmap = QRCodeDecoder.createQRCode(trimmed) ?: return QrShareResult.Unavailable
+        return QrShareResult.Ready(bitmap, trimmed, name)
+    }
+
+    fun shareQRCodeResult(guid: String): QrShareResult {
+        return try {
+            // Subscriptions encode their URL rather than their multi-KB YAML body,
+            // so exported QR codes stay compact and scannable across clients.
+            val subscription = runCatching {
+                com.miku.ray.MikuSubscriptions.list().firstOrNull { it.id == guid }
+            }.getOrNull()
+            if (subscription != null && subscription.url.isNotBlank()) {
+                return createQrCodeResult(subscription.url, subscription.name.ifBlank { guid })
+            }
+            val displayName = runCatching {
+                com.miku.ray.MikuProfiles.impl?.get(guid)?.name
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: MmkvManager.decodeServerConfig(guid)?.remarks?.takeIf { it.isNotBlank() }
+                ?: guid
+            val conf = shareConfig(guid)
+            createQrCodeResult(conf, displayName)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to share config as QR code", e)
-            return null
+            QrShareResult.Unavailable
         }
     }
+
+    fun share2QRCode(guid: String): Bitmap? = (shareQRCodeResult(guid) as? QrShareResult.Ready)?.bitmap
 
     fun shareFullContent2Clipboard(context: Context, guid: String?): Int {
         try {

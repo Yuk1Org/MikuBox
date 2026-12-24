@@ -1743,6 +1743,11 @@
     <string name="a11y_selected">已选中</string>
     <string name="a11y_status_card_test_action">测速当前选中配置</string>
     <string name="qr_code_description">配置二维码</string>
+    <string name="qr_save_image">保存 PNG</string>
+    <string name="qr_share_image">分享图片</string>
+    <string name="qr_saved_success">二维码图片已保存</string>
+    <string name="qr_too_large">内容过大无法生成二维码（%1$d 字节，上限 %2$d 字节），请改用文件导出或复制完整配置。</string>
+    <string name="qr_share_link">分享链接</string>
     <string name="qr_flashlight_toggle">开关手电筒</string>
     <string name="profile_editor_edit_row">编辑 %1$s</string>
     <string name="a11y_navigate_back">返回</string>

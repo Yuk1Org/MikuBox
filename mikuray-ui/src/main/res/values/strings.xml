@@ -1193,6 +1193,11 @@ you need."</string>
     <string name="a11y_selected">Selected</string>
     <string name="a11y_status_card_test_action">Speed-test the selected profile</string>
     <string name="qr_code_description">Configuration QR code</string>
+    <string name="qr_save_image">Save PNG</string>
+    <string name="qr_share_image">Share image</string>
+    <string name="qr_saved_success">QR code image saved</string>
+    <string name="qr_too_large">Too large for a QR code (%1$d bytes, max %2$d bytes). Export as a file or copy the full config instead.</string>
+    <string name="qr_share_link">Share link</string>
     <string name="qr_flashlight_toggle">Toggle flashlight</string>
     <string name="profile_editor_edit_row">Edit %1$s</string>
     <string name="a11y_navigate_back">Back</string>

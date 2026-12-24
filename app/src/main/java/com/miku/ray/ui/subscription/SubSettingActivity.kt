@@ -39,6 +39,15 @@ class SubSettingActivity : HelperBaseActivity() {
     private lateinit var emptyState: View
     private lateinit var adapter: SubscriptionAdapter
     private var query: String = ""
+    private var pendingQrBitmap: android.graphics.Bitmap? = null
+
+    private val saveQrImage = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("image/png"),
+    ) { uri ->
+        val bitmap = pendingQrBitmap
+        pendingQrBitmap = null
+        com.miku.ray.util.QrCodeExportDialog.handleSaveResult(this, bitmap, uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,7 +66,7 @@ class SubSettingActivity : HelperBaseActivity() {
             onAutoUpdateChanged = { id, enabled -> setAutoUpdate(id, enabled) },
             onEdit = { id -> openEditor(id) },
             onRemove = { id, name -> confirmRemove(id, name) },
-            onShare = { url -> share(url) },
+            onShare = { name, url -> share(name, url) },
         )
         recycler.layoutManager = LinearLayoutManager(this)
         recycler.adapter = adapter
@@ -166,12 +175,37 @@ class SubSettingActivity : HelperBaseActivity() {
         dialog.show()
     }
 
-    private fun share(url: String) {
-        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(android.content.Intent.EXTRA_TEXT, url)
-        }
-        runCatching { startActivity(android.content.Intent.createChooser(intent, null)) }
+    private fun share(name: String, url: String) {
+        val options = arrayOf(
+            getString(R.string.share_qrcode),
+            getString(R.string.qr_share_link),
+        )
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(name.ifBlank { getString(R.string.share_configuration) })
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        com.miku.ray.util.QrCodeExportDialog.showForResult(
+                            activity = this,
+                            result = com.miku.ray.handler.AngConfigManager.createQrCodeResult(url, name),
+                            onSaveRequested = { bitmap, fileName ->
+                                pendingQrBitmap = bitmap
+                                saveQrImage.launch(fileName)
+                            },
+                        )
+                    }
+                    1 -> {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, url)
+                        }
+                        runCatching { startActivity(android.content.Intent.createChooser(intent, null)) }
+                    }
+                }
+            }
+            .create()
+        com.miku.ray.util.WindowBlurUtils.applyWindowBlur(dialog.window)
+        dialog.show()
     }
 
     private fun refreshAll() {
@@ -194,7 +228,7 @@ class SubSettingActivity : HelperBaseActivity() {
         private val onAutoUpdateChanged: (String, Boolean) -> Unit,
         private val onEdit: (String) -> Unit,
         private val onRemove: (String, String) -> Unit,
-        private val onShare: (String) -> Unit,
+        private val onShare: (String, String) -> Unit,
     ) : RecyclerView.Adapter<SubscriptionAdapter.Holder>() {
 
         private var items: List<MikuSubscriptions.Subscription> = emptyList()
@@ -242,7 +276,7 @@ class SubSettingActivity : HelperBaseActivity() {
 
                 itemView.findViewById<View>(R.id.layout_edit).setOnClickListener { onEdit(item.id) }
                 itemView.findViewById<View>(R.id.layout_remove).setOnClickListener { onRemove(item.id, item.name) }
-                itemView.findViewById<View>(R.id.layout_share).setOnClickListener { onShare(item.url) }
+                itemView.findViewById<View>(R.id.layout_share).setOnClickListener { onShare(item.name, item.url) }
             }
         }
     }

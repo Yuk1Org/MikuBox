@@ -170,6 +170,14 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         }
     }
 
+    private var pendingQrBitmap: android.graphics.Bitmap? = null
+
+    private val saveQrImage = registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val bitmap = pendingQrBitmap
+        pendingQrBitmap = null
+        com.miku.ray.util.QrCodeExportDialog.handleSaveResult(this, bitmap, uri)
+    }
+
     private val scanQrCode = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             result.data?.getStringExtra(CameraScan.SCAN_RESULT)?.let { importBatchConfig(it) }
@@ -2228,29 +2236,14 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     override fun onShareOptionClicked(optionId: Int, guid: String) {
         when (optionId) {
             R.id.share_qrcode -> {
-                try {
-                    val bitmap = AngConfigManager.share2QRCode(guid)
-                    if (bitmap == null) {
-                        snackbarError(
-                            getString(R.string.toast_failure),
-                            title = getString(R.string.title_alerter_error)
-                        )
-                        return
-                    }
-                    val ivBinding = ItemQrcodeBinding.inflate(LayoutInflater.from(this))
-                    ivBinding.ivQcode.setImageBitmap(bitmap)
-                    ivBinding.ivQcode.contentDescription = getString(R.string.qr_code_description)
-                    MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.title_qr_code)
-                    .setIcon(RemixR.drawable.rmx_qr_code_line)
-                    .setView(ivBinding.root).showBlur()
-                } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Error when sharing QR code", e)
-                    snackbarError(
-                        getString(R.string.toast_failure),
-                        title = getString(R.string.title_alerter_error)
-                    )
-                }
+                com.miku.ray.util.QrCodeExportDialog.showForResult(
+                    activity = this,
+                    result = AngConfigManager.shareQRCodeResult(guid),
+                    onSaveRequested = { bitmap, fileName ->
+                        pendingQrBitmap = bitmap
+                        saveQrImage.launch(fileName)
+                    },
+                )
             }
             R.id.share_clipboard -> {
                 if (AngConfigManager.share2Clipboard(this, guid) == 0) {

@@ -1943,6 +1943,11 @@
     <string name="a11y_selected">Выбрано</string>
     <string name="a11y_status_card_test_action">Проверить задержку выбранного профиля</string>
     <string name="qr_code_description">QR-код конфигурации</string>
+    <string name="qr_save_image">Сохранить PNG</string>
+    <string name="qr_share_image">Поделиться изображением</string>
+    <string name="qr_saved_success">Изображение QR-кода сохранено</string>
+    <string name="qr_too_large">Слишком большой объём для QR-кода (%1$d байт, макс. %2$d байт). Экспортируйте файл или скопируйте полную конфигурацию.</string>
+    <string name="qr_share_link">Поделиться ссылкой</string>
     <string name="qr_flashlight_toggle">Включить или выключить фонарик</string>
     <string name="profile_editor_edit_row">Изменить «%1$s»</string>
     <string name="a11y_navigate_back">Назад</string>

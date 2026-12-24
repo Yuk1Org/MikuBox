@@ -151,8 +151,15 @@ object MmkvManager {
         val subId = getSubscriptionId(subscriptionId)
         val key = "${KEY_SUB_SERVER_PREFIX}ORIGIN_$subId"
         val json = mainStorage.decodeString(key) ?: return false
-        val origin = JsonUtil.fromJsonSafe(json, Array<String>::class.java)?.toMutableList() ?: return false
-        encodeServerList(origin, subId)
+        val origin = JsonUtil.fromJsonSafe(json, Array<String>::class.java)?.toList() ?: return false
+        val current = decodeServerList(subId)
+        val currentSet = current.toSet()
+        // Keep only entries that still exist in the group, in their original order,
+        // and append servers added after the snapshot so none are lost or resurrected.
+        val keptOrigin = origin.filter { it in currentSet }.distinct()
+        val keptSet = keptOrigin.toSet()
+        val merged = (keptOrigin + current.filterNot { it in keptSet }).toMutableList()
+        encodeServerList(merged, subId)
         mainStorage.remove(key)
         return true
     }

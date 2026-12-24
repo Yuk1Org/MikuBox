@@ -214,8 +214,12 @@ class DialerNativeService : IDialerService {
             }
         }.getOrNull() ?: return null
         val host = uri.host ?: return null
+        val wsScheme = when (uri.scheme?.lowercase()) {
+            "https", "wss" -> "wss"
+            else -> "ws"
+        }
         return URI(
-            "ws",
+            wsScheme,
             uri.userInfo,
             host,
             uri.port,

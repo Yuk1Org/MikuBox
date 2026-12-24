@@ -73,16 +73,16 @@ object HttpUtil {
         }
     }
 
-    fun getUrlContent(request: UrlContentRequest): String? {
+    fun getUrlContent(request: UrlContentRequest): String? = getUrlContent(request, baseClient)
+
+    @androidx.annotation.VisibleForTesting
+    fun getUrlContent(request: UrlContentRequest, clientBase: OkHttpClient): String? {
         val url = request.url ?: return null
-        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true)
+        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true, clientBase = clientBase)
         val requestBuilder = Request.Builder()
         .url(url)
         .get()
         .header("Connection", "close")
-        if (request.httpPort != 0 && !request.proxyUsername.isNullOrBlank() && !request.proxyPassword.isNullOrBlank()) {
-            requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
-        }
         try {
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -113,14 +113,22 @@ object HttpUtil {
     }
 
     @Throws(IOException::class)
-    fun getUrlContentResponseWithUserAgent(request: UrlContentRequest): UrlContentResponse {
+    fun getUrlContentResponseWithUserAgent(request: UrlContentRequest): UrlContentResponse =
+        getUrlContentResponseWithUserAgent(request, baseClient)
+
+    @Throws(IOException::class)
+    @androidx.annotation.VisibleForTesting
+    fun getUrlContentResponseWithUserAgent(
+        request: UrlContentRequest,
+        clientBase: OkHttpClient,
+    ): UrlContentResponse {
         var currentUrl = request.url
         var redirects = 0
         val maxRedirects = 3
 
         while (redirects++ < maxRedirects) {
             if (currentUrl == null) continue
-            val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
+            val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false, clientBase = clientBase)
             val finalUserAgent = if (request.userAgent.isNullOrBlank()) {
                 "v2rayNG/${BuildConfig.VERSION_NAME}"
             } else {
@@ -145,10 +153,6 @@ object HttpUtil {
                     requestBuilder.header(key, value)
                 } catch (_: IllegalArgumentException) {
                 }
-            }
-
-            if (request.httpPort != 0 && !request.proxyUsername.isNullOrBlank() && !request.proxyPassword.isNullOrBlank()) {
-                requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
             }
 
             client.newCall(requestBuilder.build()).execute().use { response ->
@@ -212,21 +216,39 @@ object HttpUtil {
         httpPort: Int,
         proxyUsername: String?,
         proxyPassword: String?,
-        followRedirects: Boolean
+        followRedirects: Boolean,
+        clientBase: OkHttpClient = baseClient,
     ): OkHttpClient {
-        val builder = baseClient.newBuilder()
+        val builder = clientBase.newBuilder()
         .connectTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
         .followRedirects(followRedirects)
         .followSslRedirects(followRedirects)
 
+        var basicAuth: String? = null
         if (httpPort != 0) {
             builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(LOOPBACK, httpPort)))
             if (!proxyUsername.isNullOrBlank() && !proxyPassword.isNullOrBlank()) {
-                builder.proxyAuthenticator(
-                    ProxyAuthenticator.basic(Credentials.basic(proxyUsername, proxyPassword)),
-                )
+                basicAuth = Credentials.basic(proxyUsername, proxyPassword, Charsets.UTF_8)
+                builder.proxyAuthenticator(ProxyAuthenticator.basic(basicAuth))
             }
+        }
+        builder.addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val updated = when {
+                // Inside a TLS tunnel OkHttp sends request headers to the origin,
+                // so never forward Proxy-Authorization on HTTPS hops (including redirects).
+                request.url.isHttps -> if (request.header("Proxy-Authorization") != null) {
+                    request.newBuilder().removeHeader("Proxy-Authorization").build()
+                } else {
+                    request
+                }
+                basicAuth != null -> request.newBuilder()
+                    .header("Proxy-Authorization", basicAuth)
+                    .build()
+                else -> request
+            }
+            chain.proceed(updated)
         }
 
         return builder.build()
@@ -254,16 +276,20 @@ object HttpUtil {
     fun downloadToFile(
         request: UrlContentRequest,
         targetFile: File
+    ): Boolean = downloadToFile(request, targetFile, baseClient)
+
+    @androidx.annotation.VisibleForTesting
+    fun downloadToFile(
+        request: UrlContentRequest,
+        targetFile: File,
+        clientBase: OkHttpClient,
     ): Boolean {
         val url = request.url ?: return false
-        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true)
+        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true, clientBase = clientBase)
         val requestBuilder = Request.Builder()
         .url(url)
         .get()
         .header("Connection", "close")
-        if (request.httpPort != 0 && !request.proxyUsername.isNullOrBlank() && !request.proxyPassword.isNullOrBlank()) {
-            requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
-        }
 
         return try {
             client.newCall(requestBuilder.build()).execute().use { response ->

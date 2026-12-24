@@ -62,3 +62,4 @@
 - [x] [44](issues/44-backup-font-size-limit.md)
 - [x] [45](issues/45-exit-picker-stale-region.md)
 - [x] [46](issues/46-reset-settings-native-stores.md)
+- [x] [47](issues/47-httputil-https-proxy-auth-leak.md)

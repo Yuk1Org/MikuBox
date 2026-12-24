@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import com.miku.ray.AppConfig
 import com.miku.ray.MikuSettings
+import com.miku.ray.dto.UrlContentRequest
+import com.miku.ray.util.HttpUtil
 import com.miku.ray.util.ProxyAuthenticator
 import com.mikubox.mihomo.core.CoreOverrides
 import com.mikubox.mihomo.profile.MihomoProfileStore
@@ -201,6 +203,184 @@ class ProxyAuthLeakTest {
         )
     }
 
+    @Test
+    fun httpUtilMustNotSendProxyAuthorizationToHttpsOrigin() {
+        val creds = "alice:s3cret"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        val (sslContext, trustManager) = createSelfSignedTlsPair()
+        val origin = sslContext.serverSocketFactory.createServerSocket(
+            0, 8, InetAddress.getByName("127.0.0.1"),
+        ) as SSLServerSocket
+        val leakedPaths = Collections.synchronizedList(mutableListOf<String>())
+        val originRequests = CountDownLatch(3)
+        val originWorker = Thread {
+            while (!origin.isClosed) {
+                val accepted = try {
+                    origin.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                try {
+                    accepted.use { sock ->
+                        val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
+                        val path = lines.first().substringAfter(' ').substringBefore(' ')
+                        if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
+                            leakedPaths.add(path)
+                        }
+                        val body = "ok".toByteArray(Charsets.UTF_8)
+                        val out = sock.getOutputStream()
+                        out.write(
+                            (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Length: ${body.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.write(body)
+                        out.flush()
+                        originRequests.countDown()
+                    }
+                } catch (_: IOException) {
+                    // closed
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            startConnectProxy(expectedToken, origin.localPort).use { proxy ->
+                val tlsClient = OkHttpClient.Builder()
+                    .sslSocketFactory(sslContext.socketFactory, trustManager)
+                    .build()
+                fun req(path: String) = UrlContentRequest(
+                    url = "https://127.0.0.1:${origin.localPort}$path",
+                    timeout = 5_000,
+                    httpPort = proxy.port,
+                    proxyUsername = "alice",
+                    proxyPassword = "s3cret",
+                )
+                assertEquals("ok", HttpUtil.getUrlContent(req("/get"), tlsClient))
+                assertEquals("ok", HttpUtil.getUrlContentResponseWithUserAgent(req("/ua"), tlsClient).content)
+                val target = File.createTempFile("mikubox-http-dl-", ".txt", context.cacheDir)
+                try {
+                    assertTrue(HttpUtil.downloadToFile(req("/dl"), target, tlsClient))
+                    assertEquals("ok", target.readText())
+                } finally {
+                    target.delete()
+                }
+                assertTrue("Origin must serve all three HTTPS requests", originRequests.await(5, TimeUnit.SECONDS))
+                assertTrue(
+                    "Proxy-Authorization leaked to HTTPS origin on: $leakedPaths",
+                    leakedPaths.isEmpty(),
+                )
+            }
+        } finally {
+            origin.close()
+            originWorker.join(2_000)
+        }
+    }
+
+    @Test
+    fun httpUtilDropsProxyAuthorizationOnHttpToHttpsRedirectAndKeepsItOnPlainHttp() {
+        val creds = "alice:s3cret"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        val (sslContext, trustManager) = createSelfSignedTlsPair()
+        val origin = sslContext.serverSocketFactory.createServerSocket(
+            0, 8, InetAddress.getByName("127.0.0.1"),
+        ) as SSLServerSocket
+        val originSawProxyAuth = AtomicBoolean(false)
+        val plainProxySawAuth = AtomicBoolean(false)
+        val originHandled = CountDownLatch(1)
+        val originWorker = Thread {
+            while (!origin.isClosed) {
+                val accepted = try {
+                    origin.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                try {
+                    accepted.use { sock ->
+                        val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
+                        if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
+                            originSawProxyAuth.set(true)
+                        }
+                        val body = "redirected".toByteArray(Charsets.UTF_8)
+                        val out = sock.getOutputStream()
+                        out.write(
+                            (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Length: ${body.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.write(body)
+                        out.flush()
+                        originHandled.countDown()
+                    }
+                } catch (_: IOException) {
+                    // closed
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            startConnectProxy(
+                expectedToken = expectedToken,
+                targetPort = origin.localPort,
+                onPlainHttpRequest = { lines, out ->
+                    val auth = lines.drop(1)
+                        .firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
+                        ?.substringAfter(':')?.trim()
+                    if (auth != expectedToken) {
+                        out.write(
+                            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.flush()
+                    } else {
+                        plainProxySawAuth.set(true)
+                        out.write(
+                            (
+                                "HTTP/1.1 302 Found\r\n" +
+                                    "Location: https://127.0.0.1:${origin.localPort}/after\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.flush()
+                    }
+                },
+            ).use { proxy ->
+                val tlsClient = OkHttpClient.Builder()
+                    .sslSocketFactory(sslContext.socketFactory, trustManager)
+                    .build()
+                val body = HttpUtil.getUrlContent(
+                    UrlContentRequest(
+                        url = "http://plain.example/start",
+                        timeout = 5_000,
+                        httpPort = proxy.port,
+                        proxyUsername = "alice",
+                        proxyPassword = "s3cret",
+                    ),
+                    tlsClient,
+                )
+                assertEquals("redirected", body)
+                assertTrue("Plain HTTP hop must send Proxy-Authorization to the proxy", plainProxySawAuth.get())
+                assertTrue("Origin must receive the redirected HTTPS request", originHandled.await(5, TimeUnit.SECONDS))
+                assertFalse(
+                    "Proxy-Authorization must not be forwarded to HTTPS origin after redirect",
+                    originSawProxyAuth.get(),
+                )
+            }
+        } finally {
+            origin.close()
+            originWorker.join(2_000)
+        }
+    }
+
     private class ConnectProxyHandle(
         private val server: ServerSocket,
         private val sockets: MutableList<Socket>,
@@ -218,7 +398,11 @@ class ProxyAuthLeakTest {
         }
     }
 
-    private fun startConnectProxy(expectedToken: String, targetPort: Int): ConnectProxyHandle {
+    private fun startConnectProxy(
+        expectedToken: String,
+        targetPort: Int,
+        onPlainHttpRequest: ((List<String>, OutputStream) -> Unit)? = null,
+    ): ConnectProxyHandle {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val sockets = Collections.synchronizedList(mutableListOf<Socket>())
         val worker = Thread {
@@ -235,7 +419,10 @@ class ProxyAuthLeakTest {
                             val input = sock.getInputStream()
                             val out = sock.getOutputStream()
                             val lines = readHttpHeaderBlock(input) ?: return@use
-                            if (!lines.first().startsWith("CONNECT ", ignoreCase = true)) return@use
+                            if (!lines.first().startsWith("CONNECT ", ignoreCase = true)) {
+                                onPlainHttpRequest?.invoke(lines, out)
+                                return@use
+                            }
                             val auth = lines.drop(1)
                                 .firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
                                 ?.substringAfter(':')?.trim()

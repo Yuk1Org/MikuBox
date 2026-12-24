@@ -40,11 +40,24 @@ class ExitPickerPanelTest {
         val list = (panel.getChildAt(3) as RecyclerView)
         val empty = (panel.getChildAt(4) as TextView)
 
-        regionRow.getChildAt(1).performClick()
-        assertEquals("HK region pill should be selectable", "HK", regionPillCodes(regionRow).firstOrNull { it == "HK" })
+        val hkPill = (0 until regionRow.childCount)
+            .map { regionRow.getChildAt(it) as TextView }
+            .firstOrNull { Regex("\\bHK\\b").containsMatchIn(it.text.toString()) }
+            ?: throw AssertionError("HK region pill should exist: ${regionPillCodes(regionRow)}")
+        hkPill.performClick()
+        assertTrue(
+            "Rebuilt HK region pill must be selected after click",
+            (0 until regionRow.childCount)
+                .map { regionRow.getChildAt(it) as TextView }
+                .first { Regex("\\bHK\\b").containsMatchIn(it.text.toString()) }
+                .isSelected,
+        )
+        // 1 section header ("Groups") + 1 matching item ("HK Group") = 2 rows (all unfiltered = 4 rows).
+        assertEquals("HK region filter must narrow the list to HK Group", 2, list.adapter?.itemCount)
 
         categoryRow.getChildAt(2).performClick()
 
+        // 1 section header ("Nodes") + 1 item ("JP Node") = 2 rows.
         assertEquals("Switching to nodes must not keep an incompatible region filter", 2, list.adapter?.itemCount)
         assertEquals(android.view.View.VISIBLE, list.visibility)
         assertEquals(android.view.View.GONE, empty.visibility)

@@ -477,10 +477,15 @@ class GeoAssetsTest {
         }
 
         GeoShadowMmkv.failStringEncode = true
-        val saved = runCatching { saveServer.invoke(activity) as Boolean }.getOrNull()
-        GeoShadowMmkv.failStringEncode = false
+        val saved = try {
+            saveServer.invoke(activity) as Boolean
+        } catch (error: java.lang.reflect.InvocationTargetException) {
+            throw error.cause ?: error
+        } finally {
+            GeoShadowMmkv.failStringEncode = false
+        }
 
-        assertFalse("Failed metadata write must report failure", saved == true)
+        assertFalse("Failed metadata write must report failure", saved)
         assertFalse("Failed metadata write must not finish the editor", activity.isFinishing)
         assertTrue("Existing downloaded file must survive failed metadata write", oldFile.isFile)
         assertEquals("rules.dat", MmkvManager.decodeAsset("url-write-fail")?.remarks)
@@ -508,18 +513,19 @@ class GeoAssetsTest {
         val listenerField = UserAssetAdapter::class.java.getDeclaredField("adapterListener").apply { isAccessible = true }
         val listener = listenerField.get(adapter) as com.miku.ray.contracts.BaseAdapterListener
         listener.onRemove(guid, lockedIndex)
-        val dialog = ShadowDialog.getLatestDialog()
-        if (dialog != null) {
-            dialog.findViewById<android.widget.Button>(android.R.id.button1)?.performClick()
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-        }
+        assertNull("Refused remove must not open a confirmation dialog", ShadowDialog.getLatestDialog())
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         assertTrue("Built-in geo file must survive remove attempt", geosite.isFile)
         assertTrue(
             "Built-in geo bytes must not be replaced after a refused remove attempt",
             geosite.readBytes().contentEquals("builtin-geosite".toByteArray(Charsets.UTF_8)),
         )
-        assertNull("Refused remove must not show a success snackbar", ShadowToast.getTextOfLatestToast())
+        assertNull(
+            "Refused remove must not show a success snackbar",
+            activity.findViewById<android.widget.TextView>(R.id.tv_snackbar_message)?.text?.toString(),
+        )
+        assertNull("Refused remove must not show a toast", ShadowToast.getTextOfLatestToast())
     }
 
     @Test

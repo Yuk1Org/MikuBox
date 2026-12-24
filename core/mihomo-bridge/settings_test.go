@@ -123,14 +123,12 @@ rules:
 						t.Errorf("%s TLS proxy did not carry traffic: %q", target.name, body)
 					}
 				} else {
-					if response != nil {
+					if requestErr == nil {
+						status := response.StatusCode
 						response.Body.Close()
-						if response.StatusCode == http.StatusOK {
-							t.Errorf("%s untrusted certificate was accepted", target.name)
+						if status != http.StatusBadGateway {
+							t.Errorf("%s untrusted certificate expected error or 502, got HTTP %d", target.name, status)
 						}
-					}
-					if requestErr == nil && response == nil {
-						t.Errorf("%s untrusted certificate was accepted", target.name)
 					}
 				}
 				transport.CloseIdleConnections()

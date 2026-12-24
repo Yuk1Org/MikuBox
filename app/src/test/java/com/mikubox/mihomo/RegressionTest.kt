@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -27,9 +28,48 @@ import com.mikubox.mihomo.service.CoreOwnership
 @Config(sdk = [28], application = Application::class)
 class RegressionTest {
     private lateinit var context: Context
+    private var previousBridgeContext: Context? = null
+    private var previousSubscriptionsImpl: com.miku.ray.MikuSubscriptions.Impl? = null
 
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
+        previousBridgeContext = MikuRayBridgeContext::class.java
+            .getDeclaredField("application").apply { isAccessible = true }
+            .get(MikuRayBridgeContext) as Context?
+        previousSubscriptionsImpl = com.miku.ray.MikuSubscriptions::class.java
+            .getDeclaredField("impl").apply { isAccessible = true }
+            .get(com.miku.ray.MikuSubscriptions) as com.miku.ray.MikuSubscriptions.Impl?
+        clearPrefs()
+    }
+
+    @After fun tearDown() {
+        clearPrefs()
+        MikuRayBridgeContext::class.java
+            .getDeclaredField("application").apply { isAccessible = true }
+            .set(MikuRayBridgeContext, previousBridgeContext)
+        com.miku.ray.MikuSubscriptions::class.java
+            .getDeclaredField("impl").apply { isAccessible = true }
+            .set(com.miku.ray.MikuSubscriptions, previousSubscriptionsImpl)
+        com.miku.ray.MikuRouting.impl = null
+        com.miku.ray.handler.ExitIpSnapshot.invalidate()
+        com.mikubox.mihomo.service.ConnectionStatus.update(context, com.mikubox.mihomo.service.ConnectionStatus.Phase.DISCONNECTED)
+    }
+
+    private fun clearPrefs() {
+        listOf(
+            "mihomo_profiles",
+            "mihomo_core_settings",
+            "mihomo_vpn_settings",
+            "mihomo_traffic",
+            "mihomo_routing_choices",
+            "miku_core_overrides",
+            "miku_dns_overrides",
+            "miku_dns_settings",
+            "miku_android_routes",
+            "miku_app_settings",
+        ).forEach { name ->
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 
     @Test fun vpnNeverUsesNetworkEnumerationOrderAsTransportPriority() {

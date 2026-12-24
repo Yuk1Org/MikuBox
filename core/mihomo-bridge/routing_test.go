@@ -22,6 +22,7 @@ func TestMixedInboundAppliesNativeRouting(t *testing.T) {
 	}
 	port := reservation.Addr().(*net.TCPAddr).Port
 	reservation.Close()
+	t.Cleanup(shutdownCore)
 	proxy, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	for _, blocked := range []bool{false, true} {
 		rule := "MATCH,DIRECT"

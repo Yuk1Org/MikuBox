@@ -182,10 +182,13 @@ class ShadowTestActivityCompat {
         ShadowTestVpnService::class,
         ShadowTestActivityCompat::class,
     ],
+    instrumentedPackages = ["com.mikubox.mihomo.test.vpn_guards_sandbox"],
 )
 class VpnGuardsAndAuthTest {
     private lateinit var context: Application
     private var previousMikuSettings: MikuSettings.Impl? = null
+    private var previousCoreBridge: MikuCoreBridge.Impl? = null
+    private var previousBridgeContext: Context? = null
 
     private class DummyProbeService : Service() {
         var onBroadcast: ((Intent) -> Unit)? = null
@@ -214,6 +217,12 @@ class VpnGuardsAndAuthTest {
     fun setup() {
         context = RuntimeEnvironment.getApplication()
         previousMikuSettings = MikuSettings.impl
+        previousCoreBridge = MikuCoreBridge::class.java
+            .getDeclaredField("impl").apply { isAccessible = true }
+            .get(MikuCoreBridge) as MikuCoreBridge.Impl?
+        previousBridgeContext = MikuRayBridgeContext::class.java
+            .getDeclaredField("application").apply { isAccessible = true }
+            .get(MikuRayBridgeContext) as Context?
         ShadowAuthMmkv.reset()
         ShadowMikuVpnServiceCompanion.reset()
         ShadowTestVpnService.prepareResult = null
@@ -243,9 +252,16 @@ class VpnGuardsAndAuthTest {
         VpnController.clearPendingRestart()
         ConnectionStatus.update(context, ConnectionStatus.Phase.DISCONNECTED)
         ExitIpSnapshot.invalidate()
-        MikuCoreBridge.install(NoOpBridge)
+        MikuCoreBridge::class.java
+            .getDeclaredField("impl").apply { isAccessible = true }
+            .set(MikuCoreBridge, previousCoreBridge)
+        MikuRayBridgeContext::class.java
+            .getDeclaredField("application").apply { isAccessible = true }
+            .set(MikuRayBridgeContext, previousBridgeContext)
         MikuSettings.impl = previousMikuSettings
         ShadowAuthMmkv.reset()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
         ShadowMikuVpnServiceCompanion.reset()
         ShadowTestVpnService.prepareResult = null
         ShadowTestActivityCompat.startActivityFailure = null

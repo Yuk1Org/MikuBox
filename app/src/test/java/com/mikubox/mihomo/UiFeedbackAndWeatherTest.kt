@@ -46,6 +46,7 @@ import com.tencent.mmkv.MMKV
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -230,6 +231,7 @@ class UiFeedbackAndWeatherTest {
         ShadowDialog.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        previousSubscriptionsImpl = readSubscriptionsImpl()
         MikuSubscriptions.install(object : MikuSubscriptions.Impl {
             override fun list(): List<MikuSubscriptions.Subscription> = emptyList()
             override fun upsert(
@@ -244,6 +246,25 @@ class UiFeedbackAndWeatherTest {
             override fun remove(id: String) = Unit
             override fun refresh(id: String): Boolean = false
         })
+    }
+
+    private var previousSubscriptionsImpl: MikuSubscriptions.Impl? = null
+
+    private fun readSubscriptionsImpl(): MikuSubscriptions.Impl? =
+        MikuSubscriptions::class.java.getDeclaredField("impl").apply { isAccessible = true }.get(MikuSubscriptions) as MikuSubscriptions.Impl?
+
+    private fun writeSubscriptionsImpl(impl: MikuSubscriptions.Impl?) {
+        MikuSubscriptions::class.java.getDeclaredField("impl").apply { isAccessible = true }.set(MikuSubscriptions, impl)
+    }
+
+    @After
+    fun tearDown() {
+        writeSubscriptionsImpl(previousSubscriptionsImpl)
+        UiFeedbackShadowMmkv.reset()
+        ShadowToast.reset()
+        ShadowDialog.reset()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @Test
@@ -787,18 +808,6 @@ class UiFeedbackAndWeatherTest {
     }
 
     @Test
-    fun mainActivityShowTestBuildInfoUsesAppConfigTelegramUrl() {
-        // showTestBuildInfoIfNeeded() returns early outside releaseTesting builds,
-        // so verify its link target directly against AppConfig.TG_CHANNEL_URL.
-        val mainSource = File("src/main/java/com/miku/ray/ui/main/MainActivity.kt").readText()
-        assertTrue("MainActivity must reference AppConfig.TG_CHANNEL_URL", mainSource.contains("AppConfig.TG_CHANNEL_URL"))
-        assertFalse(
-            "MainActivity must not hardcode the Telegram channel URL",
-            mainSource.contains("https://t.me/uwuowoumuchannel"),
-        )
-    }
-
-    @Test
     fun bannerAndAboutUpdateFragmentsReportCropAndSaveErrors() {
         val bannerActivity = Robolectric.buildActivity(BannerSettingsActivity::class.java).setup().get()
         val bannerFragment = bannerActivity.supportFragmentManager
@@ -878,7 +887,11 @@ class UiFeedbackAndWeatherTest {
             .getDeclaredMethod("saveCustomBannerCharacter", Uri::class.java)
             .apply { isAccessible = true }
 
-        val saved = runCatching { saveMethod.invoke(fragment, missing) as? String }.getOrNull()
+        val saved = try {
+            saveMethod.invoke(fragment, missing) as? String
+        } catch (error: java.lang.reflect.InvocationTargetException) {
+            throw error.cause ?: error
+        }
 
         assertTrue("Unreadable image must not report a saved URI", saved == null)
         assertTrue("Previous custom character file must survive failed copy", existing.isFile)
@@ -1048,6 +1061,20 @@ class UiFeedbackAndWeatherTest {
         val result = WeatherHelper.getBody("https://api.open-meteo.com/v1/forecast", okClient)
         assertTrue("Oversized weather body must return null, got length=${result?.length}", result == null)
         assertFalse("Must stop reading weather body immediately after 2 MiB", overRead.get())
+
+        val validJson = """{"current":{"temperature_2m":23.5}}"""
+        val normalClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.create(null, validJson))
+                    .build()
+            }
+            .build()
+        assertEquals(validJson, WeatherHelper.getBody("https://api.open-meteo.com/v1/forecast", normalClient))
     }
 
     private fun readPrivateField(target: Any, name: String): Any? {

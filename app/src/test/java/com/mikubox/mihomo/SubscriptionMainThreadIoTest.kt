@@ -58,6 +58,7 @@ class SubscriptionMainThreadIoTest {
     private val listCount = AtomicInteger(0)
     private val refreshCount = AtomicInteger(0)
     private var previousProfilesImpl: MikuProfiles.Impl? = null
+    private var previousSubscriptionsImpl: MikuSubscriptions.Impl? = null
     private var subscription = MikuSubscriptions.Subscription(
         id = "sub-1",
         name = "Sub One",
@@ -87,6 +88,7 @@ class SubscriptionMainThreadIoTest {
         listCount.set(0)
         refreshCount.set(0)
         previousProfilesImpl = readField(MikuProfiles, "impl") as MikuProfiles.Impl?
+        previousSubscriptionsImpl = readField(MikuSubscriptions, "impl") as MikuSubscriptions.Impl?
         MikuProfiles.install(object : MikuProfiles.Impl {
             override fun list(): List<MikuProfiles.Profile> = emptyList()
             override fun routingEnabled(id: String): Boolean = false
@@ -175,7 +177,8 @@ class SubscriptionMainThreadIoTest {
 
     @After
     fun tearDown() {
-        previousProfilesImpl?.let(MikuProfiles::install)
+        MikuProfiles::class.java.getDeclaredField("impl").apply { isAccessible = true }.set(MikuProfiles, previousProfilesImpl)
+        MikuSubscriptions::class.java.getDeclaredField("impl").apply { isAccessible = true }.set(MikuSubscriptions, previousSubscriptionsImpl)
         UiFeedbackShadowMmkv.reset()
     }
 

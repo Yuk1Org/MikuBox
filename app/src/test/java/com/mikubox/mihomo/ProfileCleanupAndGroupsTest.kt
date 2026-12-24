@@ -92,7 +92,12 @@ class ShadowCleanupGroupsMmkv {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], application = Application::class, shadows = [ShadowCleanupGroupsMmkv::class])
+@Config(
+    sdk = [29],
+    application = Application::class,
+    shadows = [ShadowCleanupGroupsMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.cleanup_groups_sandbox"],
+)
 class ProfileCleanupAndGroupsTest {
 
     private lateinit var context: Context
@@ -127,6 +132,10 @@ class ProfileCleanupAndGroupsTest {
         MikuCoreBridge.install(InertBridge)
         MikuRouting.impl = null
         InProcessLogBuffer.clear()
+        ShadowCleanupGroupsMmkv.reset()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_routing_choices", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE).edit().clear().commit()
         Locale.setDefault(originalLocale)
     }
 

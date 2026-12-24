@@ -4,25 +4,15 @@ import android.app.Application
 import com.miku.ray.AppConfig
 import com.miku.ray.dto.UrlContentRequest
 import com.miku.ray.util.HttpUtil
-import java.io.File
 import java.io.IOException
-import java.net.InetAddress
-import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLServerSocket
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
-import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.BufferedSource
-import okio.ForwardingSource
 import okio.Source
 import okio.buffer
 import org.junit.Assert.assertEquals
@@ -186,5 +176,57 @@ class HttpUtilSecurityTest {
             client,
         )
         assertEquals("ok", response.content)
+        assertEquals(
+            "ok",
+            HttpUtil.getUrlContent(
+                UrlContentRequest(url = "https://origin.example/final", timeout = 5_000),
+                client,
+            ),
+        )
+    }
+
+    @Test
+    fun contentLengthOverLimitShortCircuitsWithoutReadingBody() {
+        val bodyRead = AtomicBoolean(false)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = object : okhttp3.ResponseBody() {
+                    override fun contentType() = "text/plain".toMediaType()
+                    override fun contentLength() = AppConfig.MAX_SUBSCRIPTION_BYTES + 1L
+                    override fun source(): BufferedSource {
+                        val src = object : Source {
+                            override fun read(sink: Buffer, byteCount: Long): Long {
+                                bodyRead.set(true)
+                                return -1L
+                            }
+                            override fun timeout() = okio.Timeout.NONE
+                            override fun close() {}
+                        }
+                        return src.buffer()
+                    }
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body)
+                    .build()
+            }
+            .build()
+
+        assertThrows(IOException::class.java) {
+            HttpUtil.getUrlContentResponseWithUserAgent(
+                UrlContentRequest(url = "https://example.test/claimed-huge", timeout = 5_000),
+                client,
+            )
+        }
+        assertNull(
+            HttpUtil.getUrlContent(
+                UrlContentRequest(url = "https://example.test/claimed-huge", timeout = 5_000),
+                client,
+            ),
+        )
+        assertTrue("Must short-circuit before reading body when Content-Length exceeds cap", !bodyRead.get())
     }
 }

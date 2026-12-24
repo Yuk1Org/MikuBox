@@ -127,7 +127,12 @@ class ShadowMmkv {
 private fun testUri(path: String): Uri = Uri.parse("content://$PROVIDER_AUTHORITY$path")
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class, shadows = [ShadowMmkv::class])
+@Config(
+    sdk = [28],
+    application = Application::class,
+    shadows = [ShadowMmkv::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.backup_security_sandbox"],
+)
 class BackupAndImportSecurityTest {
     private lateinit var context: Context
     private lateinit var tempDir: File
@@ -335,11 +340,12 @@ class BackupAndImportSecurityTest {
     @Test
     fun backupImportStillRestoresValidRelativeEntry() {
         val expected = "hello-mmkv".toByteArray(Charsets.UTF_8)
+        ShadowMmkv.restoreReturnCount = 1L
         val backupFile = File(tempDir, "valid.mikubackup").apply {
             writeText(backupJson("sub/valid_store" to expected), Charsets.UTF_8)
         }
         val result = BackupManager.importFromFile(context, backupFile)
-        assertTrue(result is BackupManager.ImportResult.Error)
+        assertTrue("Expected Success for valid backup, got $result", result is BackupManager.ImportResult.Success)
         assertEquals(1, ShadowMmkv.restoreCalls)
         assertEquals(String(expected, Charsets.UTF_8), ShadowMmkv.lastRestoredFiles["sub/valid_store"]?.toString(Charsets.UTF_8))
     }
@@ -841,6 +847,47 @@ class BackupAndImportSecurityTest {
         assertEquals("""{"ok.test":"1.2.3.4"}""", prefs.getString("extra.hosts", null))
         assertEquals("""{"+.ok.test":"1.1.1.1"}""", prefs.getString("extra.dns.nameserver-policy", null))
         assertEquals(0, ShadowMmkv.restoreCalls)
+    }
+
+    @Test
+    fun backupRestoreAcceptsBlankAndValidHostsAndNameserverPolicyJson() {
+        val prefs = context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE)
+        val validHosts = """{"a.test":"1.2.3.4"}"""
+        val validPolicy = """{"+.a.test":"https://dns.example/dns-query"}"""
+        val validNative = JSONObject()
+            .put("version", 1)
+            .put("stores", JSONObject().put(
+                "miku_core_overrides",
+                JSONObject()
+                    .put("extra.hosts", JSONObject().put("t", "s").put("v", validHosts))
+                    .put("extra.dns.nameserver-policy", JSONObject().put("t", "s").put("v", validPolicy)),
+            ))
+            .toString()
+
+        com.mikubox.mihomo.core.BackupManager.import(context, validNative)
+        assertEquals(validHosts, prefs.getString("extra.hosts", null))
+        assertEquals(validPolicy, prefs.getString("extra.dns.nameserver-policy", null))
+        assertEquals(
+            "1.2.3.4",
+            com.mikubox.mihomo.core.CoreOverrides.coreJson(context).getJSONObject("hosts").getString("a.test"),
+        )
+        assertEquals(
+            "https://dns.example/dns-query",
+            com.mikubox.mihomo.core.DnsOverrides.json(context).getJSONObject("nameserver-policy").getString("+.a.test"),
+        )
+
+        val blankNative = JSONObject()
+            .put("version", 1)
+            .put("stores", JSONObject().put(
+                "miku_core_overrides",
+                JSONObject()
+                    .put("extra.hosts", JSONObject().put("t", "s").put("v", "  "))
+                    .put("extra.dns.nameserver-policy", JSONObject().put("t", "s").put("v", "")),
+            ))
+            .toString()
+        com.mikubox.mihomo.core.BackupManager.import(context, blankNative)
+        assertEquals("  ", prefs.getString("extra.hosts", null))
+        assertEquals("", prefs.getString("extra.dns.nameserver-policy", null))
     }
 
     @Test

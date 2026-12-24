@@ -14,6 +14,7 @@ import com.miku.ray.ui.main.MainActivity
 import com.miku.ray.ui.backup.BackupManager
 import com.miku.ray.util.ThemeShareManager
 import java.io.File
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,10 +40,14 @@ import org.w3c.dom.Element
 )
 class FileImportAndThemeTest {
     private lateinit var context: Context
+    private var previousSubscriptionsImpl: MikuSubscriptions.Impl? = null
 
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
+        previousSubscriptionsImpl = MikuSubscriptions::class.java
+            .getDeclaredField("impl").apply { isAccessible = true }
+            .get(MikuSubscriptions) as MikuSubscriptions.Impl?
         Shadows.shadowOf(context as Application)
             .grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         UiFeedbackShadowMmkv.reset()
@@ -63,6 +68,17 @@ class FileImportAndThemeTest {
             override fun remove(id: String) = Unit
             override fun refresh(id: String): Boolean = false
         })
+    }
+
+    @After
+    fun tearDown() {
+        MikuSubscriptions::class.java
+            .getDeclaredField("impl").apply { isAccessible = true }
+            .set(MikuSubscriptions, previousSubscriptionsImpl)
+        UiFeedbackShadowMmkv.reset()
+        ShadowDialog.reset()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @Test

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -57,5 +58,38 @@ func TestOverrideScriptTimeoutAndIsolation(t *testing.T) {
 	result, err := evaluateScript(map[string]any{"mode": "rule"}, `function main(c){c.mode='global'}`, time.Second)
 	if err != nil || result["mode"] != "rule" {
 		t.Fatal("undefined return must preserve original", result, err)
+	}
+}
+
+func TestOverrideScriptSizeAndPromiseBoundaries(t *testing.T) {
+	prefix := `function main(c){ return c; }//`
+	exact := prefix + strings.Repeat("a", 256*1024-len(prefix))
+	exactRes, err := evaluateScript(map[string]any{"mode": "rule"}, exact, time.Second)
+	if err != nil || exactRes["mode"] != "rule" {
+		t.Fatalf("expected exact 256 KiB script to succeed: %v %v", exactRes, err)
+	}
+
+	oversized := strings.Repeat("a", 256*1024+1)
+	if _, err := evaluateScript(map[string]any{}, oversized, time.Second); err == nil {
+		t.Fatal("expected error for script exceeding 256 KiB")
+	}
+
+	nullResult, err := evaluateScript(map[string]any{"mode": "rule"}, `function main(){ return null; }`, time.Second)
+	if err != nil || nullResult["mode"] != "rule" {
+		t.Fatalf("null return must preserve original: %v %v", nullResult, err)
+	}
+
+	resolvedUndef, err := evaluateScript(map[string]any{"mode": "rule"}, `async function main(){}`, time.Second)
+	if err != nil || resolvedUndef["mode"] != "rule" {
+		t.Fatalf("resolved undefined promise must preserve original: %v %v", resolvedUndef, err)
+	}
+
+	if _, err := evaluateScript(map[string]any{}, `async function main(){ return 42; }`, time.Second); err == nil {
+		t.Fatal("expected error for resolved non-object promise")
+	}
+
+	hugeOutputScript := `function main(){ return { pad: 'x'.repeat(16 * 1024 * 1024 + 16) }; }`
+	if _, err := evaluateScript(map[string]any{}, hugeOutputScript, 2*time.Second); err == nil {
+		t.Fatal("expected error for script output exceeding 16 MiB")
 	}
 }

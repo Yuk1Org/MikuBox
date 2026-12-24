@@ -87,4 +87,39 @@ class VpnControllerRestartRaceTest {
             started!!.action,
         )
     }
+
+    @Test
+    fun restartQueuedWhileStartingReplaysOnConnectAndClearCancelsIt() {
+        setFlag("starting", true)
+        setFlag("running", false)
+        VpnController.restart(context)
+
+        VpnController.markConnectedAndReplayRestart(context) {
+            setFlag("starting", false)
+            setFlag("running", true)
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_500))
+        val replayed = shadowOf(context).nextStartedService
+        assertNotNull("Queued restart must replay when tunnel connects", replayed)
+        assertEquals(
+            MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_RESTART),
+            replayed!!.action,
+        )
+
+        // Now verify clearPendingRestart() cancels a queued mid-connect restart.
+        shadowOf(context).clearStartedServices()
+        setFlag("starting", true)
+        setFlag("running", false)
+        VpnController.restart(context)
+        VpnController.clearPendingRestart()
+        VpnController.markConnectedAndReplayRestart(context) {
+            setFlag("starting", false)
+            setFlag("running", true)
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_500))
+        org.junit.Assert.assertNull(
+            "Cleared pending restart must not fire on connect",
+            shadowOf(context).nextStartedService,
+        )
+    }
 }

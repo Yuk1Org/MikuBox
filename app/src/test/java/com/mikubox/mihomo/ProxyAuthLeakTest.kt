@@ -55,25 +55,44 @@ import org.robolectric.annotation.Config
     sdk = [31],
     application = Application::class,
     shadows = [ShadowAuthMmkv::class, ShadowMikuVpnServiceCompanion::class, ShadowTestVpnService::class, ShadowTestActivityCompat::class],
+    instrumentedPackages = ["com.mikubox.mihomo.test.proxy_auth_leak_sandbox"],
 )
 class ProxyAuthLeakTest {
     private lateinit var context: Application
     private var previousSettings: MikuSettings.Impl? = null
+    private var previousBridgeContext: Context? = null
 
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
         previousSettings = MikuSettings.impl
+        previousBridgeContext = readBridgeContext()
         ShadowAuthMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        setVpnRunning(false)
         MikuSettings.impl = null
     }
 
     @After
     fun tearDown() {
+        setVpnRunning(false)
         MikuSettings.impl = previousSettings
+        writeBridgeContext(previousBridgeContext)
         ShadowAuthMmkv.reset()
+        context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    private fun readBridgeContext(): Context? =
+        com.mikubox.mihomo.core.MikuRayBridgeContext::class.java
+            .getDeclaredField("application").apply { isAccessible = true }
+            .get(com.mikubox.mihomo.core.MikuRayBridgeContext) as Context?
+
+    private fun writeBridgeContext(appContext: Context?) {
+        com.mikubox.mihomo.core.MikuRayBridgeContext::class.java
+            .getDeclaredField("application").apply { isAccessible = true }
+            .set(com.mikubox.mihomo.core.MikuRayBridgeContext, appContext)
     }
 
     private fun setVpnRunning(running: Boolean) {
@@ -547,6 +566,30 @@ class ProxyAuthLeakTest {
         }
         assertTrue("Oversized probe response must return null, got length=${result?.length}", result == null)
         assertFalse("Must stop streaming immediately after exceeding 2 MiB", overRead.get())
+
+        val validJson = """{"ip":"198.51.100.7"}"""
+        val normalClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.create(null, validJson))
+                    .build()
+            }
+            .build()
+        val normalResult = runBlocking {
+            SpeedtestManager.fetchProbeContent(
+                url = "https://example.test/ip",
+                timeoutMs = 5_000,
+                httpPort = 0,
+                proxyUsername = null,
+                proxyPassword = null,
+                clientBase = normalClient,
+            )
+        }
+        assertEquals(validJson, normalResult)
     }
 
     private class ConnectProxyHandle(

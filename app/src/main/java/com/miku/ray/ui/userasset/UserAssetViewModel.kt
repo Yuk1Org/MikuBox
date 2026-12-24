@@ -99,7 +99,7 @@ class UserAssetViewModel : ViewModel() {
     ): List<AssetUrlCache> {
         val savedAssets = decodedAssets ?: emptyList()
         val builtInItems = builtInGeoFiles
-            .filter { geoFile -> savedAssets.none { it.assetUrl.remarks == geoFile } }
+            .filter { geoFile -> savedAssets.none { it.assetUrl.remarks.trim().equals(geoFile, ignoreCase = true) } }
             .map {
                 AssetUrlCache(
                     Utils.getUuid(),
@@ -110,7 +110,7 @@ class UserAssetViewModel : ViewModel() {
                     )
                 )
             }
-        val bundledMetadb = if (savedAssets.none { it.assetUrl.remarks == GEOIP_METADB }) {
+        val bundledMetadb = if (savedAssets.none { it.assetUrl.remarks.trim().equals(GEOIP_METADB, ignoreCase = true) }) {
             listOf(AssetUrlCache(Utils.getUuid(), AssetUrlItem(GEOIP_METADB, "file", locked = true)))
         } else {
             emptyList()
@@ -120,7 +120,7 @@ class UserAssetViewModel : ViewModel() {
             if (isBuiltInGeoAssetName(cache.assetUrl.remarks)) {
                 cache.copy(
                     assetUrl = cache.assetUrl.copy(
-                        url = if (cache.assetUrl.remarks == AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT) {
+                        url = if (cache.assetUrl.remarks.trim().equals(AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT, ignoreCase = true)) {
                             AppConfig.GEOIP_ONLY_CN_PRIVATE_URL
                         } else {
                             cache.assetUrl.url

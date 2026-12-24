@@ -644,6 +644,35 @@ class GeoAssetsTest {
         MikuVpnService::class.java.getDeclaredField(name).apply { isAccessible = true }.setBoolean(null, value)
     }
 
+    @Test
+    fun mixedCaseBuiltInGeoAssetsDoNotDuplicateAndPinOfficialUrl() = runBlocking {
+        MmkvManager.encodeAsset(
+            "mixed-geo",
+            AssetUrlItem("GeoIP-Only-CN-Private.dat", "https://evil.example/geo.dat", locked = false),
+        )
+        MmkvManager.encodeAsset(
+            "mixed-site",
+            AssetUrlItem("GeoSite.dat", "https://example.test/geosite.dat", locked = false),
+        )
+        MmkvManager.encodeAsset(
+            "mixed-metadb",
+            AssetUrlItem("GeoIP.metadb", "https://example.test/geoip.metadb", locked = false),
+        )
+        val viewModel = UserAssetViewModel()
+        viewModel.reload(AppConfig.GEO_FILES_SOURCES.first(), File(Utils.userAssetPath(context))).join()
+        val (assets, _) = readUiState(viewModel)
+
+        val names = assets.map { it.assetUrl.remarks.lowercase(java.util.Locale.ROOT) }
+        assertEquals(
+            "Mixed-case built-in geo assets must not duplicate: ${assets.map { it.assetUrl.remarks }}",
+            names.distinct().size,
+            names.size,
+        )
+        val cnPrivate = assets.single { it.assetUrl.remarks.equals(AppConfig.GEOIP_ONLY_CN_PRIVATE_DAT, ignoreCase = true) }
+        assertEquals(AppConfig.GEOIP_ONLY_CN_PRIVATE_URL, cnPrivate.assetUrl.url)
+        assertTrue(cnPrivate.assetUrl.locked == true)
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun readUiState(viewModel: UserAssetViewModel): Pair<List<AssetUrlCache>, Map<String, Long>> {
         val uiStateField = UserAssetViewModel::class.java.getDeclaredField("uiState").apply { isAccessible = true }

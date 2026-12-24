@@ -67,3 +67,4 @@
 - [x] [49](issues/49-traffic-sample-cache-boundary.md)
 - [x] [50](issues/50-httputil-redirect-and-size-bounds.md)
 - [x] [51](issues/51-wireguard-ipv6-host.md)
+- [x] [52](issues/52-speedtest-corebridge-proxy-auth-and-bounds.md)

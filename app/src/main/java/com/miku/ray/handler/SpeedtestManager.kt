@@ -181,14 +181,25 @@ object SpeedtestManager {
 
     private val probeClient = OkHttpClient()
 
-    private suspend fun fetchProbeContent(
+    @androidx.annotation.VisibleForTesting
+    suspend fun fetchProbeContent(
         url: String,
         timeoutMs: Int,
         httpPort: Int,
         proxyUsername: String?,
         proxyPassword: String?,
+    ): String? = fetchProbeContent(url, timeoutMs, httpPort, proxyUsername, proxyPassword, probeClient)
+
+    @androidx.annotation.VisibleForTesting
+    suspend fun fetchProbeContent(
+        url: String,
+        timeoutMs: Int,
+        httpPort: Int,
+        proxyUsername: String?,
+        proxyPassword: String?,
+        clientBase: OkHttpClient,
     ): String? {
-        val builder = probeClient.newBuilder()
+        val builder = clientBase.newBuilder()
             .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -198,23 +209,19 @@ object SpeedtestManager {
             .url(url)
             .get()
             .header("Connection", "close")
-        val builtUrl = requestBuilder.build().url
         val hasCreds = httpPort != 0 &&
             proxyUsername != null &&
             proxyPassword != null &&
             (proxyUsername.isNotEmpty() || proxyPassword.isNotEmpty())
+        var basicAuth: String? = null
         if (httpPort != 0) {
             builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(AppConfig.LOOPBACK, httpPort)))
             if (hasCreds) {
-                val basic = Credentials.basic(proxyUsername!!, proxyPassword!!, Charsets.UTF_8)
-                // Only send preemptive Proxy-Authorization on plain http://; on https://
-                // OkHttp forwards request headers inside the TLS tunnel to the origin.
-                if (builtUrl.scheme == "http") {
-                    requestBuilder.header("Proxy-Authorization", basic)
-                }
-                builder.proxyAuthenticator(ProxyAuthenticator.basic(basic))
+                basicAuth = Credentials.basic(proxyUsername!!, proxyPassword!!, Charsets.UTF_8)
+                builder.proxyAuthenticator(ProxyAuthenticator.basic(basicAuth))
             }
         }
+        builder.addNetworkInterceptor(ProxyAuthenticator.httpOnlyPreemptiveInterceptor(basicAuth))
         val call = builder.build().newCall(requestBuilder.build())
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
@@ -233,7 +240,7 @@ object SpeedtestManager {
                                 LogUtil.w(AppConfig.TAG, "Failed to get URL content, code=${res.code}")
                                 null
                             } else {
-                                res.body?.string()
+                                HttpUtil.readBodyUtf8Bounded(res.body, PROBE_MAX_BYTES)
                             }
                         }
                     } catch (e: IOException) {
@@ -253,6 +260,9 @@ object SpeedtestManager {
 
     /** Whole-race budget: the window [PROBE_TIMEOUT_MS] plus hand-off slack. */
     private const val PROBE_WINDOW_MS = 5_000L
+
+    /** IP-info responses are a few KiB; bound reads so oversized replies cannot OOM. */
+    private const val PROBE_MAX_BYTES = 2L * 1024L * 1024L
 
     /** Short grace wait so a bare-IP reply (e.g. ipify) does not drop geoip metadata arriving right after it. */
     private const val GEO_GRACE_WINDOW_MS = 600L

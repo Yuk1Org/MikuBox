@@ -99,7 +99,7 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
      */
     override fun measureDelay(config: String, testUrl: String): Long = -1L
 
-    private val delayClient = okhttp3.OkHttpClient()
+    internal var delayClient = okhttp3.OkHttpClient()
 
     /**
      * The delay of the node the tunnel is carrying traffic through — the reading
@@ -124,15 +124,13 @@ object MikuRayCoreBridge : MikuCoreBridge.Impl {
                 .url(testUrl)
                 .get()
                 .header("Connection", "close")
-            if (credentials != null) {
-                val basic = okhttp3.Credentials.basic(credentials.first, credentials.second, Charsets.UTF_8)
-                // Only send preemptive Proxy-Authorization on plain http://; on https://
-                // OkHttp forwards request headers inside the TLS tunnel to the origin.
-                if (testUrl.trimStart().startsWith("http://", ignoreCase = true)) {
-                    requestBuilder.header("Proxy-Authorization", basic)
-                }
+            val basic = credentials?.let {
+                okhttp3.Credentials.basic(it.first, it.second, Charsets.UTF_8)
+            }
+            if (basic != null) {
                 builder.proxyAuthenticator(ProxyAuthenticator.basic(basic))
             }
+            builder.addNetworkInterceptor(ProxyAuthenticator.httpOnlyPreemptiveInterceptor(basic))
             val call = builder.build().newCall(requestBuilder.build())
             val latch = java.util.concurrent.CountDownLatch(1)
             val result = java.util.concurrent.atomic.AtomicLong(-1L)

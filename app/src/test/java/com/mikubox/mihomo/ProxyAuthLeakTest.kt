@@ -5,11 +5,16 @@ import android.content.Context
 import com.miku.ray.AppConfig
 import com.miku.ray.MikuSettings
 import com.miku.ray.dto.UrlContentRequest
+import com.miku.ray.handler.SpeedtestManager
 import com.miku.ray.util.HttpUtil
 import com.miku.ray.util.ProxyAuthenticator
 import com.mikubox.mihomo.core.CoreOverrides
+import com.mikubox.mihomo.core.MikuRayBridgeContext
+import com.mikubox.mihomo.core.MikuRayCoreBridge
 import com.mikubox.mihomo.profile.MihomoProfileStore
 import com.mikubox.mihomo.profile.MihomoSubscriptionUpdater
+import kotlinx.coroutines.runBlocking
+import okio.buffer
 import com.tencent.mmkv.MMKV
 import java.io.File
 import java.io.IOException
@@ -379,6 +384,169 @@ class ProxyAuthLeakTest {
             origin.close()
             originWorker.join(2_000)
         }
+    }
+
+    @Test
+    fun speedtestAndCoreBridgeDropProxyAuthorizationOnHttpToHttpsRedirect() {
+        val creds = "alice:s3cret"
+        val expectedToken = "Basic " + Base64.getEncoder().encodeToString(creds.toByteArray(Charsets.UTF_8))
+        CoreOverrides.setExtra(context, "authentication", creds)
+        MikuRayBridgeContext.attach(context)
+        setVpnRunning(true)
+
+        val (sslContext, trustManager) = createSelfSignedTlsPair()
+        val origin = sslContext.serverSocketFactory.createServerSocket(
+            0, 8, InetAddress.getByName("127.0.0.1"),
+        ) as SSLServerSocket
+        val leakedPaths = Collections.synchronizedList(mutableListOf<String>())
+        val plainAuthCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val originHandled = CountDownLatch(2)
+        val originWorker = Thread {
+            while (!origin.isClosed) {
+                val accepted = try {
+                    origin.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                try {
+                    accepted.use { sock ->
+                        val lines = readHttpHeaderBlock(sock.getInputStream()) ?: return@use
+                        val path = lines.first().substringAfter(' ').substringBefore(' ')
+                        if (lines.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) }) {
+                            leakedPaths.add(path)
+                        }
+                        val body = "ok".toByteArray(Charsets.UTF_8)
+                        val out = sock.getOutputStream()
+                        out.write(
+                            (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Length: ${body.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.write(body)
+                        out.flush()
+                        originHandled.countDown()
+                    }
+                } catch (_: IOException) {
+                    // closed
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        val previousDelayClient = MikuRayCoreBridge.delayClient
+        try {
+            startConnectProxy(
+                expectedToken = expectedToken,
+                targetPort = origin.localPort,
+                onPlainHttpRequest = { lines, out ->
+                    val path = lines.first().substringAfter(' ').substringBefore(' ')
+                    val auth = lines.drop(1)
+                        .firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
+                        ?.substringAfter(':')?.trim()
+                    if (auth != expectedToken) {
+                        out.write(
+                            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.ISO_8859_1),
+                        )
+                    } else {
+                        plainAuthCount.incrementAndGet()
+                        val targetPath = if (path.contains("speedtest")) "/speedtest" else "/delay"
+                        out.write(
+                            (
+                                "HTTP/1.1 302 Found\r\n" +
+                                    "Location: https://127.0.0.1:${origin.localPort}$targetPath\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                    }
+                    out.flush()
+                },
+            ).use { proxy ->
+                installProxy(proxy.port)
+                val tlsClient = OkHttpClient.Builder()
+                    .sslSocketFactory(sslContext.socketFactory, trustManager)
+                    .build()
+                val probeBody = runBlocking {
+                    SpeedtestManager.fetchProbeContent(
+                        url = "http://plain.example/speedtest",
+                        timeoutMs = 5_000,
+                        httpPort = proxy.port,
+                        proxyUsername = "alice",
+                        proxyPassword = "s3cret",
+                        clientBase = tlsClient,
+                    )
+                }
+                assertEquals("ok", probeBody)
+
+                MikuRayCoreBridge.delayClient = tlsClient
+                val delay = MikuRayCoreBridge.currentNodeDelay("http://plain.example/delay")
+                assertTrue("Expected positive delay after redirect, got $delay", delay > 0L)
+
+                assertEquals("Both plain HTTP hops must send Proxy-Authorization", 2, plainAuthCount.get())
+                assertTrue("Origin must serve both redirected HTTPS requests", originHandled.await(5, TimeUnit.SECONDS))
+                assertTrue("Proxy-Authorization leaked to HTTPS origin on: $leakedPaths", leakedPaths.isEmpty())
+            }
+        } finally {
+            MikuRayCoreBridge.delayClient = previousDelayClient
+            setVpnRunning(false)
+            origin.close()
+            originWorker.join(2_000)
+        }
+    }
+
+    @Test
+    fun speedtestFetchProbeContentStopsReadingPastTwoMib() {
+        val limit = 2L * 1024L * 1024L
+        val overRead = AtomicBoolean(false)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = object : okhttp3.ResponseBody() {
+                    override fun contentType() = null
+                    override fun contentLength() = -1L
+                    override fun source(): okio.BufferedSource {
+                        var emitted = 0L
+                        val src = object : okio.Source {
+                            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                                val target = limit + 256L * 1024L
+                                if (emitted >= target) return -1L
+                                val chunk = minOf(byteCount, 64L * 1024L, target - emitted)
+                                emitted += chunk
+                                if (emitted > limit + 64L * 1024L) overRead.set(true)
+                                sink.write(ByteArray(chunk.toInt()) { 'x'.code.toByte() })
+                                return chunk
+                            }
+                            override fun timeout() = okio.Timeout.NONE
+                            override fun close() {}
+                        }
+                        return src.buffer()
+                    }
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body)
+                    .build()
+            }
+            .build()
+
+        val result = runBlocking {
+            SpeedtestManager.fetchProbeContent(
+                url = "https://example.test/ip",
+                timeoutMs = 5_000,
+                httpPort = 0,
+                proxyUsername = null,
+                proxyPassword = null,
+                clientBase = client,
+            )
+        }
+        assertTrue("Oversized probe response must return null, got length=${result?.length}", result == null)
+        assertFalse("Must stop streaming immediately after exceeding 2 MiB", overRead.get())
     }
 
     private class ConnectProxyHandle(

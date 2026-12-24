@@ -234,23 +234,7 @@ object HttpUtil {
                 builder.proxyAuthenticator(ProxyAuthenticator.basic(basicAuth))
             }
         }
-        builder.addNetworkInterceptor { chain ->
-            val request = chain.request()
-            val updated = when {
-                // Inside a TLS tunnel OkHttp sends request headers to the origin,
-                // so never forward Proxy-Authorization on HTTPS hops (including redirects).
-                request.url.isHttps -> if (request.header("Proxy-Authorization") != null) {
-                    request.newBuilder().removeHeader("Proxy-Authorization").build()
-                } else {
-                    request
-                }
-                basicAuth != null -> request.newBuilder()
-                    .header("Proxy-Authorization", basicAuth)
-                    .build()
-                else -> request
-            }
-            chain.proceed(updated)
-        }
+        builder.addNetworkInterceptor(ProxyAuthenticator.httpOnlyPreemptiveInterceptor(basicAuth))
 
         return builder.build()
     }
@@ -279,7 +263,7 @@ object HttpUtil {
         }
     }
 
-    private fun readBodyUtf8Bounded(
+    internal fun readBodyUtf8Bounded(
         body: okhttp3.ResponseBody?,
         maxBytes: Long = AppConfig.MAX_SUBSCRIPTION_BYTES,
     ): String {

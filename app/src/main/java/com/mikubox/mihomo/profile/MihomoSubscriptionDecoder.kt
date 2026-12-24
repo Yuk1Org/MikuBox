@@ -249,10 +249,10 @@ object MihomoSubscriptionDecoder {
     private fun trojan(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val password = Uri.decode(uri.userInfo ?: return null)
-        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
         val entries = ProxyEntries().apply {
             set("server", value = host)
-            set("port", value = (uri.port.takeIf { it > 0 } ?: 443).toString())
+            set("port", value = (parsedPort ?: 443).toString())
             set("password", value = password)
             set("skip-cert-verify", value = (allowInsecureFlag(uri) == true).toString())
             val sni = uri.getQueryParameter("sni")?.takeIf { it.isNotBlank() }
@@ -281,11 +281,11 @@ object MihomoSubscriptionDecoder {
     private fun standardV2ray(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val uuid = Uri.decode(uri.userInfo ?: return null)
-        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
         val security = uri.getQueryParameter("security")?.trim()
         val entries = ProxyEntries().apply {
             set("server", value = host)
-            set("port", value = (uri.port.takeIf { it > 0 } ?: 443).toString())
+            set("port", value = (parsedPort ?: 443).toString())
             set("uuid", value = uuid)
             set("udp", value = "true")
             // xtls-rprx-vision flow (vless), TLS/Reality security.
@@ -387,12 +387,12 @@ object MihomoSubscriptionDecoder {
 
     private fun hysteriaCommon(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
         val auth = Uri.decode(uri.userInfo ?: uri.getQueryParameter("auth") ?: "")
         val authKey = if (type == "hysteria") "auth-str" else "password"
         val entries = ProxyEntries().apply {
             set("server", value = host)
-            set("port", value = (uri.port.takeIf { it > 0 } ?: 443).toString())
+            set("port", value = (parsedPort ?: 443).toString())
             setIfNotBlank(authKey, value = auth)
             val sni = if (type == "hysteria") {
                 uri.getQueryParameter("sni")?.takeIf { it.isNotBlank() }
@@ -433,8 +433,8 @@ object MihomoSubscriptionDecoder {
      */
     private fun anytls(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host?.removeSurrounding("[", "]") ?: return null
-        val port = uri.port.takeIf { it > 0 } ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
+        val port = parsedPort ?: return null
         val userInfo = Uri.decode(uri.userInfo ?: return null)
         val password = userInfo.substringAfter(':', userInfo)
         if (password.isBlank()) return null
@@ -456,13 +456,13 @@ object MihomoSubscriptionDecoder {
 
     private fun tuic(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
         val userInfo = Uri.decode(uri.userInfo ?: return null)
         val uuid = userInfo.substringBefore(':')
         val password = userInfo.substringAfter(':', "")
         val entries = ProxyEntries().apply {
             set("server", value = host)
-            set("port", value = (uri.port.takeIf { it > 0 } ?: 443).toString())
+            set("port", value = (parsedPort ?: 443).toString())
             setIfNotBlank("uuid", value = uuid)
             setIfNotBlank("password", value = password)
             setIfNotBlank("sni", value = uri.getQueryParameter("sni"))
@@ -488,8 +488,8 @@ object MihomoSubscriptionDecoder {
      */
     private fun wireguard(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host ?: return null
-        val port = uri.port.takeIf { it > 0 } ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
+        val port = parsedPort ?: return null
         val privateKey = Uri.decode(uri.userInfo ?: return null).takeIf { it.isNotBlank() } ?: return null
         val publicKey = uri.getQueryParameter("publickey")?.takeIf { it.isNotBlank() } ?: return null
         val addresses = (uri.getQueryParameter("address") ?: "172.16.0.2/32")
@@ -518,7 +518,7 @@ object MihomoSubscriptionDecoder {
 
     private fun basicProxy(link: String, type: String, tls: Boolean = false): ProxyYaml? {
         val uri = Uri.parse(link)
-        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val (host, parsedPort) = parseHostPort(uri) ?: return null
         var userInfo = Uri.decode(uri.userInfo ?: "")
         // The app's own share encoder writes base64("user:pass") as the userinfo
         // (SocksFmt.toUri), as v2rayN does; plain "user:pass" has its colon.
@@ -533,12 +533,38 @@ object MihomoSubscriptionDecoder {
         }
         val entries = ProxyEntries().apply {
             set("server", value = host)
-            set("port", value = (uri.port.takeIf { it > 0 } ?: defaultPort).toString())
+            set("port", value = (parsedPort ?: defaultPort).toString())
             setIfNotBlank("username", value = userInfo.substringBefore(':', ""))
             setIfNotBlank("password", value = userInfo.substringAfter(':', ""))
             if (tls) set("tls", value = "true")
         }
         return ProxyYaml(name(uri.fragment, host), type, entries.build())
+    }
+
+    /**
+     * Parses `[ipv6]:port` from [Uri.getEncodedAuthority] directly because
+     * Android API < 29 splits on the first colon inside bracketed IPv6 hosts.
+     */
+    private fun parseHostPort(uri: Uri): Pair<String, Int?>? {
+        val rawAuthority = uri.encodedAuthority ?: return null
+        val hostPort = rawAuthority.substringAfterLast('@')
+        if (hostPort.isBlank()) return null
+        return if (hostPort.startsWith('[')) {
+            val closeBracket = hostPort.indexOf(']')
+            if (closeBracket <= 1) return null
+            val host = hostPort.substring(1, closeBracket)
+            val rest = hostPort.substring(closeBracket + 1)
+            val port = when {
+                rest.isEmpty() -> null
+                rest.startsWith(':') -> rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                else -> return null
+            }
+            host to port
+        } else {
+            val host = uri.host?.removeSurrounding("[", "]")?.takeIf { it.isNotBlank() } ?: return null
+            val port = uri.port.takeIf { it in 1..65535 }
+            host to port
+        }
     }
 
     private fun JSONObject.optNonNullString(key: String, default: String = ""): String =

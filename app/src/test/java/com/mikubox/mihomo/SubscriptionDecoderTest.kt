@@ -485,6 +485,37 @@ class SubscriptionDecoderTest {
     }
 
     @Test
+    fun uriDecodersParseBracketedIpv6HostsAndPorts() {
+        val key = b64("01234567890123456789012345678901")
+        val pub = b64("abcdefghijklmnopqrstuvwxyz012345")
+        val links = listOf(
+            "wireguard://${enc(key)}@[2001:db8::1]:51820?publickey=${enc(pub)}&address=${enc("172.16.0.2/32")}#WG6",
+            "vless://uuid@[2001:db8::2]:8443?security=tls#VL6",
+            "trojan://pw@[2001:db8::3]:9443#TR6",
+            "hy2://pw@[2001:db8::4]:10443#HY26",
+            "anytls://user:pw@[2001:db8::5]:11443#AT6",
+            "tuic://uuid:pw@[2001:db8::6]:12443#TU6",
+            "socks5://user:pw@[2001:db8::7]:1081#S6",
+            "socks5://[2001:db8::8]#S6Default",
+        ).joinToString("\n")
+
+        val list = proxies(decode(links))
+        assertEquals(
+            listOf(
+                "2001:db8::1" to 51820,
+                "2001:db8::2" to 8443,
+                "2001:db8::3" to 9443,
+                "2001:db8::4" to 10443,
+                "2001:db8::5" to 11443,
+                "2001:db8::6" to 12443,
+                "2001:db8::7" to 1081,
+                "2001:db8::8" to 1080,
+            ),
+            list.map { it["server"] to it["port"] },
+        )
+    }
+
+    @Test
     fun hysteria1MapsStandardPeerObfsModeAndObfsParamToMihomoFields() {
         val links = listOf(
             "hysteria://pw@hy1.example.com:8443?peer=hy1.example.com&upmbps=20%20Mbps&downmbps=80%20Mbps&obfs=xplus&obfsParam=hy1-obfs#HY1",

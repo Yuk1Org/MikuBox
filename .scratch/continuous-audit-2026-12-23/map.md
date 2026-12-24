@@ -66,3 +66,4 @@
 - [x] [48](issues/48-yaml-codepoint-limit.md)
 - [x] [49](issues/49-traffic-sample-cache-boundary.md)
 - [x] [50](issues/50-httputil-redirect-and-size-bounds.md)
+- [x] [51](issues/51-wireguard-ipv6-host.md)

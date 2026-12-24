@@ -483,6 +483,33 @@ class MainActionsAndDedupTest {
         assertEquals(0, AngConfigManager.share2Clipboard(context, subProfile.id))
         assertEquals(subUrl, clipboardText())
 
+        // Hysteria2 single-node: hop-interval and bandwidth survive YAML -> share URI round-trip.
+        val hy2Yaml = """
+            mode: rule
+            proxies:
+              - name: Hy2Node
+                type: hysteria2
+                server: hy2.example.com
+                port: 443
+                password: hy2-password
+                sni: hy2.example.com
+                ports: 10000-20000
+                hop-interval: 25
+                up: 20 Mbps
+                down: 80 Mbps
+            rules:
+              - MATCH,DIRECT
+        """.trimIndent()
+        val hy2 = createSyncedProfile("Single Hy2", hy2Yaml)
+        assertEquals(0, AngConfigManager.share2Clipboard(context, hy2.id))
+        val hy2Clip = clipboardText()
+        assertTrue("Hy2 share_clipboard must copy hysteria2:// URI, got: $hy2Clip", hy2Clip.startsWith("hysteria2://"))
+        val hy2Parsed = com.miku.ray.fmt.Hysteria2Fmt.parse(hy2Clip)
+        assertEquals("10000-20000", hy2Parsed.portHopping)
+        assertEquals("25", hy2Parsed.portHoppingInterval)
+        assertEquals("20 Mbps", hy2Parsed.bandwidthUp)
+        assertEquals("80 Mbps", hy2Parsed.bandwidthDown)
+
         // Multi-node non-subscription: share2Clipboard fails (-1) and never copies raw YAML.
         assertEquals(-1, AngConfigManager.share2Clipboard(context, multi.id))
 

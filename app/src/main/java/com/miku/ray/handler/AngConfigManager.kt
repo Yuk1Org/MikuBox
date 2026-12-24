@@ -319,6 +319,9 @@ object AngConfigManager {
                     insecure = proxy.yamlBoolOrNull("skip-cert-verify")
                     obfsPassword = proxy.yamlString("obfs-password")
                     portHopping = proxy.yamlString("ports")
+                    portHoppingInterval = proxy.yamlString("hop-interval")
+                    bandwidthUp = proxy.yamlString("up")
+                    bandwidthDown = proxy.yamlString("down")
                     pinnedCA256 = proxy.yamlString("fingerprint")
                 }
             }

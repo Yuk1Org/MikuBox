@@ -17,7 +17,6 @@ import com.miku.ray.dto.entities.ServersCache
 import com.miku.ray.dto.entities.SubscriptionCache
 import com.miku.ray.dto.SubscriptionUpdateResult
 import com.miku.ray.dto.TestProgressInfo
-import com.miku.ray.ui.bottomsheet.SortSubBottomSheet
 import com.miku.ray.dto.TestServiceMessage
 import com.miku.ray.extension.isComplexType
 import com.miku.ray.extension.matchesPattern
@@ -590,11 +589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getSubscriptions(context: Context): List<GroupMapItem> {
-        val subscriptions = SortSubBottomSheet.sorted(
-            MmkvManager.decodeSubscriptions(),
-            addedTime = { it.subscription.addedTime },
-            lastUpdated = { it.subscription.lastUpdated }
-        )
+        val subscriptions = MmkvManager.decodeSubscriptions()
         if (subscriptionId.isNotEmpty()
             && !subscriptions.map { it.guid }.contains(subscriptionId)
         ) {

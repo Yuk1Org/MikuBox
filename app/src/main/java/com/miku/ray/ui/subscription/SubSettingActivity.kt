@@ -81,8 +81,6 @@ class SubSettingActivity : HelperBaseActivity() {
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.action_sub_setting, menu)
         menu.add(0, 0x6d01, 0, getString(R.string.mihomo_group_manage_title))
-        // Sorting subscriptions would need an order this store does not keep.
-        menu.findItem(R.id.sub_sort)?.isVisible = false
         (menu.findItem(R.id.search_view)?.actionView as? SearchView)?.setOnQueryTextListener(
             object : SearchView.OnQueryTextListener {
                 override fun onQueryTextSubmit(query: String?): Boolean = false

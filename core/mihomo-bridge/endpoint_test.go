@@ -22,6 +22,10 @@ proxies:
     port: 443
     password: test-secret
     skip-cert-verify: true
+  - name: TCP
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
 rules:
   - MATCH,HY2
 `, mixedPort)
@@ -42,5 +46,16 @@ rules:
 	}
 	if proxyInfo.Type != "Hysteria2" {
 		t.Fatalf("runtime proxy type = %q, want Hysteria2", proxyInfo.Type)
+	}
+
+	var tcpInfo struct {
+		Address string `json:"address"`
+		Type    string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(proxyEndpointJSON("TCP")), &tcpInfo); err != nil {
+		t.Fatal(err)
+	}
+	if tcpInfo.Address != "127.0.0.1:1080" || tcpInfo.Type != "Socks5" {
+		t.Fatalf("TCP proxy endpoint = %+v, want address=127.0.0.1:1080 type=Socks5", tcpInfo)
 	}
 }

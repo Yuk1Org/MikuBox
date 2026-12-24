@@ -49,7 +49,9 @@ rules: ['MATCH,DIRECT']
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	core.Lock()
 	core.running = true
+	core.Unlock()
 	defer MihomoStop()
 	if core.pendingTun == nil || !core.pendingTun.Enable {
 		t.Fatal("VPN settings were not retained for attachment")

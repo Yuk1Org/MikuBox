@@ -25,7 +25,9 @@ func TestStopClosesMixedTCPAndUDPListeners(t *testing.T) {
 		if _, err := start(cfg, t.TempDir(), -1, "", ""); err != nil {
 			t.Fatal(err)
 		}
+		core.Lock()
 		core.running = true
+		core.Unlock()
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err != nil {
 			t.Fatalf("listener did not start: %v", err)
@@ -71,7 +73,9 @@ func TestStopClosesExternalControllerListeners(t *testing.T) {
 		if _, err := start(cfg, t.TempDir(), -1, "", ""); err != nil {
 			t.Fatal(err)
 		}
+		core.Lock()
 		core.running = true
+		core.Unlock()
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			response, requestErr := http.Get("http://" + controllerAddr + "/version")

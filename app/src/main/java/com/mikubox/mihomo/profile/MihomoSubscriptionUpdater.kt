@@ -36,7 +36,6 @@ object MihomoSubscriptionUpdater {
     private const val WORK_NAME = "mihomo-subscription-update"
     private const val CHANNEL_ID = "mihomo_subscription"
     private const val NOTIFICATION_ID = 2
-    private val PROXY_NAME = Regex("^\\s*-\\s+name:\\s*(.+?)\\s*$")
 
     internal class SizeLimitExceededException(message: String) : IllegalStateException(message)
 
@@ -158,25 +157,20 @@ object MihomoSubscriptionUpdater {
         )
     }
 
-    /** Extracts named proxy entries from the standard Mihomo YAML proxy list. */
-    private fun proxyNames(config: String): List<String> {
-        var inProxies = false
-        val names = mutableListOf<String>()
-        config.lineSequence().forEach { line ->
-            if (!inProxies) {
-                // Top-level key only: a nested "proxies:" inside a
-                // proxy-providers block lists its own nodes, not real proxies.
-                if (line == "proxies:") inProxies = true
-                return@forEach
-            }
-            if (line.isNotBlank() && line.first() != ' ' && line.first() != '\t') return names
-            val match = PROXY_NAME.matchEntire(line) ?: return@forEach
-            names += match.groupValues[1]
-                .trim()
-                .removeSurrounding("'")
-                .replace("''", "'")
+    /** Extracts named proxy entries from the top-level Mihomo YAML proxy list. */
+    internal fun proxyNames(config: String): List<String> {
+        if (config.isBlank()) return emptyList()
+        val root = runCatching {
+            org.yaml.snakeyaml.Yaml(
+                org.yaml.snakeyaml.constructor.SafeConstructor(
+                    com.miku.ray.ui.server.ConfigDocument.loaderOptions(allowDuplicateKeys = true),
+                ),
+            ).load<Any>(config) as? Map<*, *>
+        }.getOrNull() ?: return emptyList()
+        val proxies = root["proxies"] as? List<*> ?: return emptyList()
+        return proxies.mapNotNull { entry ->
+            (entry as? Map<*, *>)?.get("name")?.toString()?.trim()?.takeIf(String::isNotEmpty)
         }
-        return names
     }
 
     private val subscriptionClient = okhttp3.OkHttpClient()

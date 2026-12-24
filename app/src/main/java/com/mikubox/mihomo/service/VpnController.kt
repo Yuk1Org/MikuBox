@@ -177,16 +177,23 @@ object VpnController {
      * disconnect instead of being resurrected by the stale request.
      */
     fun restart(context: Context) {
-        if (!MikuVpnService.running) {
-            // The start task reads the settings the moment it runs, so a change
-            // made while the tunnel is connecting would silently apply to
-            // nothing. Queue it: the service calls [onTunnelConnected] once the
-            // tunnel is up and the request is replayed. While fully
-            // disconnected nothing is queued — the next start re-reads every
-            // setting anyway, so a replay would only bounce the tunnel.
-            if (MikuVpnService.starting) pendingRestartWhenConnected = true
-            return
+        val shouldSchedule = synchronized(restartLock) {
+            when {
+                MikuVpnService.running -> true
+                // The start task reads the settings the moment it runs, so a change
+                // made while the tunnel is connecting would silently apply to
+                // nothing. Queue it: the service calls [markConnectedAndReplayRestart]
+                // once the tunnel is up and the request is replayed. While fully
+                // disconnected nothing is queued — the next start re-reads every
+                // setting anyway, so a replay would only bounce the tunnel.
+                MikuVpnService.starting -> {
+                    pendingRestartWhenConnected = true
+                    false
+                }
+                else -> false
+            }
         }
+        if (!shouldSchedule) return
         val app = context.applicationContext
         lateinit var request: Runnable
         request = Runnable {
@@ -229,15 +236,35 @@ object VpnController {
     }
 
     /**
+     * Transitions the service from `starting` to `running` and replays any
+     * restart that arrived while the tunnel was connecting under [restartLock],
+     * closing the check-then-act window with [restart].
+     */
+    internal fun markConnectedAndReplayRestart(context: Context, markConnected: () -> Unit) {
+        val shouldRestart = synchronized(restartLock) {
+            markConnected()
+            if (!pendingRestartWhenConnected) false else {
+                pendingRestartWhenConnected = false
+                true
+            }
+        }
+        if (shouldRestart) restart(context)
+    }
+
+    /**
      * The service reached CONNECTED: replay a restart request that landed
      * while the tunnel was connecting. [MikuVpnService.starting] is re-checked
      * inside [restart] via the debounce callback, so a disconnect that raced
      * the replay still stays a disconnect.
      */
     fun onTunnelConnected(context: Context) {
-        if (!pendingRestartWhenConnected) return
-        pendingRestartWhenConnected = false
-        restart(context)
+        val shouldRestart = synchronized(restartLock) {
+            if (!pendingRestartWhenConnected) false else {
+                pendingRestartWhenConnected = false
+                true
+            }
+        }
+        if (shouldRestart) restart(context)
     }
 
     /** A new start or a teardown invalidates a queued or mid-connect restart. */
@@ -245,8 +272,8 @@ object VpnController {
         synchronized(restartLock) {
             pendingRestart?.let(handler::removeCallbacks)
             pendingRestart = null
+            pendingRestartWhenConnected = false
         }
-        pendingRestartWhenConnected = false
     }
 
     private val handler = Handler(Looper.getMainLooper())

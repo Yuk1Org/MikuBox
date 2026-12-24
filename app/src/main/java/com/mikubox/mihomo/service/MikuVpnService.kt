@@ -443,9 +443,13 @@ class MikuVpnService : VpnService(), ServiceControl {
                 checkpointHandler.post {
                     if (generation.get() != request) return@post
                     checkpointHandler.removeCallbacks(startupTimeout)
-                    starting = false
-                    tunFd = fd
-                    running = true
+                    // Transition starting -> running and drain any restart that
+                    // raced with connect atomically under VpnController's lock.
+                    VpnController.markConnectedAndReplayRestart(this@MikuVpnService) {
+                        starting = false
+                        tunFd = fd
+                        running = true
+                    }
                     ConnectionStatus.update(this@MikuVpnService, ConnectionStatus.Phase.CONNECTED)
                     startedAtMillis = System.currentTimeMillis()
                     // What the tunnel was actually built from: the settings that
@@ -464,9 +468,6 @@ class MikuVpnService : VpnService(), ServiceControl {
                     // The vendored screens hear about the tunnel the same way they
                     // used to hear about MikuRay's own service.
                     CoreServiceManager.announceTunnelStarted(this@MikuVpnService)
-                    // A settings change that landed while this tunnel was
-                    // connecting was queued, not dropped — apply it now.
-                    VpnController.onTunnelConnected(this@MikuVpnService)
                     // Fresh baselines for the notification's speed line, and the
                     // first beat lands immediately so the readout is not blank.
                     lastProxyUpBps = 0L

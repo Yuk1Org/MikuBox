@@ -77,3 +77,4 @@
 - [x] [59](issues/59-backup-json-override-validation.md)
 - [x] [60](issues/60-socksfmt-null-password.md)
 - [x] [61](issues/61-fmt-default-port-and-vmess-single-query.md)
+- [x] [62](issues/62-vpncontroller-restart-race.md)

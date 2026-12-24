@@ -12,21 +12,18 @@ An Android universal proxy toolchain powered by **Mihomo**.
 
 [![Banner](https://raw.githubusercontent.com/HatsuneMikuUwU/MikuBoxForAndroid/main/image/uwu_banner.png)]()
 
-## v0.2.3 连接与后台恢复
+## v0.2.12 安全加固与诊断日志
 
-- 配置、DNS 和规则供应器准备完成后才接管设备网络，避免启动和恢复期间空转。
-- 跟随系统选出的底层网络，避免连接后因枚举顺序误从 Wi-Fi 切换到蜂窝网络。
-- VPN 使用对应的前台服务类型；主动停止同时取消恢复，连续恢复失败后退避并暂停。
-- VPN 设置可申请电池优化豁免，并提供 ColorOS 后台权限说明与应用设置入口。
+- **安全与边界加固**：在 HTTPS 跳转与重定向时剥离 `Proxy-Authorization`，为 HTTP 响应、备份/主题导入导出及托管资源加入大小与路径边界校验；完整 YAML 解析上限与 **16 MiB** 订阅上限对齐，脚本编辑器同步对齐 **256 KiB** 上限。
+- **诊断与日志导出**：日志与崩溃导出统一以 `MikuBox` 命名（`MikuBox_logcat_*.txt` / `MikuBox_crash_*.txt`），自动打包轮转持久化的核心日志 `core.log.1`、`core.log` 与 `core-stderr.log`，并保留 Go 核心 `logrus` 日志级别与启动/停止耗时。
+- **连接与保活模型（自 v0.2.11）**：仅保留**手动连接 + 运行时前台保活**，无应用自主唤醒、后台恢复守护或自动重连；配置、DNS 与规则供应器就绪后才建立 TUN，划掉任务或息屏保持连接，进程被系统终止后保持断开。如需系统级自动维护连接，请使用 Android「始终开启的 VPN」。
 
-修复 gVisor 停止时未唤醒读取线程的问题，避免空闲 TUN 残留并继续接管流量。
-
-详见 [v0.2.3 更新说明](docs/releases/v0.2.3.md)。厂商一键清理策略仍需真机确认；始终开启 VPN、后台权限和电池优化豁免分别由系统管理，应用无法阻止强行停止。
+详见 [v0.2.12 更新说明](docs/releases/v0.2.12.md) 与 [v0.2.11 更新说明](docs/releases/v0.2.11.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
 
 ## 配置与连接管理
 
 - 主页「＋」可创建、管理配置组；删除组后配置移回 Miku。导入内容进入当前组，编辑页面可修改归属。
-- 路由设置按配置文件、策略提供开关，独立保存覆盖项，不改写订阅原始规则。
+- 路由设置按配置文件、策略提供开关，独立保存覆盖项，不改写订阅原始规则；规则模式下可双击卡片或再次点击「规则」滑块进入独立代理组界面（详见 [v0.2.7 更新说明](docs/releases/v0.2.7.md)）。
 - 配置编辑器以分区卡片呈现字段，提供分流规则表单和可视化 / 完整 YAML 切换；可视化修改会重新排版并移除注释。
 - 通知与主页共享出口信息，VPN 设置提供始终开启与电池优化入口。
 
@@ -77,7 +74,7 @@ A preview of MikuBox themes.
 
 ## Supported Protocols / 支援的協議
 
-MikuBox embeds [HSSkyBoy/Mihomo](https://github.com/HSSkyBoy/Mihomo/tree/Alpha) `Alpha` through a JNI bridge. Android owns the VPN TUN interface while Mihomo receives its file descriptor and parses the complete YAML configuration.
+MikuBox embeds [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) (`v1.19.32`, pinned in the `core/mihomo` Git submodule) through a JNI bridge. Android owns the VPN TUN interface while Mihomo receives its file descriptor and parses the complete YAML configuration.  
 *MikuBox 整合了 Mihomo 的核心功能，支援多種代理協議*
 
 | Protocol Category (協議分類) |Protocols Name (協議名稱) |
@@ -88,8 +85,8 @@ MikuBox embeds [HSSkyBoy/Mihomo](https://github.com/HSSkyBoy/Mihomo/tree/Alpha) 
 | **Groups/策略組** | select, url-test, fallback, load-balance |
 
 > [!NOTE]
-> Protocol support tracks the bundled `HSSkyBoy/Mihomo` `Alpha` commit recorded in the Git submodule. ShadowTLS is available as a Shadowsocks or Snell transport/plugin, not as its own `type: shadowtls` proxy node.
-> The Alpha branch has removed the legacy `relay` proxy-group; use a node's `dialer-proxy` option for chaining instead.
+> Protocol support tracks the bundled `MetaCubeX/mihomo` commit recorded in the `core/mihomo` Git submodule (`v1.19.32`). ShadowTLS is available as a Shadowsocks or Snell transport/plugin, not as its own `type: shadowtls` proxy node.
+> Current Mihomo builds have removed the legacy `relay` proxy-group; use a node's `dialer-proxy` option for chaining instead.
 > *協議支援以內建的 Mihomo 核心版本為準.*
 
 ---
@@ -113,19 +110,19 @@ MikuBox natively consumes Mihomo (Clash) configuration — nodes, policy groups 
 ## Building from source / 自行構建
 
 **Toolchain requirements:**
-- **JDK 21** — required exactly. The pinned Gradle 8.14.4's embedded Kotlin cannot parse newer JDKs (running on JDK 25 fails during settings script compilation with `IllegalArgumentException: 25`), and the Android plugins need 17+.
-- **Android SDK** with platform 36, build-tools 36.1.0, NDK 29.0.13599879 and CMake 3.22.1 (`sdkmanager --install "ndk;29.0.13599879" "cmake;3.22.1"`).
-- **Go 1.25** — the `core/mihomo-bridge` JNI library is compiled from Go by the `buildMihomoBridge` Gradle task, once per ABI.
+- **JDK 21** — required (`compileOptions` / `jvmTarget` = 21; CI uses Temurin JDK 21). The pinned Gradle wrapper (**8.14.4**) bundles an embedded Kotlin runtime that cannot parse newer JDKs (running on JDK 25 fails during settings script compilation with `IllegalArgumentException: 25`), and AGP 8.13.2 requires JDK 17+.
+- **Android SDK** with platform **36** (`minSdk` 24, `compileSdk` / `targetSdk` 36), **build-tools 36.1.0**, **NDK 29.0.13599879**, and **CMake 3.22.1** (`sdkmanager --install "ndk;29.0.13599879" "cmake;3.22.1"`).
+- **Go 1.25.0+** — declared in `core/mihomo-bridge/go.mod`; `buildMihomoBridge` compiles the `core/mihomo-bridge` JNI library (`-tags "with_gvisor cmfa"`) with the bundled `sing-tun` and core overlays once per ABI (`armeabi-v7a`, `arm64-v8a`, `x86_64`).
 
 ```bash
 git clone --recursive https://github.com/Yuk1Org/MikuBox.git   # submodules carry the mihomo core
 cd MikuBox
-./gradlew :app:assembleDebug          # debug APKs (one per ABI)
-./gradlew :app:testDebugUnitTest      # unit tests
+./gradlew :app:testDebugUnitTest :app:testMihomoBridge :app:lintDebug   # Kotlin unit tests, patched Go bridge tests, and Android Lint
+./gradlew :app:assembleDebug          # debug APKs (armeabi-v7a, arm64-v8a, x86_64)
 ./gradlew :app:assembleRelease        # release APKs (unsigned without keystore secrets)
 ```
 
-Release signing reads `KEYSTORE_PATH` / `KEYSTORE_PASS` / `ALIAS_NAME` / `ALIAS_PASS` from `local.properties` or the environment; without them release builds are left unsigned.
+Release signing reads `KEYSTORE_PATH` / `KEYSTORE_PASS` / `ALIAS_NAME` / `ALIAS_PASS` from Gradle properties, `local.properties`, or the environment; without them release builds are left unsigned. Local builds read `appVersionName` / `appVersionCode` from `gradle.properties`, while CI tag builds override them via `-PversionNameOverride` / `-PversionCodeOverride`.
 
 ---
 
@@ -143,8 +140,8 @@ This project is built upon the great work of the following open-source communiti
 *該項目建立在以下開源項目的出色工作之上:*
 
 **Core:**
-- [HSSkyBoy/Mihomo](https://github.com/HSSkyBoy/Mihomo/tree/Alpha)
 - [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)
+- [HSSkyBoy/Mihomo](https://github.com/HSSkyBoy/Mihomo/tree/Alpha)
 
 **Upstream project:**
 - [HatsuneMikuUwU/MikuBoxForAndroid](https://github.com/HatsuneMikuUwU/MikuBoxForAndroid)

@@ -5,8 +5,8 @@ import com.miku.ray.MikuRouting
 import com.miku.ray.util.LogUtil
 import org.json.JSONArray
 import org.json.JSONObject
+import com.miku.ray.ui.server.ConfigDocument
 import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import com.mikubox.mihomo.profile.MihomoProfileStore
 
@@ -31,7 +31,7 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     }
 
     private fun parse(config: String): Map<*, *> = runCatching {
-        Yaml(SafeConstructor(LoaderOptions())).load<Any>(config) as? Map<*, *> ?: emptyMap<Any, Any>()
+        Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config) as? Map<*, *> ?: emptyMap<Any, Any>()
     }.getOrDefault(emptyMap<Any, Any>())
 
     /**

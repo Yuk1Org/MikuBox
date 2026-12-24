@@ -17,7 +17,8 @@ object CoreOverrides {
     fun proxyCredentials(context: Context): Pair<String, String>? {
         val configured = extra(context, "authentication").lineSequence().firstOrNull(String::isNotBlank)
         val entry = configured ?: runCatching {
-            val root = org.yaml.snakeyaml.Yaml(org.yaml.snakeyaml.constructor.SafeConstructor(org.yaml.snakeyaml.LoaderOptions()))
+            val root = org.yaml.snakeyaml.Yaml(org.yaml.snakeyaml.constructor.SafeConstructor(
+                com.miku.ray.ui.server.ConfigDocument.loaderOptions(allowDuplicateKeys = true)))
                 .load<Any>(com.mikubox.mihomo.profile.MihomoProfileStore.selected(context)?.config.orEmpty()) as? Map<*, *>
             (root?.get("authentication") as? List<*>)?.firstOrNull()?.toString()
         }.getOrNull() ?: return null

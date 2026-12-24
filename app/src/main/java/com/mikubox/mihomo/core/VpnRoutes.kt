@@ -3,8 +3,8 @@ package com.mikubox.mihomo.core
 import android.content.Context
 import com.miku.ray.AppConfig
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.ui.server.ConfigDocument
 import com.miku.ray.util.Utils
-import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
@@ -26,7 +26,7 @@ object VpnRoutes {
             "1" -> AndroidVpnSettings.publicRoutes() + listOf("2000::/3")
             "3" -> parse(custom(context)).also { require(it.isNotEmpty()) { "Custom VPN routes are empty" } }
             "0" -> {
-                val root = Yaml(SafeConstructor(LoaderOptions())).load<Any>(config) as? Map<*, *>
+                val root = Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config) as? Map<*, *>
                 val tun = root?.get("tun") as? Map<*, *>
                 val configured = listOf("route-address", "inet4-route-address", "inet6-route-address").flatMap { (tun?.get(it) as? List<*>)?.map(Any?::toString).orEmpty() }
                 if (configured.isEmpty()) listOf("0.0.0.0/0", "::/0") else parse(configured.joinToString("\n"))

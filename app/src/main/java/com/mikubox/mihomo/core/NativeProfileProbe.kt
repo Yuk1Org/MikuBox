@@ -10,8 +10,8 @@ import com.miku.ray.handler.SettingsManager
 import com.miku.ray.handler.SpeedtestManager
 import com.miku.ray.util.HttpUtil
 import com.miku.ray.dto.UrlContentRequest
+import com.miku.ray.ui.server.ConfigDocument
 import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.net.ServerSocket
 import java.util.concurrent.locks.ReentrantLock
@@ -36,7 +36,7 @@ object NativeProfileProbe : MikuDiagnostics.Impl {
             .runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName.orEmpty()
 
     internal fun prepare(config: String, port: Int, preferredExit: String? = null): Pair<String, String> {
-        val raw = Yaml(SafeConstructor(LoaderOptions())).load<MutableMap<String, Any?>>(config)
+        val raw = Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<MutableMap<String, Any?>>(config)
             ?: error("Empty profile")
         val groups = (raw["proxy-groups"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
         val nodes = (raw["proxies"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()

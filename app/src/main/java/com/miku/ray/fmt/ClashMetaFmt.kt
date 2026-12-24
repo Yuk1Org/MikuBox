@@ -3,12 +3,16 @@ package com.miku.ray.fmt
 import com.miku.ray.AppConfig
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
+import com.miku.ray.ui.server.ConfigDocument
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 
 /** Parses the node portion of Clash/ClashMeta subscriptions. Routing groups are intentionally ignored. */
 object ClashMetaFmt {
     fun parse(text: String, subscriptionId: String): List<ProfileItem> {
-        val document = runCatching { Yaml().load<Any>(text) as? Map<*, *> }.getOrNull() ?: return emptyList()
+        val document = runCatching {
+            Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(text) as? Map<*, *>
+        }.getOrNull() ?: return emptyList()
         val proxies = document["proxies"] as? Iterable<*> ?: return emptyList()
         return proxies.mapNotNull { it as? Map<*, *> }
             .mapNotNull { parseProxy(it, subscriptionId) }

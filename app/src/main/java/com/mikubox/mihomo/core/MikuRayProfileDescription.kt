@@ -1,7 +1,7 @@
 package com.mikubox.mihomo.core
 
 import com.miku.ray.enums.EConfigType
-import org.yaml.snakeyaml.LoaderOptions
+import com.miku.ray.ui.server.ConfigDocument
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
@@ -49,7 +49,7 @@ object MikuRayProfileDescription {
      */
     fun singleNode(config: String): Node? {
         val root = runCatching {
-            Yaml(SafeConstructor(LoaderOptions())).load<Any>(config) as? Map<*, *>
+            Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config) as? Map<*, *>
         }.getOrNull() ?: return null
         val proxies = root["proxies"] as? List<*> ?: return null
         if (proxies.size != 1) return null

@@ -64,7 +64,7 @@ object MihomoSubscriptionDecoder {
     private fun isMihomoConfig(text: String): Boolean {
         val document = runCatching {
             org.yaml.snakeyaml.Yaml(org.yaml.snakeyaml.constructor.SafeConstructor(
-                org.yaml.snakeyaml.LoaderOptions())).load<Any>(text)
+                com.miku.ray.ui.server.ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(text)
         }.getOrNull() as? Map<*, *> ?: return false
         return document.keys.any { it in setOf("proxies", "proxy-providers", "proxy-groups",
             "rules", "rule-providers", "dns", "mixed-port", "mode") }
@@ -78,7 +78,7 @@ object MihomoSubscriptionDecoder {
      */
     private fun yamlParseFailure(text: String): String? = runCatching {
         org.yaml.snakeyaml.Yaml(org.yaml.snakeyaml.constructor.SafeConstructor(
-            org.yaml.snakeyaml.LoaderOptions())).load<Any>(text)
+            com.miku.ray.ui.server.ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(text)
         null
     }.getOrElse { e -> e.message?.takeIf(String::isNotBlank) ?: e.javaClass.simpleName }
 

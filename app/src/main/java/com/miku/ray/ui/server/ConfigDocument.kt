@@ -1,5 +1,6 @@
 package com.miku.ray.ui.server
 
+import com.miku.ray.AppConfig
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -7,13 +8,14 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 
 /** Full YAML parsing, including flow collections, quoted values and aliases. */
 object ConfigDocument {
+    fun loaderOptions(allowDuplicateKeys: Boolean = false): LoaderOptions = LoaderOptions().apply {
+        isAllowDuplicateKeys = allowDuplicateKeys
+        maxAliasesForCollections = 50
+        codePointLimit = AppConfig.MAX_SUBSCRIPTION_BYTES.toInt()
+    }
+
     fun parse(text: String): MutableMap<String, Any?> {
-        val options = LoaderOptions().apply {
-            isAllowDuplicateKeys = false
-            maxAliasesForCollections = 50
-            codePointLimit = 8 * 1024 * 1024
-        }
-        val value = Yaml(SafeConstructor(options)).load<Any?>(text)
+        val value = Yaml(SafeConstructor(loaderOptions(allowDuplicateKeys = false))).load<Any?>(text)
         require(value is Map<*, *> && value.keys.all { it is String }) { "配置必须是 YAML 对象" }
         @Suppress("UNCHECKED_CAST")
         return value.normalizeKeys() as MutableMap<String, Any?>

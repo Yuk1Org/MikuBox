@@ -68,3 +68,4 @@
 - [x] [50](issues/50-httputil-redirect-and-size-bounds.md)
 - [x] [51](issues/51-wireguard-ipv6-host.md)
 - [x] [52](issues/52-speedtest-corebridge-proxy-auth-and-bounds.md)
+- [x] [53](issues/53-weather-bounded-body-read.md)

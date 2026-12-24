@@ -68,6 +68,7 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.Locale
+import okio.buffer
 
 @Implements(MMKV::class)
 class UiFeedbackShadowMmkv {
@@ -1005,6 +1006,48 @@ class UiFeedbackAndWeatherTest {
         assertEquals(activity.getString(R.string.widget_no_server_selected), latestSnackbarMessage(activity))
         assertNotEquals(activity.getString(R.string.title_file_chooser), latestSnackbarMessage(activity))
         controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun weatherGetBodyStopsReadingPastTwoMib() {
+        val limit = 2L * 1024L * 1024L
+        val overRead = java.util.concurrent.atomic.AtomicBoolean(false)
+        val okClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = object : okhttp3.ResponseBody() {
+                    override fun contentType() = null
+                    override fun contentLength() = -1L
+                    override fun source(): okio.BufferedSource {
+                        var emitted = 0L
+                        val src = object : okio.Source {
+                            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                                val target = limit + 256L * 1024L
+                                if (emitted >= target) return -1L
+                                val chunk = minOf(byteCount, 64L * 1024L, target - emitted)
+                                emitted += chunk
+                                if (emitted > limit + 64L * 1024L) overRead.set(true)
+                                sink.write(ByteArray(chunk.toInt()) { 'w'.code.toByte() })
+                                return chunk
+                            }
+                            override fun timeout() = okio.Timeout.NONE
+                            override fun close() {}
+                        }
+                        return src.buffer()
+                    }
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body)
+                    .build()
+            }
+            .build()
+
+        val result = WeatherHelper.getBody("https://api.open-meteo.com/v1/forecast", okClient)
+        assertTrue("Oversized weather body must return null, got length=${result?.length}", result == null)
+        assertFalse("Must stop reading weather body immediately after 2 MiB", overRead.get())
     }
 
     private fun readPrivateField(target: Any, name: String): Any? {

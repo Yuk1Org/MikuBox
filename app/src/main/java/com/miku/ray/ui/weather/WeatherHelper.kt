@@ -592,14 +592,27 @@ object WeatherHelper {
         return response.current?.usAqi
     }
 
-    private fun getBody(url: String): String? {
+    private const val WEATHER_RESPONSE_MAX_BYTES = 2L * 1024L * 1024L
+
+    private fun getBody(url: String): String? = getBody(url, client)
+
+    @androidx.annotation.VisibleForTesting
+    fun getBody(url: String, httpClient: OkHttpClient): String? {
         val req = Request.Builder()
         .url(url)
         .header("User-Agent", "MikuRay/${BuildConfig.VERSION_NAME} (Android)")
         .header("Accept", "application/json")
         .build()
-        return client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                null
+            } else {
+                try {
+                    com.miku.ray.util.HttpUtil.readBodyUtf8Bounded(resp.body, WEATHER_RESPONSE_MAX_BYTES)
+                } catch (_: IOException) {
+                    null
+                }
+            }
         }
     }
 

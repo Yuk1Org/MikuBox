@@ -33,34 +33,42 @@ object MihomoTrafficDelta {
      */
     fun take(current: Map<String, MihomoCore.ProxyTraffic>): String = synchronized(seen) {
         if (current.isEmpty()) return ""
-        val array = JSONArray()
+        val aggregated = LinkedHashMap<String, Counters>()
         current.forEach { (name, counters) ->
-            val tag = tagFor(name)
-            val previous = seen[tag]
+            val previous = seen[name]
             val upload = (counters.upload - (previous?.upload ?: 0L)).coerceAtLeast(0L)
             val download = (counters.download - (previous?.download ?: 0L)).coerceAtLeast(0L)
-            // A tag first seen mid-session carries everything the core counted
+            // A name first seen mid-session carries everything the core counted
             // for it so far, which is what the caller has not been told yet.
             if (previous == null) {
-                seen[tag] = Counters(counters.upload, counters.download)
+                seen[name] = Counters(counters.upload, counters.download)
             } else {
                 previous.upload = counters.upload
                 previous.download = counters.download
             }
-            if (upload > 0L) {
+            if (upload > 0L || download > 0L) {
+                val tag = tagFor(name)
+                val bucket = aggregated.getOrPut(tag) { Counters(0L, 0L) }
+                bucket.upload += upload
+                bucket.download += download
+            }
+        }
+        val array = JSONArray()
+        aggregated.forEach { (tag, delta) ->
+            if (delta.upload > 0L) {
                 array.put(
                     JSONObject()
                         .put("tag", tag)
                         .put("direction", AppConfig.UPLINK)
-                        .put("value", upload),
+                        .put("value", delta.upload),
                 )
             }
-            if (download > 0L) {
+            if (delta.download > 0L) {
                 array.put(
                     JSONObject()
                         .put("tag", tag)
                         .put("direction", AppConfig.DOWNLINK)
-                        .put("value", download),
+                        .put("value", delta.download),
                 )
             }
         }

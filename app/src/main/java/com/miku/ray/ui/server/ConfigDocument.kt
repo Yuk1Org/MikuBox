@@ -14,8 +14,8 @@ object ConfigDocument {
         codePointLimit = AppConfig.MAX_SUBSCRIPTION_BYTES.toInt()
     }
 
-    fun parse(text: String): MutableMap<String, Any?> {
-        val value = Yaml(SafeConstructor(loaderOptions(allowDuplicateKeys = false))).load<Any?>(text)
+    fun parse(text: String, allowDuplicateKeys: Boolean = false): MutableMap<String, Any?> {
+        val value = Yaml(SafeConstructor(loaderOptions(allowDuplicateKeys = allowDuplicateKeys))).load<Any?>(text)
         require(value is Map<*, *> && value.keys.all { it is String }) { "配置必须是 YAML 对象" }
         @Suppress("UNCHECKED_CAST")
         return value.normalizeKeys() as MutableMap<String, Any?>

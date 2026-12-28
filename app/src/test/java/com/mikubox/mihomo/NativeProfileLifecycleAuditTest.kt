@@ -12,6 +12,7 @@ import com.mikubox.mihomo.core.MikuRayCoreBridge
 import com.mikubox.mihomo.core.BackupManager
 import com.mikubox.mihomo.core.MikuRayProfileSync
 import com.mikubox.mihomo.core.MikuRayProfiles
+import com.mikubox.mihomo.core.MikuRayRoutingMode
 import com.mikubox.mihomo.profile.MihomoProfileStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,6 +65,7 @@ class NativeProfileLifecycleAuditTest {
 
     @After
     fun tearDown() {
+        MikuRayRoutingMode.onStopped()
         UiFeedbackShadowMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE).edit().clear().commit()
@@ -301,9 +303,11 @@ class NativeProfileLifecycleAuditTest {
             override fun outboundTrafficStats(): String = ""
         })
         try {
+            MikuRayRoutingMode.onStarted(context, first.id)
             MikuRayProfileSync.refreshRowDetails(context)
             assertTrue(requestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             MihomoProfileStore.select(context, second.id)
+            MikuRayRoutingMode.onStarted(context, second.id)
             MikuRayProfileSync.sync(context)
             releaseRequest.countDown()
             assertTrue(delayFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -313,6 +317,7 @@ class NativeProfileLifecycleAuditTest {
                 MmkvManager.decodeServerAffiliationInfo(first.id)?.testDelayMillis?.takeIf { it > 0L },
             )
         } finally {
+            MikuRayRoutingMode.onStopped()
             MikuCoreBridge.install(MikuRayCoreBridge)
         }
     }
@@ -343,6 +348,7 @@ class NativeProfileLifecycleAuditTest {
             override fun outboundTrafficStats(): String = ""
         })
         try {
+            MikuRayRoutingMode.onStarted(context, active.id)
             MikuRayProfileSync.refreshRowDetails(context)
             assertTrue(requestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             // A live exit/mode switch keeps the same profile and session but
@@ -356,6 +362,7 @@ class NativeProfileLifecycleAuditTest {
                 MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis?.takeIf { it > 0L },
             )
         } finally {
+            MikuRayRoutingMode.onStopped()
             MikuCoreBridge.install(MikuRayCoreBridge)
         }
     }
@@ -386,6 +393,7 @@ class NativeProfileLifecycleAuditTest {
             override fun outboundTrafficStats(): String = ""
         })
         try {
+            MikuRayRoutingMode.onStarted(context, active.id)
             MikuRayProfileSync.refreshRowDetails(context)
             assertTrue(requestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             // Simulate a stop/start of the same profile: the id remains selected,
@@ -402,6 +410,7 @@ class NativeProfileLifecycleAuditTest {
                 MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis?.takeIf { it > 0L },
             )
         } finally {
+            MikuRayRoutingMode.onStopped()
             MikuCoreBridge.install(MikuRayCoreBridge)
         }
     }
@@ -431,6 +440,7 @@ class NativeProfileLifecycleAuditTest {
             override fun outboundTrafficStats(): String = ""
         })
         try {
+            MikuRayRoutingMode.onStarted(context, active.id)
             MikuRayProfileSync.refreshRowDetails(context)
             assertTrue(requestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             releaseRequest.countDown()
@@ -442,6 +452,7 @@ class NativeProfileLifecycleAuditTest {
             }
             assertEquals(222L, MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis)
         } finally {
+            MikuRayRoutingMode.onStopped()
             MikuCoreBridge.install(MikuRayCoreBridge)
         }
     }

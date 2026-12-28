@@ -15,6 +15,11 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
     override fun onStart() {
         waitForIdleSync()
         val output = Bundle()
+        if (arguments.getString("deep_audit") == "true") {
+            try { finish(android.app.Activity.RESULT_OK, DeepAuditSmoke.run(this)) }
+            catch (error: Throwable) { output.putString("stream", android.util.Log.getStackTraceString(error)); finish(android.app.Activity.RESULT_CANCELED, output) }
+            return
+        }
         if (arguments.getString("lifecycle") == "true") {
             try { finish(android.app.Activity.RESULT_OK, LifecycleSmoke.run(this)) }
             catch (error: Throwable) { output.putString("stream", android.util.Log.getStackTraceString(error)); finish(android.app.Activity.RESULT_CANCELED, output) }

@@ -125,3 +125,45 @@ func TestRotatingCoreLogPreservesPreviousSessionAndRotatesAtLimit(t *testing.T) 
 		t.Fatalf("expected newest entry in active core.log, got prefix %q", string(current[:min(len(current), 32)]))
 	}
 }
+
+func TestRotatingCoreLogOpenFailurePreservesActiveLog(t *testing.T) {
+	dir := t.TempDir()
+	validPath := filepath.Join(dir, "core.log")
+
+	var lg rotatingCoreLog
+	if err := lg.open(validPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lg.close)
+
+	lg.write([]byte("before-failed-open\n"))
+	if err := lg.open(filepath.Join(dir, "missing-subdir", "core.log")); err == nil {
+		t.Fatal("expected error when opening log in nonexistent directory")
+	}
+	lg.write([]byte("after-failed-open\n"))
+
+	data, err := os.ReadFile(validPath)
+	if err != nil {
+		t.Fatalf("active log missing after failed open: %v", err)
+	}
+	if !strings.Contains(string(data), "before-failed-open\n") || !strings.Contains(string(data), "after-failed-open\n") {
+		t.Fatalf("expected active log to remain intact and writable, got %q", string(data))
+	}
+}
+
+func TestMihomoStopClosesCoreLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "core.log")
+	if err := coreLog.open(path); err != nil {
+		t.Fatal(err)
+	}
+	coreLog.write([]byte("active-session\n"))
+
+	MihomoStop()
+
+	coreLog.mu.Lock()
+	file := coreLog.file
+	coreLog.mu.Unlock()
+	if file != nil {
+		t.Fatal("expected coreLog.file to be nil after MihomoStop")
+	}
+}

@@ -298,35 +298,32 @@ object MikuRaySubscriptions : com.miku.ray.MikuSubscriptions.Impl {
         val context = MikuRayBridgeContext.application ?: return null
         // "Auto update off" is stored as no interval: the scheduler keys off it.
         val minutes = if (autoUpdate) intervalMinutes.coerceAtLeast(15) else 0L
-        val existing = id?.let { wanted -> store.profiles(context).firstOrNull { it.id == wanted } }
-        val saved = if (existing == null) {
+        val updatedId = id?.let { wanted ->
             runCatching {
-                store.createSubscription(
-                    context = context,
-                    name = name,
-                    url = url,
-                    intervalMinutes = minutes,
-                    updateWhenConnectedOnly = updateWhenConnectedOnly,
-                    updateThroughProxy = throughProxy,
-                ).id
+                store.update(context, wanted) { latest ->
+                    latest.copy(
+                        name = name.ifBlank { latest.name },
+                        subscriptionUrl = url,
+                        // A changed source still needs a first fetch, including after
+                        // failure/retry; retain the old config until replacement succeeds.
+                        updatedAtMillis = if (latest.subscriptionUrl == url) latest.updatedAtMillis else 0L,
+                        updateIntervalMinutes = minutes,
+                        updateThroughProxy = throughProxy,
+                        updateWhenConnectedOnly = updateWhenConnectedOnly,
+                    )
+                }.id
             }.getOrNull()
-        } else {
-            store.update(
-                context,
-                existing.copy(
-                    name = name.ifBlank { existing.name },
-                    subscriptionUrl = url,
-                    // A changed source still needs a first fetch, including after
-                    // failure/retry; retain the old config until replacement succeeds.
-                    updatedAtMillis = if (existing.subscriptionUrl == url) existing.updatedAtMillis else 0L,
-                    updateIntervalMinutes = minutes,
-                    updateThroughProxy = throughProxy,
-                    updateWhenConnectedOnly = updateWhenConnectedOnly,
-                ),
-            )
-            MihomoSubscriptionUpdater.reconfigure(context)
-            existing.id
         }
+        val saved = updatedId ?: runCatching {
+            store.createSubscription(
+                context = context,
+                name = name,
+                url = url,
+                intervalMinutes = minutes,
+                updateWhenConnectedOnly = updateWhenConnectedOnly,
+                updateThroughProxy = throughProxy,
+            ).id
+        }.getOrNull()
         MikuRayProfiles.sync()
         return saved
     }

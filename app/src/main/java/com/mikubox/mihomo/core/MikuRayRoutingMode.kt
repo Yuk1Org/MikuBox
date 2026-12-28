@@ -14,6 +14,7 @@ import com.mikubox.mihomo.profile.MihomoProfileStore
 object MikuRayRoutingMode : MikuRouting.Impl {
     private val context get() = checkNotNull(MikuRayBridgeContext.application)
     @Volatile private var activeProfileId: String? = null
+    internal var selectProxyFn: (String, String) -> Boolean = { group, member -> MihomoCore.selectProxy(group, member) }
     private fun prefs(context: Context) = context.getSharedPreferences("mihomo_routing_choices", 0)
 
     fun configuredOptions(config: String): List<MikuRouting.Exit> {
@@ -86,10 +87,16 @@ object MikuRayRoutingMode : MikuRouting.Impl {
             // A stored choice is per profile and per group; it is what the
             // service re-applies on the next start, so it is the selection the
             // panel has to show while the core is stopped.
-            val stored = prefs(context)
-                .getString(groupKey(profile.id, group.name), null)
-                ?.takeIf { member -> member.isNotEmpty() && member in group.members }
-            val automatic = group.type.lowercase() in AUTOMATIC_TYPES
+            val typeLower = group.type.lowercase()
+            val selectable = typeLower !in NON_SELECTABLE_TYPES
+            val stored = if (selectable) {
+                prefs(context)
+                    .getString(groupKey(profile.id, group.name), null)
+                    ?.takeIf { member -> member.isNotEmpty() && member in group.members }
+            } else {
+                null
+            }
+            val automatic = typeLower in AUTOMATIC_TYPES
             MikuRouting.Group(
                 name = group.name,
                 type = group.type,
@@ -128,19 +135,24 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     override fun selectGroupMember(group: String, member: String, profileId: String?): Boolean {
         val target = profileOf(profileId) ?: return false
         val known = groups(target.id).firstOrNull { it.name == group } ?: return false
+        if (known.type.lowercase() in NON_SELECTABLE_TYPES) return false
         // An empty member means "back to automatic", which only an automatic
         // group can honour: a selector always has a chosen member.
         if (member.isEmpty() && !known.automatic) return false
         if (member.isNotEmpty() && known.members.isNotEmpty() && known.members.none { it.name == member }) return false
-        val live = target.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning()
-        if (live && !MihomoCore.selectProxy(group, member)) return false
+        val runningAtCheck = target.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning()
+        if (runningAtCheck && !selectProxyFn(group, member)) return false
         val key = groupKey(target.id, group)
         val stored = if (member.isEmpty()) prefs(context).edit().remove(key).commit()
         else prefs(context).edit().putString(key, member).commit()
-        if (live) notifyTunnelRechosen(context)
+        // Same connect race as mode()/exit(): if the tunnel came up while we
+        // were committing to prefs, apply the just-persisted choice once.
+        val applied = runningAtCheck ||
+            (target.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning() && selectProxyFn(group, member))
+        if (applied) notifyTunnelRechosen(context)
         // Live the core already carries the change; otherwise the stored choice
         // is the whole of it and the service applies it when this profile starts.
-        return if (live) true else stored
+        return if (applied) true else stored
     }
 
     override fun delay(name: String): Int {
@@ -163,7 +175,7 @@ object MikuRayRoutingMode : MikuRouting.Impl {
             val group = key.removePrefix(prefix)
             val member = value as? String ?: return@forEach
             if (member.isEmpty()) return@forEach
-            if (!MihomoCore.selectProxy(group, member)) {
+            if (!selectProxyFn(group, member)) {
                 prefs(context).edit().remove(key).apply()
                 LogUtil.w(message = "Saved group member is no longer available: $group → $member")
             }
@@ -178,10 +190,16 @@ object MikuRayRoutingMode : MikuRouting.Impl {
             .also { saveCache(profile.id, config, it) } else {
             val cached = runCatching { JSONObject(prefs(context).getString("cache:${profile?.id}", "{}")!!) }.getOrDefault(JSONObject())
             // Provider nodes are usable offline only when discovered for this exact config.
-            if (cached.optString("config") == config) {
-                val array = cached.optJSONArray("options") ?: JSONArray()
-                (0 until array.length()).map { i -> array.getJSONObject(i).let { MikuRouting.Exit(it.getString("name"), it.getBoolean("group")) } }
-            } else configuredOptions(config)
+            val cachedOptions = if (cached.optString("config") == config) {
+                runCatching {
+                    val array = cached.getJSONArray("options")
+                    (0 until array.length()).map { i ->
+                        val item = array.getJSONObject(i)
+                        MikuRouting.Exit(item.getString("name"), item.getBoolean("group"))
+                    }
+                }.getOrNull()
+            } else null
+            cachedOptions ?: configuredOptions(config)
         }
         val selected = if (live) RoutingMode.globalExit() else prefs(context).getString("exit:${profile?.id}", null)
         val stored = MihomoCoreSettings.mode(context).value
@@ -254,8 +272,16 @@ object MikuRayRoutingMode : MikuRouting.Impl {
         }
     }
 
+    /** Clears the active running profile once the tunnel stops. */
+    fun onStopped() {
+        activeProfileId = null
+    }
+
     /** Groups whose member is chosen by the core unless it is pinned. */
     private val AUTOMATIC_TYPES = setOf("url-test", "fallback", "load-balance", "relay")
+
+    /** Group types that do not implement SelectAble in Mihomo and cannot be pinned. */
+    private val NON_SELECTABLE_TYPES = setOf("load-balance", "loadbalance", "relay")
 
     /** One probe's budget: the app's own default for a node measurement. */
     private const val DELAY_TIMEOUT_MS = 5000

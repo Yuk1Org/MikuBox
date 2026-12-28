@@ -23,6 +23,7 @@ import (
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
+	"github.com/metacubex/mihomo/component/sniffer"
 	"github.com/metacubex/mihomo/config"
 	constant "github.com/metacubex/mihomo/constant"
 	provider "github.com/metacubex/mihomo/constant/provider"
@@ -42,17 +43,45 @@ import (
 
 var core = struct {
 	sync.Mutex
-	running    bool
-	lastErr    string
-	groupOrder       []string
-	effective        map[string]any
-	pendingTun       *listenerconfig.Tun
+	running         bool
+	lastErr         string
+	groupOrder      []string
+	effective       map[string]any
+	pendingTun      *listenerconfig.Tun
 	controllerAddrs []string
 }{}
 
+var delayState = struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}{}
+
+func startDelaySession() {
+	delayState.mu.Lock()
+	if delayState.cancel != nil {
+		delayState.cancel()
+	}
+	delayState.ctx, delayState.cancel = context.WithCancel(context.Background())
+	delayState.mu.Unlock()
+}
+
+func stopAndDrainDelaySession() {
+	delayState.mu.Lock()
+	cancel := delayState.cancel
+	delayState.ctx = nil
+	delayState.cancel = nil
+	delayState.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	delayState.wg.Wait()
+}
+
 // bridgeRevision identifies the compiled bridge in exported diagnostics; bump
 // it whenever the native side changes so a log proves which build produced it.
-const bridgeRevision = "2026-09-28.2"
+const bridgeRevision = "2026-12-28.1"
 
 // Prepare the complete VPN configuration before Android installs catch-all routes.
 const deferredTunFD = -2
@@ -75,6 +104,7 @@ func MihomoStart(configText *C.char, homeDir *C.char, tunFD C.int, dnsOverride *
 		shutdownCore()
 		core.lastErr = err.Error()
 		core.groupOrder = nil
+		coreLog.close()
 		return 1
 	}
 
@@ -95,6 +125,7 @@ func MihomoStop() {
 	shutdownCore()
 	core.running = false
 	log.Infoln("[Stop] done elapsedMs=%d", time.Since(started).Milliseconds())
+	coreLog.close()
 }
 
 // MihomoAttachTun adopts a descriptor only after providers, DNS and routing are ready.
@@ -107,6 +138,7 @@ func MihomoAttachTun(fd C.int) C.int {
 		core.lastErr = err.Error()
 		shutdownCore()
 		core.running = false
+		coreLog.close()
 		return 1
 	}
 	return 0
@@ -141,7 +173,9 @@ func shutdownCore() {
 	tunnel.OnSuspend()
 	inner.New(nil)
 	core.pendingTun = nil
+	core.effective = nil
 	stopTrafficSampler()
+	stopAndDrainDelaySession()
 
 	// Snapshot active providers, rule providers, and proxies before clearing
 	// tunnel state. Closing providers first cancels health-check and fetcher
@@ -181,6 +215,11 @@ func shutdownCore() {
 	// TCP relays and UDP NAT sessions unwind before proxy transports close.
 	closedConns := closeTrackedConnections()
 
+	// Abort and drain in-flight session dials (OnSuspend cancelled their root
+	// context in patched builds) before routing tables and resolver globals are
+	// cleared underneath them.
+	closedConns += drainInflightDials()
+
 	// Close outbound proxy adapters (e.g. gRPC, SingMux, QUIC, WireGuard) so
 	// pooled sockets do not linger until GC finalizers run.
 	closeProxies(proxiesToClose)
@@ -188,7 +227,7 @@ func shutdownCore() {
 	// Clear tunnel routing tables so no stale references remain across runs.
 	tunnel.UpdateProxies(nil, nil)
 	tunnel.UpdateRules(nil, nil, nil)
-	tunnel.UpdateSniffer(nil)
+	tunnel.UpdateSniffer(&sniffer.Dispatcher{})
 
 	// Run upstream shutdown while DefaultHostMapper is still populated so
 	// StoreFakePoolState() persists fake-IP mappings before we clear resolvers.
@@ -363,6 +402,31 @@ func closeTrackedConnections() int {
 	return closed
 }
 
+// drainInflightDials closes any connections that completed dialing during
+// teardown and waits (bounded) for in-flight TCP/UDP session handlers to exit
+// before tunnel tables and resolver globals are torn down.
+func drainInflightDials() int {
+	const drainTimeout = 2 * time.Second
+	deadline := time.Now().Add(drainTimeout)
+	closed := 0
+	for {
+		closed += closeTrackedConnections()
+		if closer, ok := any(tunnel.Tunnel).(interface{ DrainSessions(time.Duration) bool }); ok {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			if closer.DrainSessions(remaining) {
+				break
+			}
+		} else {
+			break
+		}
+	}
+	closed += closeTrackedConnections()
+	return closed
+}
+
 func resetAndClearResolvers() {
 	defaultResolver := resolver.DefaultResolver
 	proxyResolver := resolver.ProxyServerHostResolver
@@ -518,8 +582,22 @@ func MihomoProxies() *C.char {
 	return C.CString(proxiesJSON())
 }
 
-func proxiesJSON() string {
+func snapshotProxies() map[string]constant.Proxy {
+	core.Lock()
 	proxies := tunnel.Proxies()
+	core.Unlock()
+	return proxies
+}
+
+func snapshotRules() []constant.Rule {
+	core.Lock()
+	rules := tunnel.Rules()
+	core.Unlock()
+	return rules
+}
+
+func proxiesJSON() string {
+	proxies := snapshotProxies()
 	if proxies == nil {
 		proxies = map[string]constant.Proxy{}
 	}
@@ -539,35 +617,49 @@ func proxiesJSON() string {
 //
 //export MihomoSelectProxy
 func MihomoSelectProxy(groupName *C.char, proxyName *C.char) C.int {
+	if err := selectProxy(C.GoString(groupName), C.GoString(proxyName)); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func selectProxy(group, name string) error {
 	core.Lock()
-	defer core.Unlock()
-
-	group := C.GoString(groupName)
-	name := C.GoString(proxyName)
-
 	proxy, exist := tunnel.Proxies()[group]
 	if !exist {
-		core.lastErr = "unknown proxy group: " + group
-		return 1
+		err := errors.New("unknown proxy group: " + group)
+		core.lastErr = err.Error()
+		core.Unlock()
+		return err
 	}
 	selector, ok := proxy.Adapter().(outboundgroup.SelectAble)
 	if !ok {
-		core.lastErr = group + " is not a selector"
-		return 1
+		err := errors.New(group + " is not a selector")
+		core.lastErr = err.Error()
+		core.Unlock()
+		return err
 	}
+	core.Unlock()
+
 	if name == "" {
 		selector.ForceSet("")
 		cachefile.Cache().SetSelected(group, "")
+		core.Lock()
 		core.lastErr = ""
-		return 0
+		core.Unlock()
+		return nil
 	}
 	if err := selector.Set(name); err != nil {
+		core.Lock()
 		core.lastErr = err.Error()
-		return 1
+		core.Unlock()
+		return err
 	}
 	cachefile.Cache().SetSelected(group, name)
+	core.Lock()
 	core.lastErr = ""
-	return 0
+	core.Unlock()
+	return nil
 }
 
 // MihomoGroupOrder returns the proxy-group names in the order the running
@@ -597,13 +689,20 @@ func MihomoGroupOrder() *C.char {
 //
 //export MihomoSetMode
 func MihomoSetMode(mode *C.char) C.int {
-	var parsed tunnel.TunnelMode
-	if err := parsed.UnmarshalText([]byte(strings.TrimSpace(C.GoString(mode)))); err != nil {
-		log.Warnln("[Mode] rejected: %s", err.Error())
+	if err := setMode(C.GoString(mode)); err != nil {
 		return 1
 	}
-	tunnel.SetMode(parsed)
 	return 0
+}
+
+func setMode(mode string) error {
+	var parsed tunnel.TunnelMode
+	if err := parsed.UnmarshalText([]byte(strings.TrimSpace(mode))); err != nil {
+		log.Warnln("[Mode] rejected: %s", err.Error())
+		return err
+	}
+	tunnel.SetMode(parsed)
+	return nil
 }
 
 // MihomoRuntimeInfo reports the effective core configuration and build facts
@@ -613,6 +712,10 @@ func MihomoSetMode(mode *C.char) C.int {
 //
 //export MihomoRuntimeInfo
 func MihomoRuntimeInfo() *C.char {
+	return C.CString(runtimeInfoJSON())
+}
+
+func runtimeInfoJSON() string {
 	core.Lock()
 	defer core.Unlock()
 	info := map[string]any{
@@ -628,7 +731,7 @@ func MihomoRuntimeInfo() *C.char {
 		info[key] = value
 	}
 	payload, _ := json.Marshal(info)
-	return C.CString(string(payload))
+	return string(payload)
 }
 
 // MihomoRules mirrors GET /rules, exposing the parsed rule list (type, payload,
@@ -636,12 +739,16 @@ func MihomoRuntimeInfo() *C.char {
 //
 //export MihomoRules
 func MihomoRules() *C.char {
+	return C.CString(rulesJSON())
+}
+
+func rulesJSON() string {
 	type ruleInfo struct {
 		Type    string `json:"type"`
 		Payload string `json:"payload"`
 		Target  string `json:"target"`
 	}
-	rawRules := tunnel.Rules()
+	rawRules := snapshotRules()
 	rules := make([]ruleInfo, 0, len(rawRules))
 	for _, raw := range rawRules {
 		rules = append(rules, ruleInfo{
@@ -651,7 +758,7 @@ func MihomoRules() *C.char {
 		})
 	}
 	payload, _ := json.Marshal(rules)
-	return C.CString(string(payload))
+	return string(payload)
 }
 
 // MihomoProxyDelay URL-tests a single proxy, mirroring GET /proxies/{name}/delay.
@@ -659,24 +766,35 @@ func MihomoRules() *C.char {
 //
 //export MihomoProxyDelay
 func MihomoProxyDelay(proxyName *C.char, testURL *C.char, timeoutMS C.int) *C.char {
-	name := C.GoString(proxyName)
-	url := C.GoString(testURL)
+	return C.CString(proxyDelayJSON(C.GoString(proxyName), C.GoString(testURL), int(timeoutMS)))
+}
 
-	proxy, exist := tunnel.Proxies()[name]
+func proxyDelayJSON(name, url string, timeoutMS int) string {
+	proxy, exist := snapshotProxies()[name]
 	if !exist {
-		return C.CString(`{"error":"unknown proxy"}`)
+		return `{"error":"unknown proxy"}`
 	}
 
+	delayState.mu.Lock()
+	parentCtx := delayState.ctx
+	if parentCtx == nil {
+		delayState.mu.Unlock()
+		return `{"error":"unknown proxy"}`
+	}
+	delayState.wg.Add(1)
+	delayState.mu.Unlock()
+	defer delayState.wg.Done()
+
 	expectedStatus, _ := utils.NewUnsignedRanges[uint16]("")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(int(timeoutMS)))
+	ctx, cancel := context.WithTimeout(parentCtx, time.Millisecond*time.Duration(timeoutMS))
 	defer cancel()
 
 	delay, err := proxy.URLTest(ctx, url, expectedStatus)
 	if err != nil || delay == 0 {
-		return C.CString(`{"error":"timeout"}`)
+		return `{"error":"timeout"}`
 	}
 	payload, _ := json.Marshal(map[string]any{"delay": delay})
-	return C.CString(string(payload))
+	return string(payload)
 }
 
 //export MihomoProxyEndpoint
@@ -685,7 +803,7 @@ func MihomoProxyEndpoint(proxyName *C.char) *C.char {
 }
 
 func proxyEndpointJSON(proxyName string) string {
-	proxy := tunnel.Proxies()[proxyName]
+	proxy := snapshotProxies()[proxyName]
 	for i := 0; proxy != nil && i < 32; i++ {
 		next := proxy.Unwrap(&constant.Metadata{}, false)
 		if next == nil {
@@ -701,7 +819,7 @@ func proxyEndpointJSON(proxyName string) string {
 }
 
 func rawProxyEndpointJSON(proxyName string) string {
-	proxy := tunnel.Proxies()[proxyName]
+	proxy := snapshotProxies()[proxyName]
 	for i := 0; proxy != nil && i < 32; i++ {
 		next := proxy.Unwrap(&constant.Metadata{}, false)
 		if next == nil {
@@ -772,12 +890,12 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 
 	// Profile scripts run before UI overrides and Android-owned TUN fields.
 	// Abort on error rather than silently connecting with a different routing policy.
-	var scriptOptions map[string]any
+	var overrides map[string]any
 	if overridesJson != "" {
-		if err := json.Unmarshal([]byte(overridesJson), &scriptOptions); err != nil {
+		if err := decodeJSONWithInts([]byte(overridesJson), &overrides); err != nil {
 			return nil, err
 		}
-		if source, ok := scriptOptions["miku-override-script"].(string); ok && strings.TrimSpace(source) != "" {
+		if source, ok := overrides["miku-override-script"].(string); ok && strings.TrimSpace(source) != "" {
 			scriptStarted := time.Now()
 			var err error
 			raw, err = evaluateScript(raw, source, 2*time.Second)
@@ -801,21 +919,6 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	} else {
 		raw["profile"] = map[string]any{"store-selected": true, "store-fake-ip": true}
 	}
-
-	// Desktop-oriented keys that cannot work on Android: the OS reserves TCP/
-	// UDP port 53 for system services, and unix controller paths point at the
-	// desktop filesystem. TUN's dns-hijack already captures DNS traffic, so the
-	// dns listener is redundant anyway.
-	if dns, ok := raw["dns"].(map[string]any); ok && dns != nil {
-		delete(dns, "listen")
-	}
-	delete(raw, "external-controller-unix")
-	// The core calls os.Exit(2) when a profile asks for iptables together with
-	// the TUN ("when tun is enabled, iptables cannot be set automatically"),
-	// which an Android app cannot survive: the process would simply vanish with
-	// nothing in logcat. The VPN interface owns routing here, so the key is
-	// meaningless anyway.
-	delete(raw, "iptables")
 
 	// tunnel.Proxies() marshals alphabetically; remember the declared group
 	// order so the app can present groups as the config author wrote them.
@@ -844,41 +947,54 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	// fake-ip range, resolvers, filters) without rewriting the profile.
 	var android4, android6 []netip.Prefix
 	appendSystemDNS := false
-	if overridesJson != "" {
-		overrides := map[string]any{}
-		if err := json.Unmarshal([]byte(overridesJson), &overrides); err == nil {
-			log.Debugln("[Overrides] applying %d setting keys", len(overrides))
-			for key, value := range overrides {
-				switch key {
-				case "miku-override-script":
-					// Already evaluated above.
-				case "miku-append-system-dns":
-					appendSystemDNS, _ = value.(bool)
-				case "miku-tun-ipv4", "miku-tun-ipv6":
-					text, _ := value.(string)
-					prefix, err := netip.ParsePrefix(text)
-					if err != nil {
-						return nil, err
-					}
-					if key == "miku-tun-ipv4" {
-						android4 = []netip.Prefix{prefix}
-					} else {
-						android6 = []netip.Prefix{prefix}
-					}
-				case "miku-tls-verify":
-					if verify, ok := value.(bool); ok {
-						applyTLSVerification(raw, verify)
-					}
-				case "tun", "dns", "sniffer", "geox-url":
-					mergeSection(raw, key, value)
-				default:
-					raw[key] = value
+	if len(overrides) > 0 {
+		log.Debugln("[Overrides] applying %d setting keys", len(overrides))
+		for key, value := range overrides {
+			switch key {
+			case "miku-override-script":
+				// Already evaluated above.
+			case "miku-append-system-dns":
+				appendSystemDNS, _ = value.(bool)
+			case "miku-tun-ipv4", "miku-tun-ipv6":
+				text, _ := value.(string)
+				prefix, err := netip.ParsePrefix(text)
+				if err != nil {
+					return nil, err
 				}
+				if key == "miku-tun-ipv4" {
+					android4 = []netip.Prefix{prefix}
+				} else {
+					android6 = []netip.Prefix{prefix}
+				}
+			case "miku-tls-verify":
+				if verify, ok := value.(bool); ok {
+					applyTLSVerification(raw, verify)
+				}
+			case "tun", "dns", "sniffer", "geox-url":
+				mergeSection(raw, key, value)
+			default:
+				raw[key] = value
 			}
-		} else {
-			log.Warnln("[Overrides] ignored, not valid JSON: %s", err.Error())
 		}
 	}
+
+	// Desktop-oriented keys that cannot work on Android or trigger blocking
+	// network downloads (AutoDownloadUI). Stripped after dnsOverride and
+	// overridesJson so neither a profile nor a user override can re-introduce
+	// dns.listen, iptables, unix controller paths, or external-ui auto-downloads.
+	if dnsMap, ok := raw["dns"].(map[string]any); ok && dnsMap != nil {
+		delete(dnsMap, "listen")
+	}
+	delete(raw, "external-controller-unix")
+	// The core calls os.Exit(2) when a profile asks for iptables together with
+	// the TUN ("when tun is enabled, iptables cannot be set automatically"),
+	// which an Android app cannot survive: the process would simply vanish with
+	// nothing in logcat. The VPN interface owns routing here, so the key is
+	// meaningless anyway.
+	delete(raw, "iptables")
+	delete(raw, "external-ui")
+	delete(raw, "external-ui-url")
+	delete(raw, "external-ui-name")
 
 	// The app owns the interface itself, so these TUN fields are applied last:
 	// nothing a profile or an override says may move the descriptor or the
@@ -939,6 +1055,7 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	core.controllerAddrs = controllerAddresses(raw)
 	configBytes, err := yaml.Marshal(raw)
 	if err != nil {
+		core.effective = nil
 		return nil, err
 	}
 	if err := hub.Parse(configBytes, func(cfg *config.Config) {
@@ -957,6 +1074,7 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 			cfg.General.Tun.Enable = false
 		}
 	}); err != nil {
+		core.effective = nil
 		return nil, err
 	}
 	// hub.Parse reports success even when an inbound never came up: the TUN
@@ -965,8 +1083,10 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	// nothing was reading. LastTunConf only keeps enable set when the listener
 	// really started.
 	if tunFD >= 0 && !listener.LastTunConf.Enable {
+		core.effective = nil
 		return nil, errors.New("TUN listener failed to start, see the core log")
 	}
+	startDelaySession()
 	// The sampler measures from here on, so the app can report what this
 	// connection consumed and how it was split across nodes and groups.
 	startTrafficSampler()

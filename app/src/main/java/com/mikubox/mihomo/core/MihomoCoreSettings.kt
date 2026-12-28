@@ -64,6 +64,9 @@ object MihomoCoreSettings {
         )
         sessionMixedPort = if (dynamic) java.net.ServerSocket(0).use { it.localPort } else mixedPort(context)
     }
+    fun clearSessionMixedPort() {
+        sessionMixedPort = null
+    }
 
     fun unifiedDelay(context: Context): Boolean = prefs(context).getBoolean(KEY_UNIFIED_DELAY, false)
     fun setUnifiedDelay(context: Context, value: Boolean) = putBool(context, KEY_UNIFIED_DELAY, value)

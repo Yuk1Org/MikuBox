@@ -45,6 +45,7 @@ object TrafficController {
 
     @Volatile private var listener: Listener? = null
     @Volatile private var groupTagsProvider: (() -> Set<String>)? = null
+    @Volatile private var externalProfileTrafficOwner: Boolean = false
     @Volatile private var lastTickTime: Long = 0L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -56,6 +57,15 @@ object TrafficController {
 
     fun setGroupTagsProvider(provider: (() -> Set<String>)?) {
         this.groupTagsProvider = provider
+    }
+
+    /**
+     * When true, the host app's profile sync (e.g. MikuRayProfileSync) owns the
+     * running profile row's MMKV traffic totals, so TrafficController skips
+     * adding proxy-only deltas onto the same key every 3 seconds.
+     */
+    fun setExternalProfileTrafficOwner(external: Boolean) {
+        this.externalProfileTrafficOwner = external
     }
 
     fun start() {
@@ -82,6 +92,7 @@ object TrafficController {
             job?.cancel()
             job = null
             listener = null
+            externalProfileTrafficOwner = false
             lastTickTime = 0L
             active
         }
@@ -233,15 +244,25 @@ object TrafficController {
         }
 
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TRAFFIC_ENABLED) != true) return
-        val guid = MmkvManager.getSelectServer() ?: return
-        MmkvManager.addProfileTraffic(guid, totals.proxyUplink, totals.proxyDownlink)
+        val routingImpl = com.miku.ray.MikuRouting.impl
+        val guid = if (routingImpl != null) {
+            routingImpl.activeProfileId()?.takeIf { it.isNotBlank() } ?: return
+        } else {
+            MmkvManager.getSelectServer()?.takeIf { it.isNotBlank() } ?: return
+        }
+        val wroteProfileRow = !externalProfileTrafficOwner
+        if (wroteProfileRow) {
+            MmkvManager.addProfileTraffic(guid, totals.proxyUplink, totals.proxyDownlink)
+        }
 
         totals.memberTraffic.forEach { (memberGuid, bytes) ->
             MmkvManager.addProfileTraffic(memberGuid, bytes[0], bytes[1])
         }
 
-        getService()?.let { svc ->
-            MessageUtil.sendMsg2UI(svc, AppConfig.MSG_TRAFFIC_UPDATED, guid)
+        if (wroteProfileRow || totals.memberTraffic.isNotEmpty()) {
+            getService()?.let { svc ->
+                MessageUtil.sendMsg2UI(svc, AppConfig.MSG_TRAFFIC_UPDATED, guid)
+            }
         }
     }
 

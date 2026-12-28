@@ -127,8 +127,8 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
             text(key, CoreOverrides.extra(ctx, key), { true }) { CoreOverrides.setExtra(ctx, key, it) }
         }
 
-        text("hosts", CoreOverrides.extra(ctx, "hosts"), { it.isBlank() || runCatching { org.json.JSONObject(it) }.isSuccess }) { CoreOverrides.setExtra(ctx, "hosts", it) }
-        text("dns.nameserver-policy", CoreOverrides.extra(ctx, "dns.nameserver-policy"), { it.isBlank() || runCatching { org.json.JSONObject(it) }.isSuccess }) { CoreOverrides.setExtra(ctx, "dns.nameserver-policy", it) }
+        text("hosts", CoreOverrides.extra(ctx, "hosts"), { it.isBlank() || CoreOverrides.parseStringOrStringListMap(it) != null }) { CoreOverrides.setExtra(ctx, "hosts", it) }
+        text("dns.nameserver-policy", CoreOverrides.extra(ctx, "dns.nameserver-policy"), { it.isBlank() || CoreOverrides.parseStringOrStringListMap(it) != null }) { CoreOverrides.setExtra(ctx, "dns.nameserver-policy", it) }
         text("dns.fallback-filter.ipcidr", DnsOverrides.fallbackIpCidr(ctx), { runCatching { VpnRoutes.parse(it) }.isSuccess }) { DnsOverrides.setFallbackIpCidr(ctx, it) }
         triState("dns.fallback-filter.geoip", DnsOverrides.fallbackGeoIp(ctx)) { DnsOverrides.setFallbackGeoIp(ctx, it) }
         text("global-ua", CoreOverrides.extra(ctx, "global-ua"), { !it.contains('\n') && !it.contains('\r') }) { CoreOverrides.setExtra(ctx, "global-ua", it) }
@@ -145,7 +145,7 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         fragment.findPreference<ListPreference>("dns.enhanced-mode")?.apply {
             dialogMessage = getString(com.mikubox.mihomo.R.string.mihomo_dns_vpn_forced_hint)
         }
-        text("dns.fake-ip-range", DnsOverrides.fakeIpRange(ctx), { true }) { DnsOverrides.setFakeIpRange(ctx, it) }
+        text("dns.fake-ip-range", DnsOverrides.fakeIpRange(ctx), { it.isBlank() || VpnRoutes.isValidIpv4Cidr(it) }) { DnsOverrides.setFakeIpRange(ctx, it) }
         text("dns.fake-ip-filter", DnsOverrides.fakeIpFilter(ctx), { true }) { DnsOverrides.setFakeIpFilter(ctx, it) }
         triState("dns.ipv6", DnsOverrides.ipv6(ctx)) { DnsOverrides.setIpv6(ctx, it) }
         choice("mode", MihomoCoreSettings.ProxyMode.entries.map { it.name }, MihomoCoreSettings.ProxyMode.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, MihomoCoreSettings.mode(ctx).name) {
@@ -228,7 +228,12 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
         triState("tun.endpoint-independent-nat", CoreOverrides.endpointIndependentNat(ctx)) { CoreOverrides.setEndpointIndependentNat(ctx, it) }
         triState("tun.disable-icmp-forwarding", CoreOverrides.disableIcmpForwarding(ctx)) { CoreOverrides.setDisableIcmpForwarding(ctx, it) }
 
-        toggle("ipv6", MihomoCoreSettings.ipv6(ctx)) { MihomoCoreSettings.setIpv6(ctx, it) }
+        toggle("ipv6", MihomoCoreSettings.ipv6(ctx)) { enabled ->
+            MihomoCoreSettings.setIpv6(ctx, enabled)
+            if (CoreOverrides.extra(ctx, "vpn.ipv6-inbound").isBlank()) {
+                fragment.findPreference<SwitchPreferenceCompat>("vpn.ipv6-inbound")?.isChecked = enabled
+            }
+        }
         choice("tun.stack", MihomoCoreSettings.TunStack.entries.map { it.name }, MihomoCoreSettings.TunStack.entries.map { it.value ?: getString(R.string.mihomo_follow_profile) }, MihomoCoreSettings.tunStack(ctx).name) { MihomoCoreSettings.setTunStack(ctx, MihomoCoreSettings.TunStack.valueOf(it)) }
         toggle(com.miku.ray.AppConfig.PREF_KEEP_AWAKE, AndroidVpnSettings.keepAwake(ctx)) {
             AndroidVpnSettings.setKeepAwake(ctx, it)

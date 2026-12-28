@@ -125,7 +125,14 @@ object DnsOverrides {
      * so a profile's own values stay in charge of everything else.
      */
     fun json(context: Context): JSONObject = JSONObject().apply {
-        CoreOverrides.extra(context, "dns.nameserver-policy").takeIf(String::isNotBlank)?.let { put("nameserver-policy", JSONObject(it)) }
+        CoreOverrides.extra(context, "dns.nameserver-policy").takeIf(String::isNotBlank)?.let { raw ->
+            val parsed = CoreOverrides.parseStringOrStringListMap(raw)
+            if (parsed != null) {
+                put("nameserver-policy", parsed)
+            } else {
+                com.miku.ray.util.LogUtil.w(message = "Ignoring malformed extra.dns.nameserver-policy override")
+            }
+        }
 
         enhancedMode(context).value?.let { put("enhanced-mode", it) }
         cacheAlgorithm(context).value?.let { put("cache-algorithm", it) }
@@ -171,7 +178,7 @@ object DnsOverrides {
 
     /** Entries of a list option, split on newlines and commas. */
     private fun String.toList(): JSONArray {
-        val entries = split('\n', ',', ' ', '\t')
+        val entries = split('\n', ',')
             .map(String::trim)
             .filter(String::isNotEmpty)
         return JSONArray().also { array -> entries.forEach(array::put) }

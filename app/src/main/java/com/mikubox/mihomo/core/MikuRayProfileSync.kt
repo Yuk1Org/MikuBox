@@ -103,7 +103,7 @@ object MikuRayProfileSync {
      * an absolute value written from a second accounting would fight it.
      */
     fun refreshRowDetails(context: Context) {
-        val selected = MihomoProfileStore.selected(context)?.id ?: return
+        val active = MikuRayRoutingMode.activeProfileId()?.takeIf { it.isNotBlank() } ?: return
         if (!com.miku.ray.MikuCoreBridge.isRunning()) return
         // Follow the endpoint the home card uses (pref_delay_test_url) when the
         // user set one, else the app's own default — see [MihomoCoreSettings.testUrl].
@@ -120,9 +120,9 @@ object MikuRayProfileSync {
                 com.miku.ray.MikuCoreBridge.isRunning() &&
                 com.miku.ray.MikuCoreBridge.connectionRevision() == connectionRevision &&
                 com.miku.ray.MikuCoreBridge.routingRevision() == routingRevision &&
-                MihomoProfileStore.selected(context)?.id == selected
+                MikuRayRoutingMode.activeProfileId() == active
             ) {
-                MmkvManager.encodeServerTestDelayMillis(selected, delay)
+                MmkvManager.encodeServerTestDelayMillis(active, delay)
                 // The row was bound before the number existed, so the list has to
                 // be told to read it again.
                 SettingsChangeManager.makeRefreshDisplayPrefs()
@@ -140,15 +140,18 @@ object MikuRayProfileSync {
      * listen for.
      */
     fun refreshRowTraffic(context: Context) {
-        val selected = MihomoProfileStore.selected(context)?.id ?: return
-        val totals = MihomoTrafficStore.liveTotals(context, selected)
-        if (totals.upload == 0L && totals.download == 0L) return
-        MmkvManager.encodeServerTraffic(selected, totals.upload, totals.download)
+        val active = MikuRayRoutingMode.activeProfileId()?.takeIf { it.isNotBlank() } ?: return
+        val totals = MihomoTrafficStore.liveTotals(context, active)
+        val existing = MmkvManager.decodeServerAffiliationInfo(active)
+        val prevUp = existing?.uplinkTotal ?: 0L
+        val prevDown = existing?.downlinkTotal ?: 0L
+        if (prevUp == totals.upload && prevDown == totals.download) return
+        MmkvManager.encodeServerTraffic(active, totals.upload, totals.download)
         runCatching {
             com.miku.ray.util.MessageUtil.sendMsg2UI(
                 context,
                 com.miku.ray.AppConfig.MSG_TRAFFIC_UPDATED,
-                selected,
+                active,
             )
         }
     }

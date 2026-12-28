@@ -23,7 +23,7 @@ object ProfileRouting {
 
     internal fun filter(config: String, enabled: Boolean, disabled: Set<String>): String {
         if (enabled && disabled.isEmpty()) return config
-        val document = ConfigDocument.parse(config)
+        val document = ConfigDocument.parse(config, allowDuplicateKeys = true)
         val rules = ConfigDocument.rules(document)
         // Removing rules preserves order; unmatched traffic follows an explicit DIRECT fallback.
         val kept = if (enabled) rules.filter { ConfigDocument.policy(it) !in disabled } else emptyList()

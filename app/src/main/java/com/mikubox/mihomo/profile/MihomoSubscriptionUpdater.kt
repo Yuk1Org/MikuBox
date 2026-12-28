@@ -101,19 +101,21 @@ object MihomoSubscriptionUpdater {
      * or a test) simply gets no schedule; the next change schedules it again.
      */
     fun reconfigure(context: Context) {
-        runCatching {
-            val manager = WorkManager.getInstance(context)
-            val profiles = MihomoProfileStore.profiles(context).filter { it.isSubscription && it.updateIntervalMinutes > 0 }
-            if (profiles.isEmpty()) {
-                manager.cancelUniqueWork(WORK_NAME)
-                return
-            }
+        synchronized(MihomoProfileStore) {
+            runCatching {
+                val manager = WorkManager.getInstance(context)
+                val profiles = MihomoProfileStore.profiles(context).filter { it.isSubscription && it.updateIntervalMinutes > 0 }
+                if (profiles.isEmpty()) {
+                    manager.cancelUniqueWork(WORK_NAME)
+                    return
+                }
 
-            val interval = profiles.minOf { it.updateIntervalMinutes.coerceAtLeast(15) }
-            val request = PeriodicWorkRequestBuilder<UpdateWorker>(interval, TimeUnit.MINUTES).build()
-            manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
-        }.onFailure { error ->
-            LogUtil.w(message = "subscription updates not scheduled: ${error.message}")
+                val interval = profiles.minOf { it.updateIntervalMinutes.coerceAtLeast(15) }
+                val request = PeriodicWorkRequestBuilder<UpdateWorker>(interval, TimeUnit.MINUTES).build()
+                manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+            }.onFailure { error ->
+                LogUtil.w(message = "subscription updates not scheduled: ${error.message}")
+            }
         }
     }
 
@@ -186,6 +188,7 @@ object MihomoSubscriptionUpdater {
             ).load<Any>(config) as? Map<*, *>
         }.getOrNull() ?: return emptyList()
         val proxies = root["proxies"] as? List<*> ?: return emptyList()
+        require(proxies.all { it is Map<*, *> }) { "Subscription proxies entries must be mappings" }
         return proxies.mapNotNull { entry ->
             (entry as? Map<*, *>)?.get("name")?.toString()?.trim()?.takeIf(String::isNotEmpty)
         }
@@ -307,8 +310,10 @@ object MihomoSubscriptionUpdater {
                 // ongoing notification has to leave even when some fail.
                 profiles.forEach { profile ->
                     if (blockedWhileDisconnected(profile)) return@forEach
+                    val intervalMs = profile.updateIntervalMinutes.coerceAtLeast(15) * 60_000L
+                    val graceMs = minOf(60_000L, intervalMs / 10)
                     val age = System.currentTimeMillis() - profile.updatedAtMillis
-                    if (age < profile.updateIntervalMinutes.coerceAtLeast(15) * 60_000L) return@forEach
+                    if (age < intervalMs - graceMs) return@forEach
                     attempted = true
                     if (canPostNotifications(applicationContext)) {
                         // The grant can be pulled while the worker waits; a
@@ -326,6 +331,9 @@ object MihomoSubscriptionUpdater {
                         }
                     }
                     runCatching { update(applicationContext, profile) }.onSuccess { updated = true }
+                }
+                if (updated) {
+                    runCatching { com.mikubox.mihomo.core.MikuRayProfileSync.sync(applicationContext) }
                 }
                 return if (!attempted || updated) Result.success() else Result.retry()
             } finally {

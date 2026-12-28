@@ -5,13 +5,22 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONObject
 import com.mikubox.mihomo.R
-import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 /** Converts the common non-UI subscription formats used by UwU into Mihomo YAML. */
 object MihomoSubscriptionDecoder {
 
     private const val PROXY_GROUP = "PROXY"
+    private val RESERVED_PROXY_NAMES = setOf(
+        PROXY_GROUP,
+        "DIRECT",
+        "REJECT",
+        "REJECT-DROP",
+        "COMPATIBLE",
+        "PASS",
+        "PASS-RULE",
+        "GLOBAL",
+    )
 
     /**
      * Converts [source] into a Mihomo configuration.
@@ -117,7 +126,7 @@ object MihomoSubscriptionDecoder {
             val userInfo = if (plainUserInfo.contains(':')) {
                 plainUserInfo
             } else {
-                base64(main.substringBeforeLast('@')) ?: plainUserInfo
+                base64(plainUserInfo) ?: plainUserInfo
             }
             "$userInfo@${main.substringAfterLast('@')}"
         } else {
@@ -182,7 +191,6 @@ object MihomoSubscriptionDecoder {
         val port = tokens[tokens.size - 5].trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
         val host = tokens.subList(0, tokens.size - 5).joinToString(":").removeSurrounding("[", "]")
         if (host.isBlank()) return null
-        val params = Uri.parse("https://x/?$rawQuery")
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = port.toString())
@@ -190,10 +198,10 @@ object MihomoSubscriptionDecoder {
             set("password", value = base64(passwordB64) ?: "")
             set("protocol", value = protocol)
             set("obfs", value = obfs)
-            setIfNotBlank("obfs-param", value = params.getQueryParameter("obfsparam")?.let(::base64))
-            setIfNotBlank("protocol-param", value = params.getQueryParameter("protoparam")?.let(::base64))
+            setIfNotBlank("obfs-param", value = queryParam(rawQuery, "obfsparam")?.let(::base64))
+            setIfNotBlank("protocol-param", value = queryParam(rawQuery, "protoparam")?.let(::base64))
         }
-        return ProxyYaml(name(base64(params.getQueryParameter("remarks") ?: "") ?: "", host), "ssr", entries.build())
+        return ProxyYaml(name(base64(queryParam(rawQuery, "remarks") ?: "") ?: "", host), "ssr", entries.build())
     }
 
     private fun vmess(link: String): ProxyYaml? {
@@ -248,26 +256,26 @@ object MihomoSubscriptionDecoder {
 
     private fun trojan(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val password = Uri.decode(uri.userInfo ?: return null)
+        val password = decodedUserInfo(uri) ?: return null
         val (host, parsedPort) = parseHostPort(uri) ?: return null
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = (parsedPort ?: 443).toString())
             set("password", value = password)
             set("skip-cert-verify", value = (allowInsecureFlag(uri) == true).toString())
-            val sni = uri.getQueryParameter("sni")?.takeIf { it.isNotBlank() }
-                ?: uri.getQueryParameter("peer")?.takeIf { it.isNotBlank() }
+            val sni = rawQueryParam(uri, "sni")?.takeIf { it.isNotBlank() }
+                ?: rawQueryParam(uri, "peer")?.takeIf { it.isNotBlank() }
             setIfNotBlank("sni", value = sni)
-            setIfNotBlank("client-fingerprint", value = uri.getQueryParameter("fp"))
-            splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+            setIfNotBlank("client-fingerprint", value = rawQueryParam(uri, "fp"))
+            splitCsv(rawQueryParam(uri, "alpn")).takeIf { it.isNotEmpty() }
                 ?.let { set("alpn", value = it) }
-            val network = uri.getQueryParameter("type")?.trim()?.takeIf { it.isNotBlank() }
+            val network = rawQueryParam(uri, "type")?.trim()?.takeIf { it.isNotBlank() }
             if (network != null && network.lowercase() in TROJAN_TRANSPORTS) {
                 applyTransport(
                     network = network,
-                    path = uri.getQueryParameter("path")?.takeIf { it.isNotBlank() },
-                    host = uri.getQueryParameter("host")?.takeIf { it.isNotBlank() },
-                    serviceName = uri.getQueryParameter("serviceName")?.takeIf { it.isNotBlank() },
+                    path = rawQueryParam(uri, "path")?.takeIf { it.isNotBlank() },
+                    host = rawQueryParam(uri, "host")?.takeIf { it.isNotBlank() },
+                    serviceName = rawQueryParam(uri, "serviceName")?.takeIf { it.isNotBlank() },
                     headerType = null,
                     mode = null,
                     entries = this,
@@ -280,37 +288,37 @@ object MihomoSubscriptionDecoder {
 
     private fun standardV2ray(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val uuid = Uri.decode(uri.userInfo ?: return null)
+        val uuid = decodedUserInfo(uri) ?: return null
         val (host, parsedPort) = parseHostPort(uri) ?: return null
-        val security = uri.getQueryParameter("security")?.trim()
+        val security = rawQueryParam(uri, "security")?.trim()
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = (parsedPort ?: 443).toString())
             set("uuid", value = uuid)
             set("udp", value = "true")
             // xtls-rprx-vision flow (vless), TLS/Reality security.
-            setIfNotBlank("flow", value = uri.getQueryParameter("flow"))
+            setIfNotBlank("flow", value = rawQueryParam(uri, "flow"))
             if (!security.isNullOrBlank() && !security.equals("none", true)) set("tls", value = "true")
-            setIfNotBlank("servername", value = uri.getQueryParameter("sni"))
-            setIfNotBlank("client-fingerprint", value = uri.getQueryParameter("fp"))
-            splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+            setIfNotBlank("servername", value = rawQueryParam(uri, "sni"))
+            setIfNotBlank("client-fingerprint", value = rawQueryParam(uri, "fp"))
+            splitCsv(rawQueryParam(uri, "alpn")).takeIf { it.isNotEmpty() }
                 ?.let { set("alpn", value = it) }
             allowInsecureFlag(uri)?.let { set("skip-cert-verify", value = it.toString()) }
             if (security.equals("reality", true)) {
-                setIfNotBlank("reality-opts", "public-key", value = uri.getQueryParameter("pbk"))
-                setIfNotBlank("reality-opts", "short-id", value = uri.getQueryParameter("sid"))
-                setIfNotBlank("reality-opts", "spider-x", value = uri.getQueryParameter("spx"))
+                setIfNotBlank("reality-opts", "public-key", value = rawQueryParam(uri, "pbk"))
+                setIfNotBlank("reality-opts", "short-id", value = rawQueryParam(uri, "sid"))
+                setIfNotBlank("reality-opts", "spider-x", value = rawQueryParam(uri, "spx"))
             }
-            val network = uri.getQueryParameter("type")?.takeIf { it.isNotBlank() } ?: "tcp"
+            val network = rawQueryParam(uri, "type")?.takeIf { it.isNotBlank() } ?: "tcp"
             applyTransport(
                 network = network,
-                path = uri.getQueryParameter("path")?.takeIf { it.isNotBlank() },
-                host = uri.getQueryParameter("host")?.takeIf { it.isNotBlank() },
-                serviceName = uri.getQueryParameter("serviceName")?.takeIf { it.isNotBlank() },
-                headerType = uri.getQueryParameter("headerType")?.takeIf { it.isNotBlank() },
-                mode = uri.getQueryParameter("mode")?.takeIf { it.isNotBlank() },
+                path = rawQueryParam(uri, "path")?.takeIf { it.isNotBlank() },
+                host = rawQueryParam(uri, "host")?.takeIf { it.isNotBlank() },
+                serviceName = rawQueryParam(uri, "serviceName")?.takeIf { it.isNotBlank() },
+                headerType = rawQueryParam(uri, "headerType")?.takeIf { it.isNotBlank() },
+                mode = rawQueryParam(uri, "mode")?.takeIf { it.isNotBlank() },
                 entries = this,
-                seed = uri.getQueryParameter("seed")?.takeIf { it.isNotBlank() },
+                seed = rawQueryParam(uri, "seed")?.takeIf { it.isNotBlank() },
                 allowMkcp = false,
             )
         }
@@ -388,39 +396,39 @@ object MihomoSubscriptionDecoder {
     private fun hysteriaCommon(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val (host, parsedPort) = parseHostPort(uri) ?: return null
-        val auth = Uri.decode(uri.userInfo ?: uri.getQueryParameter("auth") ?: "")
+        val auth = decodedUserInfo(uri) ?: rawQueryParam(uri, "auth") ?: ""
         val authKey = if (type == "hysteria") "auth-str" else "password"
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = (parsedPort ?: 443).toString())
             setIfNotBlank(authKey, value = auth)
             val sni = if (type == "hysteria") {
-                uri.getQueryParameter("sni")?.takeIf { it.isNotBlank() }
-                    ?: uri.getQueryParameter("peer")?.takeIf { it.isNotBlank() }
+                rawQueryParam(uri, "sni")?.takeIf { it.isNotBlank() }
+                    ?: rawQueryParam(uri, "peer")?.takeIf { it.isNotBlank() }
             } else {
-                uri.getQueryParameter("sni")
+                rawQueryParam(uri, "sni")
             }
             setIfNotBlank("sni", value = sni)
             set("skip-cert-verify", value = (allowInsecureFlag(uri) == true).toString())
             if (type == "hysteria2") {
-                setIfNotBlank("obfs", value = uri.getQueryParameter("obfs")?.takeUnless { it.equals("none", true) })
-                setIfNotBlank("obfs-password", value = uri.getQueryParameter("obfs-password"))
-                setIfNotBlank("ports", value = uri.getQueryParameter("mport"))
-                setIfNotBlank("hop-interval", value = uri.getQueryParameter("hop-interval")?.trim())
-                setIfNotBlank("up", value = (uri.getQueryParameter("up") ?: uri.getQueryParameter("upmbps"))?.trim())
-                setIfNotBlank("down", value = (uri.getQueryParameter("down") ?: uri.getQueryParameter("downmbps"))?.trim())
-                setIfNotBlank("fingerprint", value = uri.getQueryParameter("pinSHA256"))
-                splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+                setIfNotBlank("obfs", value = rawQueryParam(uri, "obfs")?.takeUnless { it.equals("none", true) })
+                setIfNotBlank("obfs-password", value = rawQueryParam(uri, "obfs-password"))
+                setIfNotBlank("ports", value = rawQueryParam(uri, "mport"))
+                setIfNotBlank("hop-interval", value = rawQueryParam(uri, "hop-interval")?.trim())
+                setIfNotBlank("up", value = (rawQueryParam(uri, "up") ?: rawQueryParam(uri, "upmbps"))?.trim())
+                setIfNotBlank("down", value = (rawQueryParam(uri, "down") ?: rawQueryParam(uri, "downmbps"))?.trim())
+                setIfNotBlank("fingerprint", value = rawQueryParam(uri, "pinSHA256"))
+                splitCsv(rawQueryParam(uri, "alpn")).takeIf { it.isNotEmpty() }
                     ?.let { set("alpn", value = it) }
             } else {
-                setIfNotBlank("up", value = uri.getQueryParameter("upmbps") ?: uri.getQueryParameter("up"))
-                setIfNotBlank("down", value = uri.getQueryParameter("downmbps") ?: uri.getQueryParameter("down"))
-                setIfNotBlank("protocol", value = uri.getQueryParameter("protocol"))
-                val obfsParam = uri.getQueryParameter("obfsParam")?.takeIf { it.isNotBlank() }
-                val obfsMode = uri.getQueryParameter("obfs")?.takeIf { it.isNotBlank() }
+                setIfNotBlank("up", value = rawQueryParam(uri, "upmbps") ?: rawQueryParam(uri, "up"))
+                setIfNotBlank("down", value = rawQueryParam(uri, "downmbps") ?: rawQueryParam(uri, "down"))
+                setIfNotBlank("protocol", value = rawQueryParam(uri, "protocol"))
+                val obfsParam = rawQueryParam(uri, "obfsParam")?.takeIf { it.isNotBlank() }
+                val obfsMode = rawQueryParam(uri, "obfs")?.takeIf { it.isNotBlank() }
                 val obfs = obfsParam ?: obfsMode?.takeIf { !it.equals("xplus", true) }
                 setIfNotBlank("obfs", value = obfs)
-                splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+                splitCsv(rawQueryParam(uri, "alpn")).takeIf { it.isNotEmpty() }
                     ?.let { set("alpn", value = it) }
             }
         }
@@ -438,20 +446,25 @@ object MihomoSubscriptionDecoder {
         val uri = Uri.parse(link)
         val (host, parsedPort) = parseHostPort(uri) ?: return null
         val port = parsedPort ?: return null
-        val userInfo = Uri.decode(uri.userInfo ?: return null)
-        val password = userInfo.substringAfter(':', userInfo)
+        val rawUserInfo = uri.encodedUserInfo ?: return null
+        val colon = rawUserInfo.indexOf(':')
+        val password = if (colon >= 0) {
+            Uri.decode(rawUserInfo.substring(colon + 1))
+        } else {
+            Uri.decode(rawUserInfo)
+        }
         if (password.isBlank()) return null
-        val clientFp = uri.getQueryParameter("fp")?.takeIf { it.isNotBlank() }
-            ?: uri.getQueryParameter("fingerprint")?.takeIf { it.isNotBlank() }
+        val clientFp = rawQueryParam(uri, "fp")?.takeIf { it.isNotBlank() }
+            ?: rawQueryParam(uri, "fingerprint")?.takeIf { it.isNotBlank() }
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = port.toString())
             set("password", value = password)
-            setIfNotBlank("sni", value = uri.getQueryParameter("sni"))
+            setIfNotBlank("sni", value = rawQueryParam(uri, "sni"))
             setIfNotBlank("client-fingerprint", value = clientFp)
             set("skip-cert-verify", value = (allowInsecureFlag(uri) == true).toString())
             set("udp", value = "true")
-            splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+            splitCsv(rawQueryParam(uri, "alpn")).takeIf { it.isNotEmpty() }
                 ?.let { set("alpn", value = it) }
         }
         return ProxyYaml(name(uri.fragment, host), "anytls", entries.build())
@@ -460,21 +473,22 @@ object MihomoSubscriptionDecoder {
     private fun tuic(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val (host, parsedPort) = parseHostPort(uri) ?: return null
-        val userInfo = Uri.decode(uri.userInfo ?: return null)
-        val uuid = userInfo.substringBefore(':')
-        val password = userInfo.substringAfter(':', "")
+        val rawUserInfo = uri.encodedUserInfo ?: return null
+        val colon = rawUserInfo.indexOf(':')
+        val uuid = Uri.decode(if (colon >= 0) rawUserInfo.substring(0, colon) else rawUserInfo)
+        val password = if (colon >= 0) Uri.decode(rawUserInfo.substring(colon + 1)) else ""
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = (parsedPort ?: 443).toString())
             setIfNotBlank("uuid", value = uuid)
             setIfNotBlank("password", value = password)
-            setIfNotBlank("sni", value = uri.getQueryParameter("sni"))
+            setIfNotBlank("sni", value = rawQueryParam(uri, "sni"))
             set("skip-cert-verify", value = (allowInsecureFlag(uri) == true).toString())
-            setIfNotBlank("congestion-controller", value = uri.getQueryParameter("congestion_control"))
-            setIfNotBlank("udp-relay-mode", value = uri.getQueryParameter("udp_relay_mode"))
-            parseOptionalFlag(uri.getQueryParameter("disable_sni"))
+            setIfNotBlank("congestion-controller", value = rawQueryParam(uri, "congestion_control"))
+            setIfNotBlank("udp-relay-mode", value = rawQueryParam(uri, "udp_relay_mode"))
+            parseOptionalFlag(rawQueryParam(uri, "disable_sni"))
                 ?.let { set("disable-sni", value = it.toString()) }
-            splitCsv(uri.getQueryParameter("alpn")).takeIf { it.isNotEmpty() }
+            splitCsv(rawQueryParam(uri, "alpn")).takeIf { it.isNotEmpty() }
                 ?.let { set("alpn", value = it) }
         }
         return ProxyYaml(name(uri.fragment, host), "tuic", entries.build())
@@ -493,14 +507,14 @@ object MihomoSubscriptionDecoder {
         val uri = Uri.parse(link)
         val (host, parsedPort) = parseHostPort(uri) ?: return null
         val port = parsedPort ?: return null
-        val privateKey = Uri.decode(uri.userInfo ?: return null).takeIf { it.isNotBlank() } ?: return null
-        val publicKey = uri.getQueryParameter("publickey")?.takeIf { it.isNotBlank() } ?: return null
-        val addresses = (uri.getQueryParameter("address") ?: "172.16.0.2/32")
+        val privateKey = decodedUserInfo(uri)?.takeIf { it.isNotBlank() } ?: return null
+        val publicKey = rawQueryParam(uri, "publickey")?.takeIf { it.isNotBlank() } ?: return null
+        val addresses = (rawQueryParam(uri, "address") ?: "172.16.0.2/32")
             .split(',').map(String::trim).filter(String::isNotEmpty)
         val ipv4 = addresses.firstOrNull { !it.contains(':') }
         val ipv6 = addresses.firstOrNull { it.contains(':') }
         if (ipv4 == null && ipv6 == null) return null
-        val reserved = uri.getQueryParameter("reserved")?.split(',')?.map { it.trim().toIntOrNull() }
+        val reserved = rawQueryParam(uri, "reserved")?.split(',')?.map { it.trim().toIntOrNull() }
             ?.takeIf { parts -> parts.size == 3 && parts.all { it != null && it in 0..255 } }
             ?.filterNotNull()
             ?.takeIf { parts -> parts.any { it != 0 } }
@@ -511,8 +525,8 @@ object MihomoSubscriptionDecoder {
             set("public-key", value = publicKey)
             ipv4?.let { set("ip", value = it) }
             ipv6?.let { set("ipv6", value = it) }
-            setIfNotBlank("pre-shared-key", value = uri.getQueryParameter("presharedkey"))
-            uri.getQueryParameter("mtu")?.trim()?.toIntOrNull()?.let { set("mtu", value = it.toString()) }
+            setIfNotBlank("pre-shared-key", value = rawQueryParam(uri, "presharedkey"))
+            rawQueryParam(uri, "mtu")?.trim()?.toIntOrNull()?.let { set("mtu", value = it.toString()) }
             reserved?.let { set("reserved", value = it.joinToString(",", "[", "]")) }
             set("udp", value = "true")
         }
@@ -522,11 +536,25 @@ object MihomoSubscriptionDecoder {
     private fun basicProxy(link: String, type: String, tls: Boolean = false): ProxyYaml? {
         val uri = Uri.parse(link)
         val (host, parsedPort) = parseHostPort(uri) ?: return null
-        var userInfo = Uri.decode(uri.userInfo ?: "")
-        // The app's own share encoder writes base64("user:pass") as the userinfo
-        // (SocksFmt.toUri), as v2rayN does; plain "user:pass" has its colon.
-        if (userInfo.isNotBlank() && !userInfo.contains(':')) {
-            base64(userInfo)?.takeIf { it.contains(':') }?.let { userInfo = it }
+        val rawUserInfo = uri.encodedUserInfo.orEmpty()
+        // Split on ':' before percent-decoding so '%3A' inside a username stays part of
+        // the username instead of becoming a delimiter; base64("user:pass") written by
+        // SocksFmt.toUri has no literal ':'.
+        val (username, password) = when {
+            rawUserInfo.isBlank() -> "" to ""
+            rawUserInfo.contains(':') -> {
+                val colon = rawUserInfo.indexOf(':')
+                Uri.decode(rawUserInfo.substring(0, colon)) to Uri.decode(rawUserInfo.substring(colon + 1))
+            }
+            else -> {
+                val decoded = Uri.decode(rawUserInfo)
+                val creds = if (!decoded.contains(':')) {
+                    base64(decoded)?.takeIf { it.contains(':') } ?: decoded
+                } else {
+                    decoded
+                }
+                creds.substringBefore(':', "") to creds.substringAfter(':', "")
+            }
         }
         val defaultPort = when (type) {
             "socks5" -> 1080
@@ -537,8 +565,8 @@ object MihomoSubscriptionDecoder {
         val entries = ProxyEntries().apply {
             set("server", value = host)
             set("port", value = (parsedPort ?: defaultPort).toString())
-            setIfNotBlank("username", value = userInfo.substringBefore(':', ""))
-            setIfNotBlank("password", value = userInfo.substringAfter(':', ""))
+            setIfNotBlank("username", value = username)
+            setIfNotBlank("password", value = password)
             if (tls) set("tls", value = "true")
         }
         return ProxyYaml(name(uri.fragment, host), type, entries.build())
@@ -564,8 +592,15 @@ object MihomoSubscriptionDecoder {
             }
             host to port
         } else {
-            val host = uri.host?.removeSurrounding("[", "]")?.takeIf { it.isNotBlank() } ?: return null
-            val port = uri.port.takeIf { it in 1..65535 }
+            val colon = hostPort.indexOf(':')
+            val (rawHost, port) = if (colon >= 0) {
+                val portText = hostPort.substring(colon + 1)
+                val parsedPort = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                hostPort.substring(0, colon) to parsedPort
+            } else {
+                hostPort to null
+            }
+            val host = Uri.decode(rawHost).removeSurrounding("[", "]").takeIf { it.isNotBlank() } ?: return null
             host to port
         }
     }
@@ -582,6 +617,12 @@ object MihomoSubscriptionDecoder {
 
     private fun base64(value: String): String? =
         decodeBase64Bytes(value)?.toString(StandardCharsets.UTF_8)
+
+    private fun decodedUserInfo(uri: Uri): String? =
+        uri.encodedUserInfo?.let { Uri.decode(it) }
+
+    private fun rawQueryParam(uri: Uri, key: String): String? =
+        queryParam(uri.encodedQuery.orEmpty(), key)
 
     private fun queryParam(rawQuery: String, key: String): String? {
         if (rawQuery.isBlank()) return null
@@ -606,7 +647,7 @@ object MihomoSubscriptionDecoder {
 
     private fun allowInsecureFlag(uri: Uri): Boolean? {
         val keys = listOf("insecure", "allowInsecure", "allow_insecure")
-        val values = keys.mapNotNull { uri.getQueryParameter(it) }
+        val values = keys.mapNotNull { rawQueryParam(uri, it) }
         return when {
             values.any { parseOptionalFlag(it) == true } -> true
             values.any { parseOptionalFlag(it) == false } -> false
@@ -624,12 +665,12 @@ object MihomoSubscriptionDecoder {
 
     private fun decodeFragment(raw: String): String? =
         raw.trim().takeIf { it.isNotEmpty() }
-            ?.let { runCatching { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }.getOrDefault(it) }
+            ?.let { runCatching { Uri.decode(it) }.getOrDefault(it) }
 
-    /** Mihomo rejects duplicate proxy names, so repeated nodes get a suffix. */
+    /** Mihomo rejects duplicate and built-in proxy names, so collisions get a suffix. */
     private fun List<ProxyYaml>.dedupeNames(): List<ProxyYaml> {
         val counts = HashMap<String, Int>()
-        val used = HashSet<String>()
+        val used = HashSet<String>(RESERVED_PROXY_NAMES)
         return map { proxy ->
             var seen = counts.merge(proxy.name, 1, Int::plus) ?: 1
             var candidate = if (seen == 1) proxy.name else "${proxy.name} $seen"

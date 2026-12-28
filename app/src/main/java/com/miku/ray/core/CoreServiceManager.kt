@@ -168,7 +168,8 @@ object CoreServiceManager {
      * start replaces it so an old round cannot answer for the new tunnel.
      */
     @Volatile private var probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var receiverRegistered = false
+    private val receiverLock = Any()
+    private var registeredService: Service? = null
 
     /**
      * Answers the messages the vendored screens send to whoever runs the tunnel.
@@ -256,33 +257,43 @@ object CoreServiceManager {
      * connection it asked for, because nothing else reports a failed start.
      */
     fun announceStartFailure(service: Service, message: String) {
+        unregisterControlReceiver(service)
         MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
-        runCatching { service.stopSelf() }
     }
 
     private fun registerControlReceiver(service: Service) {
-        if (receiverRegistered) return
-        runCatching {
-            ContextCompat.registerReceiver(
-                service,
-                controlReceiver,
-                IntentFilter(AppConfig.BROADCAST_ACTION_SERVICE),
-                // Same-app delivery only: the senders are sendMsg2Service, the
-                // notification's stop button and the widget — all in this
-                // package. receiverFlags() returns RECEIVER_EXPORTED on API
-                // 33+, which let any third-party app broadcast MSG_STATE_STOP
-                // (key=4) and silently tear the tunnel down.
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-            receiverRegistered = true
-        }.onFailure { LogUtil.e(AppConfig.TAG, "failed to register the control receiver", it) }
+        synchronized(receiverLock) {
+            val previous = registeredService
+            if (previous === service) return
+            if (previous != null) {
+                runCatching { previous.unregisterReceiver(controlReceiver) }
+                    .onFailure { LogUtil.e(AppConfig.TAG, "failed to unregister the control receiver", it) }
+                registeredService = null
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    service,
+                    controlReceiver,
+                    IntentFilter(AppConfig.BROADCAST_ACTION_SERVICE),
+                    // Same-app delivery only: the senders are sendMsg2Service, the
+                    // notification's stop button and the widget — all in this
+                    // package. receiverFlags() returns RECEIVER_EXPORTED on API
+                    // 33+, which let any third-party app broadcast MSG_STATE_STOP
+                    // (key=4) and silently tear the tunnel down.
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                registeredService = service
+            }.onFailure { LogUtil.e(AppConfig.TAG, "failed to register the control receiver", it) }
+        }
     }
 
-    private fun unregisterControlReceiver(service: Service) {
-        if (!receiverRegistered) return
-        runCatching { service.unregisterReceiver(controlReceiver) }
-            .onFailure { LogUtil.e(AppConfig.TAG, "failed to unregister the control receiver", it) }
-        receiverRegistered = false
+    fun unregisterControlReceiver(service: Service) {
+        synchronized(receiverLock) {
+            if (registeredService !== service) return
+            runCatching { service.unregisterReceiver(controlReceiver) }
+                .onFailure { LogUtil.e(AppConfig.TAG, "failed to unregister the control receiver", it) }
+            registeredService = null
+        }
     }
 
     /**

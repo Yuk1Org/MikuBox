@@ -41,7 +41,17 @@ object AndroidVpnSettings {
      * apps are told to ask. An empty setting keeps the tunnel's own address.
      */
     fun tunDnsServers(context: Context): List<String> =
-        SettingsManager.getVpnDnsServers().filter { Utils.isPureIpAddress(it) }
+        SettingsManager.getVpnDnsServers()
+            .map { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("[") && trimmed.endsWith("]") && ':' in trimmed) {
+                    trimmed.substring(1, trimmed.length - 1)
+                } else {
+                    trimmed
+                }
+            }
+            .filter { '[' !in it && ']' !in it && Utils.isPureIpAddress(it) }
+            .distinct()
 
     /**
      * `pref_vpn_bypass_lan` — "0" routes the LAN through the tunnel, anything else

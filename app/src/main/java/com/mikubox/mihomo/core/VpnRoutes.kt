@@ -12,27 +12,76 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
 object VpnRoutes {
     fun custom(context: Context): String = context.getSharedPreferences("miku_android_routes", 0).getString("addresses", "").orEmpty()
     fun setCustom(context: Context, value: String) { context.getSharedPreferences("miku_android_routes", 0).edit().putString("addresses", value).apply() }
-    fun parse(value: String): List<String> = value.split(Regex("[\\s,]+" )).filter(String::isNotBlank).onEach { cidr ->
-        val ip = cidr.substringBefore('/')
-        require('/' in cidr && Utils.isPureIpAddress(ip)) { "Invalid route: $cidr" }
-        val prefix = cidr.substringAfter('/').toIntOrNull()
-        require(prefix != null && prefix in 0..(if (':' in ip) 128 else 32)) { "Invalid route: $cidr" }
+
+    private fun parseEntry(cidr: String, maskHostBits: Boolean): String {
+        val slash = cidr.indexOf('/')
+        require(slash > 0 && slash == cidr.lastIndexOf('/')) { "Invalid route: $cidr" }
+        val ip = cidr.substring(0, slash)
+        require('[' !in ip && ']' !in ip && Utils.isPureIpAddress(ip)) { "Invalid route: $cidr" }
         val bytes = java.net.InetAddress.getByName(ip).address
-        for (bit in prefix until bytes.size * 8) require((bytes[bit / 8].toInt() and (1 shl (7 - bit % 8))) == 0) { "Route must use a network address: $cidr" }
+        val maxPrefix = bytes.size * 8
+        require((bytes.size == 16) == (':' in ip)) { "Invalid route: $cidr" }
+        val prefix = cidr.substring(slash + 1).toIntOrNull()
+        require(prefix != null && prefix in 0..maxPrefix) { "Invalid route: $cidr" }
+        if (maskHostBits) {
+            val masked = bytes.copyOf()
+            for (bit in prefix until maxPrefix) {
+                masked[bit / 8] = (masked[bit / 8].toInt() and (1 shl (7 - bit % 8)).inv()).toByte()
+            }
+            val normalizedIp = java.net.InetAddress.getByAddress(masked).hostAddress
+                ?: throw IllegalArgumentException("Invalid route: $cidr")
+            return "$normalizedIp/$prefix"
+        }
+        for (bit in prefix until maxPrefix) {
+            require((bytes[bit / 8].toInt() and (1 shl (7 - bit % 8))) == 0) { "Route must use a network address: $cidr" }
+        }
+        return cidr
     }
+
+    internal fun isValidIpv4Cidr(cidr: String): Boolean {
+        val slash = cidr.indexOf('/')
+        if (slash <= 0 || slash != cidr.lastIndexOf('/')) return false
+        val ip = cidr.substring(0, slash)
+        if (':' in ip || '[' in ip || ']' in ip || !Utils.isPureIpAddress(ip)) return false
+        val prefix = cidr.substring(slash + 1).toIntOrNull() ?: return false
+        if (prefix !in 0..32) return false
+        val bytes = runCatching { java.net.InetAddress.getByName(ip).address }.getOrNull() ?: return false
+        return bytes.size == 4
+    }
+
+    fun parse(value: String): List<String> = value.split(Regex("[\\s,]+"))
+        .filter(String::isNotBlank)
+        .map { parseEntry(it, maskHostBits = false) }
+
     fun selected(context: Context, config: String, ipv6: Boolean): List<String> {
         val mode = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_BYPASS_LAN, AppConfig.DEFAULT_VPN_BYPASS_LAN)
         val routes = when (mode) {
             "1" -> AndroidVpnSettings.publicRoutes() + listOf("2000::/3")
             "3" -> parse(custom(context)).also { require(it.isNotEmpty()) { "Custom VPN routes are empty" } }
             "0" -> {
-                val root = Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config) as? Map<*, *>
+                val root = runCatching {
+                    Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config) as? Map<*, *>
+                }.getOrNull()
                 val tun = root?.get("tun") as? Map<*, *>
-                val configured = listOf("route-address", "inet4-route-address", "inet6-route-address").flatMap { (tun?.get(it) as? List<*>)?.map(Any?::toString).orEmpty() }
-                if (configured.isEmpty()) listOf("0.0.0.0/0", "::/0") else parse(configured.joinToString("\n"))
+                val configured = listOf("route-address", "inet4-route-address", "inet6-route-address").flatMap { key ->
+                    (tun?.get(key) as? List<*>).orEmpty()
+                        .mapNotNull { entry -> entry?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+                }
+                if (configured.isEmpty()) {
+                    listOf("0.0.0.0/0", "::/0")
+                } else {
+                    configured.flatMap { entry ->
+                        entry.split(Regex("[\\s,]+")).filter(String::isNotBlank).map { parseEntry(it, maskHostBits = true) }
+                    }
+                }
             }
             else -> listOf("0.0.0.0/0", "::/0")
         }
-        return routes.distinct().filter { ipv6 || ':' !in it }
+        val filtered = routes.distinct().filter { ipv6 || ':' !in it }
+        if (filtered.isEmpty()) {
+            if (mode == "0") return listOf("0.0.0.0/0")
+            throw IllegalArgumentException("No usable VPN routes after IPv6 filter")
+        }
+        return filtered
     }
 }

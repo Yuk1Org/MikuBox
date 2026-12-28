@@ -58,9 +58,9 @@ object MihomoProfileStore {
         }.getOrDefault(emptyList())
     }
 
-    fun selected(context: Context): Profile? {
+    fun selected(context: Context): Profile? = synchronized(this) {
         val selectedId = prefs(context).getString(KEY_SELECTED, null) ?: return null
-        return profiles(context).firstOrNull { it.id == selectedId }
+        profiles(context).firstOrNull { it.id == selectedId }
     }
 
     fun activeConfig(context: Context): String =
@@ -111,14 +111,44 @@ object MihomoProfileStore {
     }
 
     fun update(context: Context, profile: Profile) {
-        synchronized(this) {
-            val updated = profiles(context).map { if (it.id == profile.id) profile else it }
-            require(updated.any { it.id == profile.id }) {
-                context.getString(R.string.error_unknown_profile, profile.id)
+        update(context, profile.id) { profile }
+    }
+
+    /** Atomically reads, transforms, and persists a profile under the store lock. */
+    fun update(context: Context, id: String, transform: (Profile) -> Profile): Profile {
+        val updatedProfile = synchronized(this) {
+            val current = profiles(context)
+            val index = current.indexOfFirst { it.id == id }
+            require(index >= 0) {
+                context.getString(R.string.error_unknown_profile, id)
             }
+            val transformed = transform(current[index]).also {
+                require(it.id == id) { "Profile id cannot change during update" }
+            }
+            val updated = current.toMutableList().apply { set(index, transformed) }
             replaceProfiles(context, updated)
+            transformed
         }
         MihomoSubscriptionUpdater.reconfigure(context)
+        return updatedProfile
+    }
+
+    /** Validates group existence and moves [id] into [groupId] atomically under the store lock. */
+    fun moveToGroup(context: Context, id: String, groupId: String): Profile = synchronized(this) {
+        require(ProfileGroups.list(context).any { it.id == groupId }) {
+            // Shown verbatim by SubEditActivity's save error field, so it must
+            // localize like the rest of the group messages.
+            context.getString(com.miku.ray.R.string.mihomo_group_missing)
+        }
+        val current = profiles(context)
+        val index = current.indexOfFirst { it.id == id }
+        require(index >= 0) {
+            context.getString(R.string.error_unknown_profile, id)
+        }
+        val moved = current[index].copy(groupId = groupId)
+        val updated = current.toMutableList().apply { set(index, moved) }
+        replaceProfiles(context, updated)
+        moved
     }
 
     /** Commit a download only if its source and content have not changed meanwhile. */
@@ -134,7 +164,7 @@ object MihomoProfileStore {
         // Content refreshes do not change the periodic schedule.
     }
 
-    fun select(context: Context, profileId: String) {
+    fun select(context: Context, profileId: String) = synchronized(this) {
         require(profiles(context).any { it.id == profileId }) {
             context.getString(R.string.error_unknown_profile, profileId)
         }
@@ -184,13 +214,7 @@ object MihomoProfileStore {
             }
             routingEditor.commit()
 
-            val trafficPrefs = context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE)
-            val trafficPrefix = "$profileId."
-            val trafficEditor = trafficPrefs.edit()
-            trafficPrefs.all.keys.forEach { key ->
-                if (key.startsWith(trafficPrefix)) trafficEditor.remove(key)
-            }
-            trafficEditor.commit()
+            MihomoTrafficStore.remove(context, profileId)
         }
         MihomoSubscriptionUpdater.reconfigure(context)
     }
@@ -214,12 +238,22 @@ object MihomoProfileStore {
     }
 
     fun replaceActiveConfig(context: Context, config: String) {
-        val active = selected(context)
-        if (active == null) {
-            create(context, context.getString(R.string.profile_default_name), config)
-        } else {
-            update(context, active.copy(config = config, updatedAtMillis = System.currentTimeMillis()))
+        val updatedExisting = synchronized(this) {
+            val active = selected(context)
+            if (active == null) {
+                create(context, context.getString(R.string.profile_default_name), config)
+                false
+            } else {
+                val current = profiles(context)
+                val updated = current.map {
+                    if (it.id == active.id) it.copy(config = config, updatedAtMillis = System.currentTimeMillis())
+                    else it
+                }
+                replaceProfiles(context, updated)
+                true
+            }
         }
+        if (updatedExisting) MihomoSubscriptionUpdater.reconfigure(context)
     }
 
     fun exportBackup(context: Context): String = synchronized(this) {
@@ -238,12 +272,18 @@ object MihomoProfileStore {
         val root = JSONObject(backup)
         val imported = root.getJSONArray("profiles")
         val restored = List(imported.length()) { imported.getJSONObject(it).toProfile(context) }
-        replaceProfiles(context, restored)
         val selected = root.optString("selected").takeIf { id -> restored.any { it.id == id } }
-        prefs(context).edit()
-            .putString("groups", (root.optJSONArray("groups") ?: JSONArray()).toString())
-            .putString(KEY_SELECTED, selected ?: restored.firstOrNull()?.id)
-            .commit()
+        val profilesJson = JSONArray().also { array -> restored.forEach { array.put(it.toJson()) } }.toString()
+        val groupsJson = (root.optJSONArray("groups") ?: JSONArray()).toString()
+        synchronized(this) {
+            check(
+                prefs(context).edit()
+                    .putString(KEY_PROFILES, profilesJson)
+                    .putString("groups", groupsJson)
+                    .putString(KEY_SELECTED, selected ?: restored.firstOrNull()?.id)
+                    .commit(),
+            )
+        }
         MihomoSubscriptionUpdater.reconfigure(context)
     }
 

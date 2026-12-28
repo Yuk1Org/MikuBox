@@ -2,6 +2,9 @@ package com.mikubox.mihomo.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.miku.ray.ui.server.ConfigDocument
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 
 /**
  * Manages the app-side Mihomo DNS block and how it combines with the active
@@ -176,6 +179,15 @@ object MihomoDnsSettings {
         DnsSource.AUTO -> if (configHasUsableDns(configYaml)) "" else yaml(context)
     }
 
+    private fun parseDnsSection(config: String): Map<*, *>? {
+        if (config.isBlank()) return null
+        val root = runCatching {
+            Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true)))
+                .load<Any>(config) as? Map<*, *>
+        }.getOrNull() ?: return null
+        return root["dns"] as? Map<*, *>
+    }
+
     /**
      * Whether the profile brings a DNS block the core can answer with. A block
      * that is switched off does not count: the VPN's TUN captures every resolver
@@ -186,54 +198,30 @@ object MihomoDnsSettings {
 
     /**
      * Whether the profile's `dns:` block is explicitly disabled (`enable: false`
-     * and its YAML spellings). Line-based like [configHasDns], and it only
-     * considers keys at the block's own indentation level so a nested `enable`
-     * cannot be mistaken for the block switch.
+     * and its YAML spellings), parsed structurally with SnakeYAML so inline flow
+     * mappings, comments and quoted booleans are handled accurately.
      */
     fun configDnsDisabled(config: String): Boolean {
-        val lines = config.lines()
-        val headerIndex = lines.indexOfFirst { it.startsWith("dns:") }
-        if (headerIndex < 0) return false
-
-        var childIndent = -1
-        for (index in headerIndex + 1 until lines.size) {
-            val line = lines[index]
-            val trimmed = line.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
-            val indent = line.indexOfFirst { !it.isWhitespace() }
-            if (indent == 0) return false // a new top-level key ends the block
-            if (childIndent < 0) childIndent = indent
-            if (indent != childIndent) continue
-            if (!trimmed.startsWith("enable:")) continue
-            val value = trimmed.removePrefix("enable:").trim().substringBefore(' ').lowercase()
-            return value in FALSE_VALUES
+        val dns = parseDnsSection(config) ?: return false
+        if (dns.isEmpty()) return false
+        val enable = dns["enable"] ?: return false
+        return when (enable) {
+            is Boolean -> !enable
+            is Number -> enable.toInt() == 0
+            is String -> enable.trim().lowercase() in FALSE_VALUES
+            else -> false
         }
-        return false
     }
 
     private val FALSE_VALUES = setOf("false", "no", "off", "0")
 
     /**
      * Whether a Mihomo configuration declares a top-level `dns:` mapping with
-     * content. Line-based on purpose: the app never re-serializes profile YAML,
-     * so a structural scan for this single key stays reliable.
+     * content.
      */
     fun configHasDns(config: String): Boolean {
-        val lines = config.lines()
-        val headerIndex = lines.indexOfFirst { it.startsWith("dns:") }
-        if (headerIndex < 0) return false
-
-        val inline = lines[headerIndex].substringAfter(':').trim()
-        if (inline.isNotEmpty()) return inline !in setOf("null", "~", "{}", "{ }")
-
-        // Block form: a mapping exists only when an indented child key appears
-        // before the next top-level key.
-        for (line in lines.listIterator(headerIndex + 1)) {
-            val trimmed = line.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
-            return line.startsWith(" ") || line.startsWith("\t")
-        }
-        return false
+        val dns = parseDnsSection(config) ?: return false
+        return dns.isNotEmpty()
     }
 
     private fun preferences(context: Context): SharedPreferences =

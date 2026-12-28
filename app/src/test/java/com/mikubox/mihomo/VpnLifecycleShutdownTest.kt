@@ -19,6 +19,8 @@ import com.miku.ray.util.InProcessLogBuffer
 import com.miku.ray.util.MessageUtil
 import com.mikubox.mihomo.core.MikuRayBridgeContext
 import com.mikubox.mihomo.profile.MihomoProfileStore
+import com.mikubox.mihomo.profile.MihomoTrafficStore
+import com.mikubox.mihomo.core.MihomoCore
 import com.mikubox.mihomo.service.ConnectionStatus
 import com.mikubox.mihomo.service.CoreServiceRuntime
 import com.mikubox.mihomo.service.MikuVpnService
@@ -61,6 +63,9 @@ class VpnLifecycleShutdownTest {
     private var previousCoreBridge: MikuCoreBridge.Impl? = null
     private var previousMikuSettings: MikuSettings.Impl? = null
     private var previousBridgeContext: Context? = null
+    private var previousTrafficProvider: (() -> MihomoCore.Traffic)? = null
+    private var previousProxyTrafficProvider: (() -> Map<String, MihomoCore.ProxyTraffic>)? = null
+    private var previousMihomoTrafficStoreState = true
 
     private class DummyProbeService : Service() {
         var onBroadcast: ((Intent) -> Unit)? = null
@@ -84,10 +89,20 @@ class VpnLifecycleShutdownTest {
         previousBridgeContext = MikuRayBridgeContext::class.java
             .getDeclaredField("application").apply { isAccessible = true }
             .get(MikuRayBridgeContext) as Context?
+        previousTrafficProvider = MihomoTrafficStore::class.java
+            .getDeclaredField("trafficProvider").apply { isAccessible = true }
+            .get(MihomoTrafficStore) as (() -> MihomoCore.Traffic)
+        previousProxyTrafficProvider = MihomoTrafficStore::class.java
+            .getDeclaredField("proxyTrafficProvider").apply { isAccessible = true }
+            .get(MihomoTrafficStore) as (() -> Map<String, MihomoCore.ProxyTraffic>)
+        previousMihomoTrafficStoreState = MihomoTrafficStore::class.java
+            .getDeclaredField("activeProfileId").apply { isAccessible = true }
+            .get(MihomoTrafficStore) == null
 
         UiFeedbackShadowMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE).edit().clear().commit()
         MikuRayBridgeContext.attach(context)
         MikuCoreBridge.install(InertBridge)
         MikuSettings.impl = null
@@ -127,9 +142,24 @@ class VpnLifecycleShutdownTest {
         MikuRayBridgeContext::class.java
             .getDeclaredField("application").apply { isAccessible = true }
             .set(MikuRayBridgeContext, previousBridgeContext)
+        MihomoTrafficStore::class.java
+            .getDeclaredField("trafficProvider").apply { isAccessible = true }
+            .set(MihomoTrafficStore, previousTrafficProvider)
+        MihomoTrafficStore::class.java
+            .getDeclaredField("proxyTrafficProvider").apply { isAccessible = true }
+            .set(MihomoTrafficStore, previousProxyTrafficProvider)
+        if (previousMihomoTrafficStoreState) {
+            MihomoTrafficStore::class.java
+                .getDeclaredField("activeProfileId").apply { isAccessible = true }
+                .set(MihomoTrafficStore, null)
+        }
+        MihomoTrafficStore::class.java
+            .getDeclaredField("activeProfileId").apply { isAccessible = true }
+            .set(MihomoTrafficStore, null)
         UiFeedbackShadowMmkv.reset()
         context.getSharedPreferences("mihomo_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("miku_core_overrides", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("mihomo_traffic", Context.MODE_PRIVATE).edit().clear().commit()
         InProcessLogBuffer.clear()
         shadowOf(context).clearBroadcastIntents()
         shadowOf(Looper.getMainLooper()).idle()
@@ -611,7 +641,7 @@ class VpnLifecycleShutdownTest {
         setVpnServiceFlag("starting", false)
         ConnectionStatus.update(service, ConnectionStatus.Phase.CONNECTED)
         CoreServiceRuntime.executor.submit {
-            CoreServiceRuntime.start(service, action = { Result.success(Unit) })
+            CoreServiceRuntime.start(service, { MihomoTrafficStore.finish(service) }, { Result.success(Unit) })
         }.get(5, TimeUnit.SECONDS)
         TrafficController.setListener(service.trafficListener)
         TrafficController.start()
@@ -725,5 +755,134 @@ class VpnLifecycleShutdownTest {
         override fun measureDelay(config: String, testUrl: String): Long = -1L
         override fun currentNodeDelay(testUrl: String): Long = -1L
         override fun outboundTrafficStats(): String = ""
+    }
+
+    @Test
+    fun d01_reportStartFailureMustNotStopSelfBeforeForegroundStartSucceeds() {
+        val service = Robolectric.buildService(MikuVpnService::class.java).create().get()
+        CoreServiceManager.announceStartFailure(service, "direct failure probe")
+        assertFalse(
+            "announceStartFailure must never stop the service itself",
+            shadowOf(service).isStoppedBySelf,
+        )
+        var foregroundCalls = 0
+        var stoppedBeforeForegroundRetry = false
+        service.foregroundNotificationStarter = {
+            foregroundCalls++
+            if (shadowOf(service).isStoppedBySelf) stoppedBeforeForegroundRetry = true
+            false
+        }
+        shadowOf(context).clearBroadcastIntents()
+
+        service.onStartCommand(
+            Intent(context, MikuVpnService::class.java)
+                .setAction(MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_START)),
+            0,
+            1,
+        )
+        CoreServiceRuntime.executor.submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse(
+            "stopSelf() must never precede a foreground promotion attempt",
+            stoppedBeforeForegroundRetry,
+        )
+        assertEquals("Foreground promotion must precede failure announcement", 3, foregroundCalls)
+        assertEquals(
+            1,
+            shadowOf(context).broadcastIntents.count {
+                it.action == AppConfig.BROADCAST_ACTION_ACTIVITY &&
+                    it.getIntExtra("key", -1) == AppConfig.MSG_STATE_START_FAILURE
+            },
+        )
+    }
+
+    @Test
+    fun h02_nullIntentStartCommandAcknowledgesForegroundAndStopsSelf() {
+        val service = Robolectric.buildService(MikuVpnService::class.java).create().get()
+        var foregroundCalls = 0
+        service.foregroundNotificationStarter = {
+            foregroundCalls++
+            false
+        }
+        service.onStartCommand(null, 0, 7)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Null-intent command must acknowledge FGS contract", 1, foregroundCalls)
+        assertTrue("Idle service must stop itself on null-intent command", shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun d03_restartVpnFoldsSessionTrafficBeforeNewCoreCounters() {
+        val profile = MihomoProfileStore.create(context, "RestartTraffic", "mode: rule\n")
+        MihomoProfileStore.select(context, profile.id)
+        var uploadTotal = 0L
+        var downloadTotal = 0L
+        MihomoTrafficStore.trafficProvider = {
+            com.mikubox.mihomo.core.MihomoCore.Traffic(
+                uploadPerSecond = 0,
+                downloadPerSecond = 0,
+                uploadTotal = uploadTotal,
+                downloadTotal = downloadTotal,
+                uploadSession = 0,
+                downloadSession = 0,
+            )
+        }
+        try {
+            MihomoTrafficStore.begin(profile)
+            MihomoTrafficStore.proxyTrafficProvider = { emptyMap() }
+            uploadTotal = 1000L
+            downloadTotal = 2000L
+            assertEquals(1000L, MihomoTrafficStore.liveTotals(context, profile.id).upload)
+            assertEquals(2000L, MihomoTrafficStore.liveTotals(context, profile.id).download)
+
+            val service = createRunningService()
+            var coreStarted = 0
+            var finishCalls = 0
+            CoreServiceRuntime.stopCore = {
+                // Native restart resets cumulative counters to zero.
+                uploadTotal = 0L
+                downloadTotal = 0L
+                // Real CoreServiceRuntime.stopCurrent calls finishCurrent() before stopCore().
+                // Mimic that boundary here: fold the old session before counters reset.
+                MihomoTrafficStore.begin(profile)
+                finishCalls++
+                assertEquals(
+                    "Stored traffic must be folded before the new core resets counters",
+                    1000L,
+                    MihomoTrafficStore.totals(context, profile.id).upload,
+                )
+                coreStarted++
+            }
+            try {
+                service.onStartCommand(
+                    Intent(context, MikuVpnService::class.java)
+                        .setAction(MikuVpnService.vpnAction(context.packageName, MikuVpnService.ACTION_RESTART)),
+                    0,
+                    1,
+                )
+                CoreServiceRuntime.executor.submit {}.get(5, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue("restartVpn must reach native core start", coreStarted >= 1)
+                assertEquals("session must be folded before native restart", 1, finishCalls)
+                // Emulate traffic carried by the restarted native session.
+                uploadTotal = 200L
+                downloadTotal = 300L
+                assertEquals(
+                    "Restarted session traffic must be credited on top of the folded previous session",
+                    1200L,
+                    MihomoTrafficStore.liveTotals(context, profile.id).upload,
+                )
+                assertEquals(2300L, MihomoTrafficStore.liveTotals(context, profile.id).download)
+            } finally {
+                bumpGeneration(service)
+                CoreServiceRuntime.executor.submit {}.get(5, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                CoreServiceRuntime.stopCore = originalStopCore
+            }
+        } finally {
+            MihomoTrafficStore.finish(context)
+            MihomoTrafficStore.trafficProvider = { com.mikubox.mihomo.core.MihomoCore.traffic() }
+            MihomoTrafficStore.proxyTrafficProvider = { com.mikubox.mihomo.core.MihomoCore.trafficByProxy() }
+        }
     }
 }

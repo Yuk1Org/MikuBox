@@ -62,13 +62,15 @@ func init() {
 // to the descriptor rather than through os.Stderr, so the file has to be dup'd
 // over fd 2.
 func setStderrFile(path string) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
+		_ = os.Rename(path, path+coreLogBackupSuffix)
+	}
+	fd, err := unix.Open(path, unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC, 0o644)
 	if err != nil {
 		return
 	}
-	fd := int(file.Fd())
-	_ = unix.Dup2(fd, 2)
 	if fd != 2 {
-		_ = file.Close()
+		_ = unix.Dup2(fd, 2)
+		_ = unix.Close(fd)
 	}
 }

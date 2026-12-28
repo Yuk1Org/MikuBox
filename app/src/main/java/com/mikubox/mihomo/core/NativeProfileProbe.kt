@@ -15,7 +15,6 @@ import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.net.ServerSocket
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /** Runs only in dedicated processes: tests must never replace the user's VPN core. */
 object NativeProfileProbe : MikuDiagnostics.Impl {
@@ -36,15 +35,32 @@ object NativeProfileProbe : MikuDiagnostics.Impl {
             .runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName.orEmpty()
 
     internal fun prepare(config: String, port: Int, preferredExit: String? = null): Pair<String, String> {
-        val raw = Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<MutableMap<String, Any?>>(config)
-            ?: error("Empty profile")
+        val loaded = Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config)
+        val raw = (loaded as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to v }?.toMutableMap()
+            ?: error("Empty or invalid profile")
         val groups = (raw["proxy-groups"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
         val nodes = (raw["proxies"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
-        val target = (preferredExit ?: groups.firstOrNull { it["name"] != "GLOBAL" }?.get("name")
+        val localNames = buildSet {
+            groups.mapNotNullTo(this) { (it["name"] as? String)?.takeIf { n -> n.isNotBlank() && n != "GLOBAL" } }
+            nodes.mapNotNullTo(this) { (it["name"] as? String)?.takeIf(String::isNotBlank) }
+            add("DIRECT")
+            add("REJECT")
+            add("REJECT-DROP")
+            add("PASS")
+        }
+        val validPreferred = preferredExit?.takeIf { it.isNotBlank() && it in localNames }
+        val target = (validPreferred ?: groups.firstOrNull { it["name"] != "GLOBAL" }?.get("name")
             ?: nodes.firstOrNull()?.get("name") ?: groups.firstOrNull()?.get("name") ?: "DIRECT").toString()
         if (target != "GLOBAL") {
             raw["proxy-groups"] = groups.filter { it["name"] != "GLOBAL" } + mapOf(
                 "name" to "GLOBAL", "type" to "select", "proxies" to listOf(target))
+        }
+        // One-shot probes force mode: global and rules: [MATCH,GLOBAL] in proxy
+        // mode, where VPN's proxy-server-nameserver safeguard does not run.
+        (raw["dns"] as? Map<*, *>)?.let { dnsMap ->
+            val cleaned = dnsMap.entries.associate { (k, v) -> k.toString() to v }.toMutableMap()
+            cleaned.remove("respect-rules")
+            raw["dns"] = cleaned
         }
         raw["mixed-port"] = port
         raw["port"] = 0; raw["socks-port"] = 0; raw["redir-port"] = 0; raw["tproxy-port"] = 0
@@ -73,24 +89,36 @@ object NativeProfileProbe : MikuDiagnostics.Impl {
         return chooseUnderlyingNetwork(candidates, cm.activeNetwork, null)
     }
 
-    private fun <T> probe(config: String, operation: (Int, String) -> T): T = lock.withLock {
-        check(isProbeProcess(context)) { "Profile probes require an isolated process" }
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val network = selectProbeNetwork(cm) ?: error("No underlying network")
-        check(cm.bindProcessToNetwork(network)) { "Cannot bind test network" }
-        MihomoCore.updateSystemDns(cm.getLinkProperties(network)?.dnsServers.orEmpty().mapNotNull { it.hostAddress })
-        val port = ServerSocket(0).use { it.localPort }
-        val profile = com.mikubox.mihomo.profile.MihomoProfileStore.profiles(context).firstOrNull { it.config == config }
-        val selected = context.getSharedPreferences("mihomo_routing_choices", 0).getString("exit:${profile?.id}", null)
-        val (prepared, target) = prepare(config, port, selected)
+    private fun <T> probe(config: String, operation: (Int, String) -> T): T {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Probe cancelled")
+        lock.lockInterruptibly()
         try {
-            val suffix = if (processName(context).endsWith(":probe_country")) "country" else "delay"
-            MihomoCore.start(context, prepared, -1, homeName = "mihomo-probe-$suffix").getOrThrow()
-            check(target == "GLOBAL" || MihomoCore.selectProxy("GLOBAL", target)) { "Cannot select test outbound" }
-            operation(port, target)
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Probe cancelled")
+            check(isProbeProcess(context)) { "Profile probes require an isolated process" }
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val network = selectProbeNetwork(cm) ?: error("No underlying network")
+            check(cm.bindProcessToNetwork(network)) { "Cannot bind test network" }
+            var coreStarted = false
+            try {
+                val port = ServerSocket(0).use { it.localPort }
+                val profile = com.mikubox.mihomo.profile.MihomoProfileStore.profiles(context).firstOrNull { it.config == config }
+                val selected = context.getSharedPreferences("mihomo_routing_choices", 0).getString("exit:${profile?.id}", null)
+                val (prepared, target) = prepare(config, port, selected)
+                MihomoCore.updateSystemDns(cm.getLinkProperties(network)?.dnsServers.orEmpty().mapNotNull { it.hostAddress })
+                val suffix = if (processName(context).endsWith(":probe_country")) "country" else "delay"
+                MihomoCore.start(context, prepared, -1, homeName = "mihomo-probe-$suffix").getOrThrow()
+                coreStarted = true
+                check(target == "GLOBAL" || MihomoCore.selectProxy("GLOBAL", target)) { "Cannot select test outbound" }
+                return operation(port, target)
+            } finally {
+                try {
+                    if (coreStarted) MihomoCore.stop()
+                } finally {
+                    cm.bindProcessToNetwork(null)
+                }
+            }
         } finally {
-            MihomoCore.stop()
-            cm.bindProcessToNetwork(null)
+            lock.unlock()
         }
     }
 

@@ -136,6 +136,27 @@ object MihomoTrafficStore {
         Unit
     }
 
+    /** Removes persisted traffic for [profileId] and detaches it if currently active. */
+    fun remove(context: Context, profileId: String) = synchronized(lock) {
+        if (profileId == activeProfileId) {
+            activeProfileId = null
+            uploadBaseline = 0L
+            downloadBaseline = 0L
+            proxyBaseline = emptyMap()
+            invalidateSampleCache()
+        }
+        val trafficPrefs = prefs(context)
+        val prefix = "$profileId."
+        val editor = trafficPrefs.edit()
+        trafficPrefs.all.keys.forEach { key ->
+            if (key.startsWith(prefix)) editor.remove(key)
+        }
+        editor.commit()
+        parsedKey = null
+        parsedValue = emptyMap()
+        Unit
+    }
+
     /** Adds what the session moved since the last fold to the stored numbers. */
     private fun fold(context: Context): Unit = synchronized(lock) {
         val id = activeProfileId ?: return

@@ -18,7 +18,8 @@ object AndroidNetworkBridge {
     @Volatile private var underlying: Network? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var manager: ConnectivityManager? = null
-    private var lastDns = emptyList<String>()
+    private var lastDns: List<String>? = null
+    internal var updateSystemDnsFn: (List<String>) -> Unit = { servers -> MihomoCore.updateSystemDns(servers) }
 
     @Synchronized fun start(service: android.app.Service) {
         stop()
@@ -45,7 +46,7 @@ object AndroidNetworkBridge {
             val servers = (properties ?: network?.let(cm::getLinkProperties))?.dnsServers.orEmpty()
                 .mapNotNull { it.hostAddress }.distinct()
             if (servers != lastDns) {
-                MihomoCore.updateSystemDns(servers)
+                updateSystemDnsFn(servers)
                 lastDns = servers
                 com.miku.ray.util.LogUtil.d(message = "[Net] system DNS updated count=${servers.size}")
             }
@@ -84,6 +85,11 @@ object AndroidNetworkBridge {
         }
     }
 
+    @Synchronized fun applyUnderlyingNetwork(service: VpnService) {
+        if (owner !== service) return
+        service.setUnderlyingNetworks(underlying?.let { arrayOf(it) } ?: emptyArray())
+    }
+
     @Synchronized fun stop(service: android.app.Service? = null) {
         if (service != null && owner !== service) return
         callback?.let { cb -> runCatching { manager?.unregisterNetworkCallback(cb) } }
@@ -92,7 +98,10 @@ object AndroidNetworkBridge {
         underlying = null
         owner = null
         vpn = null
-        lastDns = emptyList()
+        if (!lastDns.isNullOrEmpty()) {
+            runCatching { updateSystemDnsFn(emptyList()) }
+        }
+        lastDns = null
     }
 
     @Keep @JvmStatic fun protect(fd: Int): Boolean {

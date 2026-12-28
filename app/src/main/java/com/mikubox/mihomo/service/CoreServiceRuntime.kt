@@ -2,6 +2,7 @@ package com.mikubox.mihomo.service
 
 import java.util.concurrent.Executors
 import com.mikubox.mihomo.core.MihomoCore
+import com.mikubox.mihomo.core.MihomoCoreSettings
 import com.mikubox.mihomo.core.MihomoTrafficDelta
 
 /** Both Android services share one native core and one process-wide work queue. */
@@ -23,6 +24,8 @@ internal object CoreServiceRuntime {
             if (it.isSuccess) {
                 ownership.claim(owner)
                 finishCurrent = beforeStop
+            } else {
+                MihomoCoreSettings.clearSessionMixedPort()
             }
         }
     }
@@ -39,6 +42,7 @@ internal object CoreServiceRuntime {
             try {
                 stopCore()
             } finally {
+                MihomoCoreSettings.clearSessionMixedPort()
                 // A stopped core starts its next session from zero; drop the
                 // baseline after the native stop so bytes during the request or
                 // debounce window are still attributed to the old session.

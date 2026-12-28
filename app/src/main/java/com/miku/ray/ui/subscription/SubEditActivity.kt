@@ -36,12 +36,20 @@ import kotlinx.coroutines.withContext
 class SubEditActivity : HelperBaseActivity() {
 
     /** MikuRay's callers pass the entry id as `subId`; this screen also accepts `profileId`. */
+    @Volatile
+    private var currentSubscriptionId: String? = null
+
     private val subscriptionId: String?
-        get() = intent.getStringExtra("subId")?.takeIf { it.isNotBlank() }
+        get() = currentSubscriptionId
+            ?: intent.getStringExtra("subId")?.takeIf { it.isNotBlank() }
             ?: intent.getStringExtra("profileId")?.takeIf { it.isNotBlank() }
 
     private var saving = false
     private var groupResolved = false
+    private var formPopulated = false
+    private var restoreCompleted = false
+    private var pendingLoaded: MikuSubscriptions.Subscription? = null
+    private var pendingApplyDefaults = false
 
     private lateinit var name: AppCompatEditText
     private lateinit var url: AppCompatEditText
@@ -57,7 +65,13 @@ class SubEditActivity : HelperBaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        savedInstanceState?.getString("savedSubscriptionId")?.let { intent.putExtra("subId", it) }
+        savedInstanceState?.getString("savedSubscriptionId")?.takeIf { it.isNotBlank() }?.let {
+            intent.putExtra("subId", it)
+        }
+        currentSubscriptionId = intent.getStringExtra("subId")?.takeIf { it.isNotBlank() }
+            ?: intent.getStringExtra("profileId")?.takeIf { it.isNotBlank() }
+        formPopulated = savedInstanceState?.getBoolean("formPopulated", false) == true
+        restoreCompleted = savedInstanceState == null
         setContentView(R.layout.activity_sub_edit)
 
         setupToolbar(
@@ -108,10 +122,26 @@ class SubEditActivity : HelperBaseActivity() {
         )
 
         val restoredGroup = savedInstanceState?.getString("groupId")
+        if (restoredGroup != null) groupResolved = true
         selectedGroup = restoredGroup
             ?: intent.getStringExtra("groupId")?.takeIf { it.isNotBlank() }
             ?: com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID
         load(restoredGroup)
+    }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        restoreCompleted = true
+        if (!formPopulated) {
+            val loaded = pendingLoaded
+            val defaults = pendingApplyDefaults
+            pendingLoaded = null
+            pendingApplyDefaults = false
+            when {
+                loaded != null -> applySubscription(loaded)
+                defaults -> applyDefaults()
+            }
+        }
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -140,7 +170,22 @@ class SubEditActivity : HelperBaseActivity() {
         val id = subscriptionId
         if (id == null) {
             groupResolved = true
-            applyDefaults()
+            if (!formPopulated) {
+                if (restoreCompleted) applyDefaults() else pendingApplyDefaults = true
+            }
+            return
+        }
+        if (formPopulated) {
+            if (groupResolved) return
+            lifecycleScope.launch {
+                val groupId = withContext(Dispatchers.IO) {
+                    com.miku.ray.MikuProfiles.impl?.get(id)?.groupId
+                }
+                if (!groupResolved) {
+                    groupId?.takeIf { it.isNotBlank() }?.let { selectedGroup = it }
+                    if (groupId != null) groupResolved = true
+                }
+            }
             return
         }
         lifecycleScope.launch {
@@ -159,17 +204,25 @@ class SubEditActivity : HelperBaseActivity() {
                 }
                 if (restoredGroup != null || groupId != null) groupResolved = true
             }
-            if (existing == null) {
-                applyDefaults()
-            } else {
-                name.setText(existing.name)
-                url.setText(existing.url)
-                interval.setText(existing.intervalMinutes.toString())
-                autoUpdate.setText(entryForBool(existing.autoUpdate), false)
-                throughProxy.setText(entryForBool(existing.throughProxy), false)
-                updateWhenConnectedOnly.setText(entryForBool(existing.updateWhenConnectedOnly), false)
+            if (!formPopulated) {
+                if (restoreCompleted) {
+                    if (existing == null) applyDefaults() else applySubscription(existing)
+                } else {
+                    pendingLoaded = existing
+                    pendingApplyDefaults = existing == null
+                }
             }
         }
+    }
+
+    private fun applySubscription(existing: MikuSubscriptions.Subscription) {
+        name.setText(existing.name)
+        url.setText(existing.url)
+        interval.setText(existing.intervalMinutes.toString())
+        autoUpdate.setText(entryForBool(existing.autoUpdate), false)
+        throughProxy.setText(entryForBool(existing.throughProxy), false)
+        updateWhenConnectedOnly.setText(entryForBool(existing.updateWhenConnectedOnly), false)
+        formPopulated = true
     }
 
     private fun applyDefaults() {
@@ -181,10 +234,12 @@ class SubEditActivity : HelperBaseActivity() {
         autoUpdate.setText(entryForBool(true), false)
         throughProxy.setText(entryForBool(false), false)
         updateWhenConnectedOnly.setText(entryForBool(false), false)
+        formPopulated = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("savedSubscriptionId", subscriptionId)
+        outState.putBoolean("formPopulated", formPopulated)
         if (groupResolved || intent.getStringExtra("groupId") != null) {
             outState.putString("groupId", selectedGroup)
         }
@@ -203,20 +258,23 @@ class SubEditActivity : HelperBaseActivity() {
         val automatic = boolValue(autoUpdate)
         val proxy = boolValue(throughProxy)
         val onlyWhenConnected = boolValue(updateWhenConnectedOnly)
+        val targetGroup = selectedGroup
+        val initialSubscriptionId = subscriptionId
         saving = true
         showLoading()
         lifecycleScope.launch {
             try {
                 val fetched = withContext(Dispatchers.IO) {
                     MikuSubscriptions.saveAndRefresh(
-                        subscriptionId, title, address, automatic, minutes, proxy, onlyWhenConnected,
+                        initialSubscriptionId, title, address, automatic, minutes, proxy, onlyWhenConnected,
                         onSaved = { savedId ->
-                            intent.putExtra("subId", savedId)
-                            com.miku.ray.MikuProfiles.impl?.moveToGroup(savedId, selectedGroup)
+                            currentSubscriptionId = savedId
+                            com.miku.ray.MikuProfiles.impl?.moveToGroup(savedId, targetGroup)
                             com.miku.ray.handler.SettingsChangeManager.makeSetupGroupTab()
                         },
                     )
                 }
+                currentSubscriptionId?.takeIf { it.isNotBlank() }?.let { intent.putExtra("subId", it) }
                 if (fetched) finish()
                 else android.widget.Toast.makeText(this@SubEditActivity,
                     // The gate in MihomoSubscriptionUpdater skips the fetch
@@ -230,6 +288,7 @@ class SubEditActivity : HelperBaseActivity() {
             } catch (error: Exception) {
                 url.error = error.message ?: getString(R.string.title_alerter_error)
             } finally {
+                currentSubscriptionId?.takeIf { it.isNotBlank() }?.let { intent.putExtra("subId", it) }
                 saving = false
                 hideLoading()
             }

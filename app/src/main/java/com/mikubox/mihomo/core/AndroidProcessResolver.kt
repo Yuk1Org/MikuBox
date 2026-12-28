@@ -1,6 +1,7 @@
 package com.mikubox.mihomo.core
 
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.os.Build
 import androidx.annotation.Keep
 import java.net.InetSocketAddress
@@ -13,8 +14,10 @@ object AndroidProcessResolver {
         val context = MikuRayBridgeContext.application ?: return ""
         return runCatching {
             val uid = if (Build.VERSION.SDK_INT >= 29) {
+                val srcAddr = InetAddresses.parseNumericAddress(source)
+                val dstAddr = InetAddresses.parseNumericAddress(destination)
                 context.getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
-                    protocol, InetSocketAddress(source, sourcePort), InetSocketAddress(destination, destinationPort))
+                    protocol, InetSocketAddress(srcAddr, sourcePort), InetSocketAddress(dstAddr, destinationPort))
             } else knownUid
             if (uid <= 0) return ""
             val name = context.packageManager.getPackagesForUid(uid)?.sorted()?.firstOrNull() ?: return ""

@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,11 +21,14 @@ import (
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/resolver"
 	constant "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/listener"
 	listenerconfig "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/listener/inner"
+	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
+	tun "github.com/metacubex/sing-tun"
 	mdns "github.com/miekg/dns"
 )
 
@@ -131,6 +136,17 @@ func reserveTCPPort(t *testing.T) int {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
+	return port
+}
+
+func reserveUDPPort(t *testing.T) int {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	_ = conn.Close()
 	return port
 }
 
@@ -405,5 +421,323 @@ func TestStopClosesProxyAdaptersRejectsInnerAndResetsResolversSynchronously(t *t
 	shutdownCore()
 	if got := stubAdapter.closed.Load(); got != 1 {
 		t.Fatalf("proxy adapter Close() count after second stop = %d, want 1", got)
+	}
+}
+
+func hasOverlayBuild() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, dep := range bi.Deps {
+		if dep.Path == "github.com/metacubex/sing-tun" && dep.Replace != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSnifferAndGlobalReadersRaceSafetyDuringStopRestart(t *testing.T) {
+	if !hasOverlayBuild() {
+		t.Skip("requires -overlay/-modfile from :app:prepareMihomoOverlay for upstream tunnel/inner race patches")
+	}
+	echoAddr, closeEcho := startTCPEchoServer(t)
+	defer closeEcho()
+
+	stopWorkers := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Concurrent readers & mode switchers hammering tunnel globals.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stopWorkers:
+				return
+			default:
+			}
+			_ = proxiesJSON()
+			_ = rulesJSON()
+			_ = runtimeInfoJSON()
+			if i%2 == 0 {
+				_ = setMode("global")
+			} else {
+				_ = setMode("rule")
+			}
+		}
+	}()
+
+	for cycle := 0; cycle < 3; cycle++ {
+		port := reserveTCPPort(t)
+		proxyAddr := fmt.Sprintf("127.0.0.1:%d", port)
+		cfg := fmt.Sprintf(`mixed-port: %d
+mode: rule
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: [443]
+    HTTP:
+      ports: [80]
+rules:
+  - MATCH,DIRECT
+`, port)
+		core.Lock()
+		_, err := start(cfg, t.TempDir(), -1, "", "")
+		if err == nil {
+			core.running = true
+		}
+		core.Unlock()
+		if err != nil {
+			close(stopWorkers)
+			wg.Wait()
+			t.Fatalf("cycle %d start failed: %v", cycle, err)
+		}
+
+		// Spawn brief TCP connections through the sniffing-enabled tunnel concurrently with stop.
+		var trafficWG sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			trafficWG.Add(1)
+			go func() {
+				defer trafficWG.Done()
+				conn, err := net.DialTimeout("tcp", proxyAddr, 500*time.Millisecond)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(300 * time.Millisecond))
+				_, _ = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", echoAddr, echoAddr)
+				buf := make([]byte, 64)
+				_, _ = conn.Read(buf)
+			}()
+		}
+		time.Sleep(15 * time.Millisecond)
+		MihomoStop()
+		trafficWG.Wait()
+	}
+
+	close(stopWorkers)
+	wg.Wait()
+}
+
+func TestDohResetConnectionDoesNotBlockDuringH3Probe(t *testing.T) {
+	if !hasOverlayBuild() {
+		t.Skip("requires -overlay/-modfile from :app:prepareMihomoOverlay for dns/doh.go patch")
+	}
+
+	// Listen on a local TCP port that accepts connections and stalls the TLS
+	// handshake, while UDP on the same port drops packets, so DoH prefer-h3
+	// probeH3() holds doh.clientMu for the probe duration.
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	defer func() {
+		close(release)
+		_ = tcpLn.Close()
+	}()
+	tcpHit := make(chan struct{}, 4)
+	go func() {
+		for {
+			c, err := tcpLn.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case tcpHit <- struct{}{}:
+			default:
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				<-release
+			}(c)
+		}
+	}()
+
+	_, portStr, _ := net.SplitHostPort(tcpLn.Addr().String())
+	r := dns.NewResolver(dns.Config{
+		Main: []dns.NameServer{
+			{
+				Net:      "https",
+				Addr:     fmt.Sprintf("https://127.0.0.1:%s/dns-query", portStr),
+				PreferH3: true,
+			},
+		},
+	})
+
+	lookupCtx, cancelLookup := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelLookup()
+	lookupDone := make(chan struct{})
+	go func() {
+		defer close(lookupDone)
+		_, _ = r.LookupIP(lookupCtx, "example.com")
+	}()
+
+	select {
+	case <-tcpHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DoH H3/TLS probe never dialed the stalling endpoint")
+	}
+
+	resetStart := time.Now()
+	r.ResetConnection()
+	if elapsed := time.Since(resetStart); elapsed > 200*time.Millisecond {
+		t.Fatalf("DoH ResetConnection stalled for %v behind in-flight H3 probe", elapsed)
+	}
+
+	cancelLookup()
+	<-lookupDone
+}
+
+func TestSystemStackListenBackoffIsBounded(t *testing.T) {
+	if !hasOverlayBuild() {
+		t.Skip("requires -modfile from :app:prepareMihomoOverlay for sing-tun stack_system.go patch")
+	}
+	// 198.18.254.1 is not assigned to any local interface, triggering EADDRNOTAVAIL
+	// on tcp4 Listen. Upstream sing-tun sleeps 3 x 1000ms = 3000ms; the patched
+	// backoff (20 -> 50 -> 100 -> 200ms) finishes well under 1s.
+	stack, err := tun.NewSystem(tun.StackOptions{
+		Context: context.Background(),
+		TunOptions: tun.Options{
+			Name:         "testtun0",
+			MTU:          1500,
+			Inet4Address: []netip.Prefix{netip.MustParsePrefix("198.18.254.1/30")},
+		},
+		Logger: log.SingLogger,
+	})
+	if err != nil {
+		t.Fatalf("NewSystem failed: %v", err)
+	}
+	defer stack.Close()
+
+	started := time.Now()
+	err = stack.Start()
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("expected EADDRNOTAVAIL error for unassigned TUN address")
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("System.Start EADDRNOTAVAIL retry took %v, expected < 1s with capped backoff", elapsed)
+	}
+}
+
+func TestDohResetConnectionDoesNotBlockOnActiveH3Requests(t *testing.T) {
+	if !hasOverlayBuild() {
+		t.Skip("requires -overlay/-modfile from :app:prepareMihomoOverlay for dns/doh.go patch")
+	}
+
+	// Stress ResetConnection while concurrent DNS lookups repeatedly create
+	// and use H3/H2 transports so http3Transport.Close (h.mu.Lock) is exercised
+	// against active requests rather than only clientMu.
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpLn.Close()
+	go func() {
+		for {
+			c, err := tcpLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 256)
+				_, _ = conn.Read(buf) // read ClientHello then stall forever
+				time.Sleep(2 * time.Second)
+			}(c)
+		}
+	}()
+	_, portStr, _ := net.SplitHostPort(tcpLn.Addr().String())
+	r := dns.NewResolver(dns.Config{
+		Main: []dns.NameServer{{
+			Net:      "https",
+			Addr:     fmt.Sprintf("https://127.0.0.1:%s/dns-query", portStr),
+			PreferH3: true,
+		}},
+	})
+
+	var wg sync.WaitGroup
+	stopLookups := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopLookups:
+					return
+				default:
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				_, _ = r.LookupIP(ctx, "example.com")
+				cancel()
+			}
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	for i := 0; i < 10; i++ {
+		start := time.Now()
+		r.ResetConnection()
+		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+			close(stopLookups)
+			wg.Wait()
+			t.Fatalf("concurrent ResetConnection #%d stalled for %v (after cleanup)", i, elapsed)
+		}
+	}
+	close(stopLookups)
+	wg.Wait()
+}
+
+func TestShutdownDrainsInFlightDialsBeforeClearingResolvers(t *testing.T) {
+	if !hasOverlayBuild() {
+		t.Skip("requires -overlay/-modfile from :app:prepareMihomoOverlay for tunnel session patches")
+	}
+	// Blackhole proxy IP (RFC 5737 TEST-NET-1) so SYN packets stall until ctx cancel.
+	mixedPort := reserveTCPPort(t)
+	cfg := fmt.Sprintf(`mixed-port: %d
+proxies:
+  - {name: DeadExit, type: socks5, server: 192.0.2.1, port: 1080}
+rules:
+  - MATCH,DeadExit
+`, mixedPort)
+	if _, err := start(cfg, t.TempDir(), -1, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	core.Lock()
+	core.running = true
+	core.Unlock()
+	defer func() {
+		core.Lock()
+		core.running = false
+		core.Unlock()
+		shutdownCore()
+	}()
+
+	var conns []net.Conn
+	for i := 0; i < 12; i++ {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", mixedPort), time.Second)
+		if err != nil {
+			break
+		}
+		_, _ = fmt.Fprintf(c, "CONNECT 198.51.100.%d:443 HTTP/1.1\r\nHost: 198.51.100.%d\r\n\r\n", i+1, i+1)
+		conns = append(conns, c)
+	}
+	defer func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	started := time.Now()
+	shutdownCore()
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("shutdownCore blocked for %v draining cancelled dials", elapsed)
+	}
+	if resolver.DefaultResolver != nil || resolver.ProxyServerHostResolver != nil {
+		t.Fatal("resolver globals not cleared after shutdown")
 	}
 }

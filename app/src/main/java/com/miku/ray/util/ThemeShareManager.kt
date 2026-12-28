@@ -22,6 +22,7 @@ object ThemeShareManager {
     private const val FORMAT_VERSION = 1
     const val MAX_THEME_FILE_BYTES = 50L * 1024L * 1024L
     private const val MAX_ASSET_BYTES = 12L * 1024L * 1024L
+    private val SOUND_EXTENSION_REGEX = Regex("^[a-z0-9]{1,8}$")
 
     private data class AssetSpec(
         val id: String,
@@ -196,7 +197,15 @@ object ThemeShareManager {
                 return ImportResult.Error("This file is not a supported MikuBox theme.")
             }
 
-            val validatedAssets = validateAssets(context, document.optJSONArray("assets") ?: JSONArray())
+            val assetsField = document.opt("assets")
+            if (assetsField != null && assetsField != JSONObject.NULL && assetsField !is JSONArray) {
+                return ImportResult.Error("The theme assets must be a JSON array.")
+            }
+            val settingsField = document.opt("settings")
+            if (settingsField != null && settingsField != JSONObject.NULL && settingsField !is JSONObject) {
+                return ImportResult.Error("The theme settings must be a JSON object.")
+            }
+            val validatedAssets = validateAssets(context, assetsField as? JSONArray ?: JSONArray())
             val staged = stageAssets(context, validatedAssets)
             val settingsSnapshot = snapshotSettings()
             val previousFont = backupCurrentFont(context, staged.directory)
@@ -205,7 +214,7 @@ object ThemeShareManager {
                 MmkvManager.decodeSettingsBool(AppConfig.PREF_APP_FONT_USE_CUSTOM, false)
             var committed: CommittedAssets? = null
             try {
-                importSettings(document.optJSONObject("settings") ?: JSONObject())
+                importSettings(settingsField as? JSONObject ?: JSONObject())
                 committed = commitStagedAssets(
                     context = context,
                     staged = staged,
@@ -225,6 +234,11 @@ object ThemeShareManager {
                         CustomFontManager.clearFont(context)
                     }
                     MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, previousFontEnabled)
+                    if (previousFontEnabled) {
+                        CustomFontManager.applyGlobalOverride(context)
+                    } else {
+                        CustomFontManager.restoreGlobalOverride()
+                    }
                 }
                 throw e
             } finally {
@@ -354,7 +368,7 @@ object ThemeShareManager {
             assetFromUri(context, spec.id, spec.preferenceKey, spec.filePrefix)?.let(::put)
         }
         CustomFontManager.getFontFile(context)?.takeIf { it.exists() }?.let { file ->
-            val bytes = readBoundedAsset(file.inputStream())
+            val bytes = file.inputStream().use(::readBoundedAsset)
             if (bytes != null) {
                 put(JSONObject().apply {
                         put("id", "customFont")
@@ -436,13 +450,27 @@ object ThemeShareManager {
         return validated
     }
 
+    private fun parseTypedInt(raw: Any?, fallback: Int): Int = when (raw) {
+        is Int -> raw
+        is Long -> if (raw in Int.MIN_VALUE..Int.MAX_VALUE) raw.toInt() else fallback
+        is Number -> {
+            val d = raw.toDouble()
+            if (d.isFinite() && d == kotlin.math.floor(d) && d >= Int.MIN_VALUE && d <= Int.MAX_VALUE) {
+                d.toInt()
+            } else {
+                fallback
+            }
+        }
+        else -> fallback
+    }
+
     private fun importSettings(settings: JSONObject) {
         // For every known setting key, apply the value from the theme file when present;
         // otherwise fall back to the default value instead of leaving the old value untouched.
         booleanKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)
             val value = if (typedValue != null && typedValue.optString("type") == "boolean") {
-                typedValue.optBoolean("value")
+                (typedValue.opt("value") as? Boolean) ?: defaultBooleanValue(key)
             } else {
                 defaultBooleanValue(key)
             }
@@ -451,7 +479,7 @@ object ThemeShareManager {
         intKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)
             val value = if (typedValue != null && typedValue.optString("type") == "int") {
-                typedValue.optInt("value")
+                parseTypedInt(typedValue.opt("value"), defaultIntValue(key))
             } else {
                 defaultIntValue(key)
             }
@@ -460,7 +488,8 @@ object ThemeShareManager {
         floatKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)
             val value = if (typedValue != null && typedValue.optString("type") == "float") {
-                typedValue.optDouble("value").toFloat()
+                (typedValue.opt("value") as? Number)?.toFloat()?.takeIf { it.isFinite() }
+                    ?: defaultFloatValue(key)
             } else {
                 defaultFloatValue(key)
             }
@@ -469,7 +498,7 @@ object ThemeShareManager {
         stringKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)
             val value = if (typedValue != null && typedValue.optString("type") == "string") {
-                typedValue.optString("value")
+                (typedValue.opt("value") as? String) ?: defaultStringValue(key)
             } else {
                 defaultStringValue(key)
             }
@@ -553,7 +582,10 @@ object ThemeShareManager {
                     val isSound = spec in soundAssets
                     val extension = asset.fileName.substringAfterLast('.', if (isSound) "bin" else "jpg")
                         .lowercase()
-                        .takeIf { if (isSound) it.length in 1..8 else it in setOf("jpg", "jpeg", "png", "webp") }
+                        .takeIf {
+                            if (isSound) SOUND_EXTENSION_REGEX.matches(it)
+                            else it in setOf("jpg", "jpeg", "png", "webp")
+                        }
                         ?: if (isSound) "bin" else "jpg"
                     val destinationDirectory = if (isSound) soundDirectory else bannerDirectory
                     val destination = File(

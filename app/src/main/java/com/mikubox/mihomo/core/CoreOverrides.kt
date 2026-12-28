@@ -231,9 +231,44 @@ object CoreOverrides {
             .put("geosite", "$base/${com.miku.ray.AppConfig.GEOSITE_DAT}")
     }
 
+    /**
+     * Parses a JSON object whose values are strictly strings or arrays of
+     * strings (as Mihomo requires for `hosts` and `dns.nameserver-policy`).
+     * Returns null when the JSON is malformed or contains unsupported value types.
+     */
+    internal fun parseStringOrStringListMap(raw: String): JSONObject? {
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: org.json.JSONException) {
+            return null
+        }
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.opt(key)
+            when (value) {
+                is String -> Unit
+                is JSONArray -> {
+                    for (i in 0 until value.length()) {
+                        if (value.opt(i) !is String) return null
+                    }
+                }
+                else -> return null
+            }
+        }
+        return obj
+    }
+
     /** Core-wide keys, merged over the profile's own settings. */
     fun coreJson(context: Context): JSONObject = JSONObject().apply {
-        extra(context, "hosts").takeIf(String::isNotBlank)?.let { put("hosts", JSONObject(it)) }
+        extra(context, "hosts").takeIf(String::isNotBlank)?.let { raw ->
+            val parsed = parseStringOrStringListMap(raw)
+            if (parsed != null) {
+                put("hosts", parsed)
+            } else {
+                com.miku.ray.util.LogUtil.w(message = "Ignoring malformed extra.hosts override")
+            }
+        }
         extra(context, "global-ua").takeIf(String::isNotBlank)?.let { put("global-ua", it) }
         extra(context, "authentication").takeIf(String::isNotBlank)?.let { put("authentication", JSONArray(it.lines().filter(String::isNotBlank))) }
         putFlag(this, "miku-tls-verify", tlsVerification(context))
@@ -250,7 +285,9 @@ object CoreOverrides {
 
     /** Keys merged into the profile's `tun:` section. */
     fun tunJson(context: Context): JSONObject = JSONObject().apply {
-        put("dns-hijack", JSONArray(dnsHijack(context).split(Regex("[\\s,]+" )).filter(String::isNotBlank)))
+        if (prefs(context).contains("dns_hijack")) {
+            put("dns-hijack", JSONArray(dnsHijack(context).split(Regex("[\\s,]+")).filter(String::isNotBlank)))
+        }
         udpTimeout(context).takeIf { it > 0 }?.let { put("udp-timeout", it) }
         icmpTimeout(context).takeIf { it > 0 }?.let { put("icmp-timeout", it) }
         putFlag(this, "endpoint-independent-nat", endpointIndependentNat(context))

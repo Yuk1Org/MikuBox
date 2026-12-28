@@ -51,53 +51,92 @@ object BackupManager {
     fun validate(context: Context, json: String) { parse(context, json) }
 
     fun import(context: Context, json: String) {
-        parse(context, json).forEach { check(it.commit()) { "Could not persist restored settings" } }
+        val editors = parse(context, json)
+        val previous = export(context)
+        var committedCount = 0
+        try {
+            for (editor in editors) {
+                check(editor.commit()) { "Could not persist restored settings" }
+                committedCount += 1
+            }
+        } catch (error: Throwable) {
+            if (committedCount > 0) {
+                val rollbackEditors = runCatching { parse(context, previous, validate = false) }.getOrNull()
+                rollbackEditors?.take(committedCount)?.forEach { rollbackEditor ->
+                    runCatching { rollbackEditor.commit() }
+                }
+            }
+            throw error
+        }
     }
 
-    private fun parse(context: Context, json: String): List<android.content.SharedPreferences.Editor> {
+    private fun parse(
+        context: Context,
+        json: String,
+        validate: Boolean = true,
+    ): List<android.content.SharedPreferences.Editor> {
         val root = JSONObject(json)
         require(root.getInt("version") == VERSION) { "Unsupported backup version" }
         val stores = root.getJSONObject("stores")
         // Parse every store before applying any editor. A malformed later store
-        // must not leave earlier stores overwritten by a failed import.
+        // must not leave earlier stores overwritten by a failed import. Iterate
+        // STORES so any store omitted from the backup JSON is cleared instead of
+        // leaking pre-restore state.
         val editors = mutableListOf<android.content.SharedPreferences.Editor>()
-        for (name in stores.keys()) {
-            if (name !in STORES) continue
-            val entries = stores.getJSONObject(name)
+        for (name in STORES) {
             val editor = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear()
-            for (key in entries.keys()) {
-                val entry = entries.getJSONObject(key)
-                val type = entry.getString("t")
-                requireKnownType(name, key, type)
-                when (type) {
-                    "s" -> {
-                        val value = entry.getString("v")
-                        if (name == "miku_core_overrides") {
-                            when (key) {
-                                "extra.${ScriptLibrary.KEY}" -> ScriptLibrary.decode(value)
-                                "extra.hosts", "extra.dns.nameserver-policy" ->
-                                    if (value.isNotBlank()) JSONObject(value)
-                            }
-                        }
-                        if (name == "mihomo_profiles") {
-                            when (key) {
-                                "profiles" -> com.mikubox.mihomo.profile.MihomoProfileStore.validateBackupContent(value)
-                                "groups" -> com.mikubox.mihomo.profile.ProfileGroups.validateBackupContent(value)
-                            }
-                        }
-                        editor.putString(key, value)
+            if (stores.has(name)) {
+                val entries = stores.getJSONObject(name)
+                for (key in entries.keys()) {
+                    val entry = entries.getJSONObject(key)
+                    val type = entry.getString("t")
+                    if (validate) {
+                        requireKnownType(name, key, type)
                     }
-                    "i" -> editor.putInt(key, entry.getInt("v"))
-                    "l" -> editor.putLong(key, entry.getLong("v"))
-                    "b" -> editor.putBoolean(key, entry.getBoolean("v"))
-                    "f" -> editor.putFloat(key, entry.getDouble("v").toFloat())
-                    "ss" -> {
-                        val arr = entry.getJSONArray("v")
-                        val set = HashSet<String>()
-                        for (i in 0 until arr.length()) set.add(arr.getString(i))
-                        editor.putStringSet(key, set)
+                    when (type) {
+                        "s" -> {
+                            val value = entry.getString("v")
+                            if (validate) {
+                                if (name == "miku_core_overrides") {
+                                    when (key) {
+                                        "extra.${ScriptLibrary.KEY}" -> ScriptLibrary.decode(value)
+                                        "extra.hosts", "extra.dns.nameserver-policy" ->
+                                            if (value.isNotBlank()) JSONObject(value)
+                                    }
+                                }
+                                if (name == "mihomo_profiles") {
+                                    when (key) {
+                                        "profiles" -> com.mikubox.mihomo.profile.MihomoProfileStore.validateBackupContent(value)
+                                        "groups" -> com.mikubox.mihomo.profile.ProfileGroups.validateBackupContent(value)
+                                    }
+                                }
+                            }
+                            editor.putString(key, value)
+                        }
+                        "i" -> {
+                            val raw = entry.get("v")
+                            val intValue = when (raw) {
+                                is Int -> raw
+                                is Long -> if (raw in Int.MIN_VALUE..Int.MAX_VALUE) {
+                                    raw.toInt()
+                                } else {
+                                    error("Backup Int value for $name/$key is out of range")
+                                }
+                                else -> error("Backup Int value for $name/$key must be an integer")
+                            }
+                            editor.putInt(key, intValue)
+                        }
+                        "l" -> editor.putLong(key, entry.getLong("v"))
+                        "b" -> editor.putBoolean(key, entry.getBoolean("v"))
+                        "f" -> editor.putFloat(key, entry.getDouble("v").toFloat())
+                        "ss" -> {
+                            val arr = entry.getJSONArray("v")
+                            val set = HashSet<String>()
+                            for (i in 0 until arr.length()) set.add(arr.getString(i))
+                            editor.putStringSet(key, set)
+                        }
+                        else -> error("Unknown backup value type")
                     }
-                    else -> error("Unknown backup value type")
                 }
             }
             editors += editor

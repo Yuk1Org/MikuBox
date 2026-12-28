@@ -195,18 +195,21 @@ val prepareMihomoOverlay by tasks.registering {
         }
         val singTunDir = File(modulePath.toString().trim())
         check(singTunDir.resolve("stack_gvisor_filter.go").isFile) { "sing-tun filter source not found" }
+        check(singTunDir.resolve("stack_system.go").isFile) { "sing-tun system stack source not found" }
         // Go forbids overlays inside GOMODCACHE. Patch an isolated generated
         // copy instead, with a separate modfile shared by builds and tests.
         patchedSingTun.get().asFile.walkTopDown().forEach { it.setWritable(true) }
         sync {
             from(singTunDir)
-            exclude("stack_gvisor_filter.go")
+            exclude("stack_gvisor_filter.go", "stack_system.go")
             into(patchedSingTun)
             dirPermissions { unix("0755") }
             filePermissions { unix("0644") }
         }
         rootProject.file("core/patches/stack_gvisor_filter.go").copyTo(
             patchedSingTun.get().file("stack_gvisor_filter.go").asFile, overwrite = true)
+        rootProject.file("core/patches/stack_system.go").copyTo(
+            patchedSingTun.get().file("stack_system.go").asFile, overwrite = true)
         val patchedMod = mihomoPatchedMod.get().asFile
         mihomoBridgeDir.resolve("go.mod").copyTo(patchedMod, overwrite = true)
         mihomoBridgeDir.resolve("go.sum").copyTo(patchedMod.resolveSibling("mihomo-patched.sum"), overwrite = true)
@@ -221,6 +224,13 @@ val prepareMihomoOverlay by tasks.registering {
         val replacements = mapOf(
             mihomoSourceDir.resolve("listener/sing_tun/server_notwindows.go") to rootProject.file("core/patches/server_notwindows.go"),
             mihomoSourceDir.resolve("dns/patch_android.go") to rootProject.file("core/patches/patch_android.go"),
+            mihomoSourceDir.resolve("dns/doh.go") to rootProject.file("core/patches/doh.go"),
+            mihomoSourceDir.resolve("dns/doq.go") to rootProject.file("core/patches/doq.go"),
+            mihomoSourceDir.resolve("hub/route/server.go") to rootProject.file("core/patches/route_server.go"),
+            mihomoSourceDir.resolve("tunnel/tunnel.go") to rootProject.file("core/patches/tunnel.go"),
+            mihomoSourceDir.resolve("listener/inner/tcp.go") to rootProject.file("core/patches/inner_tcp.go"),
+            mihomoSourceDir.resolve("log/log.go") to rootProject.file("core/patches/log.go"),
+            mihomoSourceDir.resolve("common/queue/queue.go") to rootProject.file("core/patches/queue.go"),
         )
         overlay.writeText("{\"Replace\":{" + replacements.entries.joinToString(",") {
             "\"${jsonPath(it.key)}\":\"${jsonPath(it.value)}\""

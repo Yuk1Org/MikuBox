@@ -19,6 +19,7 @@ import com.miku.ray.MikuSubscriptions
 import com.miku.ray.R
 import com.miku.ray.ui.base.HelperBaseActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +40,9 @@ class SubSettingActivity : HelperBaseActivity() {
     private lateinit var emptyState: View
     private lateinit var adapter: SubscriptionAdapter
     private var query: String = ""
+    private var reloadJob: Job? = null
+    private var reloadSeq: Long = 0L
+    private var refreshing: Boolean = false
     private var pendingQrBitmap: android.graphics.Bitmap? = null
 
     private val saveQrImage = registerForActivityResult(
@@ -109,9 +113,11 @@ class SubSettingActivity : HelperBaseActivity() {
 
     private fun reload() {
         val requestedQuery = query
-        lifecycleScope.launch {
+        val seq = ++reloadSeq
+        reloadJob?.cancel()
+        reloadJob = lifecycleScope.launch {
             val all = withContext(Dispatchers.IO) { MikuSubscriptions.list() }
-            if (requestedQuery != query) return@launch
+            if (seq != reloadSeq || requestedQuery != query) return@launch
             val visible = if (requestedQuery.isEmpty()) {
                 all
             } else {
@@ -207,17 +213,25 @@ class SubSettingActivity : HelperBaseActivity() {
     }
 
     private fun refreshAll() {
+        if (refreshing) return
+        refreshing = true
+        showLoading()
         lifecycleScope.launch {
-            val ids = withContext(Dispatchers.IO) { MikuSubscriptions.list().map { it.id } }
-            if (ids.isEmpty()) return@launch
-            val results = withContext(Dispatchers.IO) { ids.map { MikuSubscriptions.refresh(it) } }
-            val message = if (results.all { it }) {
-                R.string.title_alerter_success
-            } else {
-                R.string.title_alerter_error
+            try {
+                val ids = withContext(Dispatchers.IO) { MikuSubscriptions.list().map { it.id } }
+                if (ids.isEmpty()) return@launch
+                val results = withContext(Dispatchers.IO) { ids.map { MikuSubscriptions.refresh(it) } }
+                val message = if (results.all { it }) {
+                    R.string.title_alerter_success
+                } else {
+                    R.string.title_alerter_error
+                }
+                android.widget.Toast.makeText(this@SubSettingActivity, message, android.widget.Toast.LENGTH_SHORT).show()
+                reload()
+            } finally {
+                refreshing = false
+                hideLoading()
             }
-            android.widget.Toast.makeText(this@SubSettingActivity, message, android.widget.Toast.LENGTH_SHORT).show()
-            reload()
         }
     }
 

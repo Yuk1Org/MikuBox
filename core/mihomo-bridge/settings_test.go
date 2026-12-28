@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,5 +190,168 @@ func serveTLSHTTPOverSocks5(listener net.Listener) {
 			}
 			fmt.Fprint(conn, tlsHTTPOKResponse)
 		}(conn)
+	}
+}
+
+func TestStartStripsDesktopKeysAfterOverridesAndClearsEffectiveOnStopAndError(t *testing.T) {
+	var uiHits atomic.Int32
+	uiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uiHits.Add(1)
+		time.Sleep(5 * time.Second)
+	}))
+	defer uiServer.Close()
+
+	dnsPort := reserveUDPPort(t)
+	mixedPort := reserveTCPPort(t)
+	dnsListenAddr := fmt.Sprintf("127.0.0.1:%d", dnsPort)
+	cfg := fmt.Sprintf(`mixed-port: %d
+mode: rule
+external-ui: ui
+external-ui-url: %s/ui.zip
+external-ui-name: dashboard
+rules:
+  - MATCH,DIRECT
+`, mixedPort, uiServer.URL)
+	dnsOverride := fmt.Sprintf("enable: true\nlisten: %s\nnameserver:\n  - 1.1.1.1\n", dnsListenAddr)
+	overridesJSON := fmt.Sprintf(`{"dns":{"listen":"%s"},"external-ui":"ui2","external-ui-url":"%s/ui2.zip","external-ui-name":"dash2","iptables":{"enable":true},"external-controller-unix":"/tmp/mihomo-test.sock"}`, dnsListenAddr, uiServer.URL)
+
+	started := time.Now()
+	if _, err := start(cfg, t.TempDir(), -1, dnsOverride, overridesJSON); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatalf("start stalled (likely AutoDownloadUI): %v", time.Since(started))
+	}
+	core.Lock()
+	core.running = true
+	dnsListen := core.effective["dns_listen"]
+	core.Unlock()
+	t.Cleanup(MihomoStop)
+
+	if uiHits.Load() != 0 {
+		t.Fatalf("external-ui-url was requested %d times, want 0", uiHits.Load())
+	}
+	if dnsListen != nil {
+		t.Fatalf("dns_listen leaked into effective config: %#v", dnsListen)
+	}
+	// Verify dns.listen port was never bound.
+	udpConn, err := net.ListenPacket("udp", dnsListenAddr)
+	if err != nil {
+		t.Fatalf("dns.listen port %s was bound despite sanitization: %v", dnsListenAddr, err)
+	}
+	_ = udpConn.Close()
+
+	MihomoStop()
+	var info map[string]any
+	if err := json.Unmarshal([]byte(runtimeInfoJSON()), &info); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasMode := info["mixed_port"]; hasMode {
+		t.Fatalf("expected core.effective to be cleared after MihomoStop, got %#v", info)
+	}
+
+	// Failed start must also leave core.effective cleared.
+	if _, err := start("proxies:\n  - {name: bad, type: ss, server: 1.2.3.4, port: 443, cipher: nonexistent-cipher, password: x}\n", t.TempDir(), -1, "", ""); err == nil {
+		t.Fatal("expected invalid cipher config to fail")
+	}
+	core.Lock()
+	eff := core.effective
+	core.Unlock()
+	if eff != nil {
+		t.Fatalf("expected core.effective == nil after failed start, got %#v", eff)
+	}
+}
+
+func TestSelectProxyDoesNotHoldCoreLockDuringFallbackURLTest(t *testing.T) {
+	// Stalling TCP server accepts the connection and holds it open so Fallback.Set's
+	// synchronous URLTest blocks in network I/O instead of returning immediately.
+	stallingLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseStall := make(chan struct{})
+	var closeOnce sync.Once
+	closeStall := func() {
+		closeOnce.Do(func() {
+			close(releaseStall)
+			_ = stallingLn.Close()
+		})
+	}
+	defer closeStall()
+	accepted := make(chan struct{}, 4)
+	go func() {
+		for {
+			conn, err := stallingLn.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				<-releaseStall
+			}(conn)
+		}
+	}()
+
+	_, stallPort, _ := net.SplitHostPort(stallingLn.Addr().String())
+	mixedPort := reserveTCPPort(t)
+	cfg := fmt.Sprintf(`mixed-port: %d
+mode: rule
+proxies:
+  - {name: Stalling, type: http, server: 127.0.0.1, port: %s}
+proxy-groups:
+  - name: FB
+    type: fallback
+    url: http://127.0.0.1:%s/generate_204
+    interval: 600
+    lazy: true
+    proxies:
+      - Stalling
+      - DIRECT
+rules:
+  - MATCH,FB
+`, mixedPort, stallPort, stallPort)
+
+	if _, err := start(cfg, t.TempDir(), -1, "", ""); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	core.Lock()
+	core.running = true
+	core.Unlock()
+	t.Cleanup(MihomoStop)
+
+	selectDone := make(chan error, 1)
+	go func() {
+		selectDone <- selectProxy("FB", "Stalling")
+	}()
+
+	select {
+	case <-accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Fallback.Set never dialed the stalling proxy")
+	}
+
+	// core.Lock() must NOT be held while Fallback.Set is blocked in URLTest.
+	infoStarted := time.Now()
+	_ = runtimeInfoJSON()
+	if elapsed := time.Since(infoStarted); elapsed > 500*time.Millisecond {
+		t.Fatalf("runtimeInfoJSON blocked %v waiting on Fallback.Set", elapsed)
+	}
+
+	stopStarted := time.Now()
+	MihomoStop()
+	if elapsed := time.Since(stopStarted); elapsed > 2*time.Second {
+		t.Fatalf("MihomoStop blocked %v waiting on Fallback.Set", elapsed)
+	}
+
+	// Unblock the stalling listener and wait for the background selectProxy goroutine to exit.
+	closeStall()
+	select {
+	case <-selectDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("selectProxy goroutine did not exit after listener closed")
 	}
 }

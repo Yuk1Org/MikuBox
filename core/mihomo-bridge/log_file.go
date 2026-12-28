@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -40,16 +41,27 @@ var coreLog rotatingCoreLog
 func (l *rotatingCoreLog) open(path string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return fmt.Errorf("log path %q is a directory", path)
+	}
+	// Open and verify the replacement file before closing or rotating the active
+	// log so a bad path or permission error never destroys the current session log.
+	tmpPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".new")
+	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
 	if l.file != nil {
 		_ = l.file.Close()
 		l.file = nil
 		l.size = 0
 	}
-	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
 		_ = os.Rename(path, path+coreLogBackupSuffix)
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = file.Close()
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	l.path = path

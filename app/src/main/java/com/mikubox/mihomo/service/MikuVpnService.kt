@@ -74,6 +74,7 @@ class MikuVpnService : VpnService(), ServiceControl {
      */
     @Volatile
     private var stopping = false
+    @Volatile private var latestStartId = 0
 
     /**
      * Set while a start request is outstanding; cleared when one begins or when
@@ -95,6 +96,7 @@ class MikuVpnService : VpnService(), ServiceControl {
      * notification. The exit IP is probed far less often - it costs a network
      * round trip per endpoint - and is cached between beats.
      */
+    @Volatile
     private var statsScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
     )
@@ -143,6 +145,8 @@ class MikuVpnService : VpnService(), ServiceControl {
     internal var connectionSoundHandler: (Context, Boolean) -> Unit = { ctx, connected ->
         if (connected) SoundPlayer.playConnect(ctx) else SoundPlayer.playDisconnect(ctx)
     }
+
+    internal var foregroundNotificationStarter: (() -> Boolean)? = null
 
     internal val trafficListener = object : TrafficController.Listener {
         override fun onTraffic(
@@ -205,6 +209,7 @@ class MikuVpnService : VpnService(), ServiceControl {
     override fun getService(): Service = this
 
     override fun startService() {
+        if (running || starting) return
         startRequested = true
         startVpn()
     }
@@ -229,9 +234,11 @@ class MikuVpnService : VpnService(), ServiceControl {
         // therefore has no request behind it.
         if (intent == null) {
             LogUtil.i(message = "service command with no intent; not starting")
-            if (!running && !starting) stopSelf()
+            startForegroundNotification()
+            if (!running && !starting) stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        latestStartId = maxOf(latestStartId, startId)
         val source = intent.getStringExtra(EXTRA_START_SOURCE) ?: when {
             // The platform starting an always-on VPN the user configured at the
             // system level; not this app waking itself.
@@ -244,6 +251,12 @@ class MikuVpnService : VpnService(), ServiceControl {
         )
         when (action) {
             vpnAction(packageName, ACTION_STOP) -> {
+                // Any startService/startForegroundService delivery must be matched by
+                // startForeground() before the service stops; Android 12+ otherwise
+                // throws ForegroundServiceDidNotStartInTimeException if a pending
+                // startForegroundService (e.g. notification stop PendingIntent or a
+                // racing connect) is still unacknowledged when we stopForeground.
+                startForegroundNotification()
                 startRequested = false
                 startReplayQueued = false
                 // A connect queued behind the previous teardown belongs to a
@@ -259,12 +272,17 @@ class MikuVpnService : VpnService(), ServiceControl {
                 // here, leaving an empty foreground-less service the platform
                 // then recreated on its own. While a start is still in flight
                 // the request waits for the tunnel to come up instead.
-                if (starting) return START_NOT_STICKY
-                if (tunFd == MihomoCore.NO_TUN) {
-                    LogUtil.i(message = "reload ignored: no tunnel is up")
-                    stopSelf()
+                if (starting) {
+                    startForegroundNotification()
                     return START_NOT_STICKY
                 }
+                if (tunFd == MihomoCore.NO_TUN) {
+                    LogUtil.i(message = "reload ignored: no tunnel is up")
+                    startForegroundNotification()
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+                startForegroundNotification()
                 restartVpn()
                 return START_NOT_STICKY
             }
@@ -272,13 +290,18 @@ class MikuVpnService : VpnService(), ServiceControl {
             vpnAction(packageName, ACTION_REFRESH) -> {
                 // Same reasoning as ACTION_RESTART: a refresh for a service that
                 // no longer runs must not turn into a live empty service.
-                if (starting) return START_NOT_STICKY
+                if (starting) {
+                    startForegroundNotification()
+                    return START_NOT_STICKY
+                }
                 if (tunFd == MihomoCore.NO_TUN) {
                     LogUtil.i(message = "refresh ignored: no tunnel is up")
-                    stopSelf()
+                    startForegroundNotification()
+                    stopSelfResult(startId)
                     return START_NOT_STICKY
                 }
                 // Settings the running service can adopt without touching the core.
+                startForegroundNotification()
                 applyRuntimeSettings()
                 return START_NOT_STICKY
             }
@@ -293,12 +316,17 @@ class MikuVpnService : VpnService(), ServiceControl {
             action == SERVICE_INTERFACE
         if (!startAction) {
             LogUtil.w(message = "unhandled service action: $action; not starting the tunnel")
-            if (!running && !starting) stopSelf()
+            startForegroundNotification()
+            if (!running && !starting) stopSelfResult(startId)
             return START_NOT_STICKY
         }
         if (!running && !starting) {
             startRequested = true
             startVpn()
+        } else {
+            // startForegroundService() delivery while already running or starting:
+            // startVpn() is skipped, so acknowledge the foreground contract here.
+            startForegroundNotification()
         }
         // Never asked to come back on our own: a process killed with the tunnel
         // up stays down until the user connects again.
@@ -307,7 +335,10 @@ class MikuVpnService : VpnService(), ServiceControl {
 
     override fun onDestroy() {
         stopVpn()
+        CoreServiceManager.unregisterControlReceiver(this)
         CoreServiceManager.clearServiceControl(this)
+        stopping = false
+        latestStartId = 0
         super.onDestroy()
     }
 
@@ -329,20 +360,14 @@ class MikuVpnService : VpnService(), ServiceControl {
 
     private fun startVpn() {
         if (starting) return
-        // A stop cancels this scope, and the system may reuse this very
-        // instance for the next start before the destroy lands — recreate it
-        // or every notification probe would silently no-op. A restart reaches
-        // here without a stop in between (stopCore does not cancel), so cancel
-        // the previous scope explicitly: its probe coroutines would otherwise
-        // linger until their own generation guards expire.
-        statsScope.cancel()
-        statsScope = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
-        )
+        if (running) {
+            startRequested = false
+            return
+        }
         if (tunFd != MihomoCore.NO_TUN) {
-            // A tunnel is still registered: either it already serves this request,
-            // or a teardown that was asked for a moment ago is queued behind it.
-            // Replay the request after that queue drained instead of dropping it.
+            // A tunnel is still registered: a teardown that was asked for a
+            // moment ago is queued behind it. Replay the request after that
+            // queue drains instead of dropping it.
             //
             // This return must not outrun the startForegroundService contract
             // (every explicit start arrives that way): promote — or, when the
@@ -363,6 +388,16 @@ class MikuVpnService : VpnService(), ServiceControl {
             }
             return
         }
+        // A stop cancels this scope, and the system may reuse this very
+        // instance for the next start before the destroy lands — recreate it
+        // or every notification probe would silently no-op. A restart reaches
+        // here without a stop in between (stopCore does not cancel), so cancel
+        // the previous scope explicitly: its probe coroutines would otherwise
+        // linger until their own generation guards expire.
+        statsScope.cancel()
+        statsScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
         startRequested = false
         starting = true
         stopping = false
@@ -380,6 +415,11 @@ class MikuVpnService : VpnService(), ServiceControl {
             // outright — a background start without an exemption — rejects both,
             // and the FGS start-timeout may still fire; that residual window is
             // a platform limit this retry narrows but cannot close.
+            reportStartFailure("Could not start foreground VPN notification")
+            // A foreground start may still be pending with the platform: call
+            // startForegroundNotification() once more before stopVpn() so the
+            // pending start is acknowledged and stopSelfResult cannot trip
+            // ForegroundServiceDidNotStartInTimeException.
             stopVpn()
             return
         }
@@ -424,7 +464,8 @@ class MikuVpnService : VpnService(), ServiceControl {
                         val coreReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
                         LogUtil.d(message = "[VPN] core prepared gen=$request elapsedMs=$coreReadyMs")
                         check(generation.get() == request) { "VPN startup cancelled" }
-                        fd = establishTun() ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
+                        fd = establishTun(config) ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
+                        com.mikubox.mihomo.core.AndroidNetworkBridge.applyUnderlyingNetwork(this)
                         val tunReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
                         LogUtil.d(message = "[VPN] tun established gen=$request fd=$fd elapsedMs=$tunReadyMs")
                         MihomoCore.attachTun(fd).getOrThrow()
@@ -495,6 +536,7 @@ class MikuVpnService : VpnService(), ServiceControl {
                     TrafficController.setGroupTagsProvider {
                         com.mikubox.mihomo.core.MikuRayCoreBridge.trafficGroupNames()
                     }
+                    TrafficController.setExternalProfileTrafficOwner(true)
                     TrafficController.setListener(trafficListener)
                     TrafficController.start()
                     emitConnectionSound(connected = true)
@@ -703,6 +745,7 @@ class MikuVpnService : VpnService(), ServiceControl {
 
     private val startupTimeout = Runnable {
         if (starting) {
+            startForegroundNotification()
             reportStartFailure("VPN preparation timed out")
             stopVpn()
         }
@@ -711,6 +754,9 @@ class MikuVpnService : VpnService(), ServiceControl {
     private fun reportStartFailure(detail: String) {
         val message = detail.ifBlank { getString(R.string.mihomo_start_failed) }
         LogUtil.e(message = "VPN start failed: $message")
+        // Any receiver reacting to the failure broadcast may tear the service
+        // down; acknowledge a pending foreground start before that can happen.
+        startForegroundNotification()
         sendBroadcast(
             Intent(vpnAction(packageName, ACTION_VPN_START_FAILED))
                 .setPackage(packageName)
@@ -768,11 +814,16 @@ class MikuVpnService : VpnService(), ServiceControl {
         val hadTunnel = tunFd != MihomoCore.NO_TUN
         com.miku.ray.handler.ExitIpSnapshot.invalidate()
         val stopGeneration = generation.incrementAndGet()
-        val stoppingRevision = ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTING)
+        if (ConnectionStatus.phase.value != ConnectionStatus.Phase.DISCONNECTING &&
+            ConnectionStatus.phase.value != ConnectionStatus.Phase.DISCONNECTED
+        ) {
+            ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTING)
+        }
         checkpointHandler.removeCallbacks(startupTimeout)
         starting = false
         running = false
         startedAtMillis = 0L
+        com.mikubox.mihomo.core.MikuRayRoutingMode.onStopped()
         lastProxyUpBps = 0L
         lastProxyDownBps = 0L
         lastDirectUpBps = 0L
@@ -783,6 +834,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         checkpointHandler.removeCallbacks(notificationStatsUpdate)
         TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
+        TrafficController.setExternalProfileTrafficOwner(false)
         com.mikubox.mihomo.core.MikuRayCoreBridge.invalidateTrafficGroupCache()
         if (hadTunnel && playDisconnectSound) {
             emitConnectionSound(connected = false)
@@ -795,7 +847,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         tunFd = MihomoCore.NO_TUN
         val finishTeardown: () -> Unit = {
             if (generation.get() == stopGeneration) {
-                if (ConnectionStatus.revision == stoppingRevision) {
+                if (ConnectionStatus.phase.value == ConnectionStatus.Phase.DISCONNECTING && !starting && !running) {
                     ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
                 }
                 if (hadTunnel) {
@@ -809,7 +861,10 @@ class MikuVpnService : VpnService(), ServiceControl {
         val queued = runCatching {
             startExecutor.execute {
                 runCatching { CoreServiceRuntime.stop(this) }
-                if (generation.get() == stopGeneration) com.mikubox.mihomo.core.AndroidNetworkBridge.stop(this)
+                if (generation.get() == stopGeneration) {
+                    MihomoCoreSettings.clearSessionMixedPort()
+                    com.mikubox.mihomo.core.AndroidNetworkBridge.stop(this)
+                }
                 checkpointHandler.post(finishTeardown)
             }
         }
@@ -823,6 +878,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         // stopSelf — and the second pass must be a no-op (see [stopping]).
         if (stopping) return
         stopping = true
+        val stopStartId = latestStartId
         LogUtil.i(message = "stop requested")
         // The tunnel is going away: a restart request that was waiting for the
         // connect to finish must not resurrect it (the debounce callback's own
@@ -835,7 +891,11 @@ class MikuVpnService : VpnService(), ServiceControl {
         stopCore(
             onStopped = {
                 runCatching { stopForegroundCompat() }
-                runCatching { stopSelf() }
+                if (stopStartId > 0) {
+                    runCatching { stopSelfResult(stopStartId) }
+                } else {
+                    runCatching { stopSelf() }
+                }
             },
         )
     }
@@ -846,15 +906,44 @@ class MikuVpnService : VpnService(), ServiceControl {
      * after startup regardless of the result. Thus failure cleanup and stop can
      * never close a descriptor still owned by the other runtime.
      */
-    private fun establishTun(): Int? {
+    internal data class TunSpec(
+        val ipv4Address: String,
+        val ipv6Address: String?,
+        val dnsServers: List<String>,
+        val routes: List<String>,
+    )
+
+    internal fun buildTunSpec(config: String): TunSpec {
+        val address = AndroidVpnSettings.interfaceAddress(this)
+        val ipv6Inbound = AndroidVpnSettings.ipv6Inbound(this)
+        val configuredDns = AndroidVpnSettings.tunDnsServers(this)
+        val hijackDisabled = CoreOverrides.dnsHijack(this).isBlank()
+        val v4Dns = configuredDns.filter { ':' !in it }
+            .ifEmpty { listOf(if (hijackDisabled) "1.1.1.1" else address.ipv4Router) }
+        val v6Dns = if (ipv6Inbound) {
+            configuredDns.filter { ':' in it }
+                .ifEmpty { listOf(if (hijackDisabled) "2606:4700:4700::1111" else address.ipv6Router) }
+        } else {
+            emptyList()
+        }
+        val routes = com.mikubox.mihomo.core.VpnRoutes.selected(this, config, ipv6Inbound)
+        return TunSpec(
+            ipv4Address = address.ipv4Client,
+            ipv6Address = if (ipv6Inbound) address.ipv6Client else null,
+            dnsServers = v4Dns + v6Dns,
+            routes = routes,
+        )
+    }
+
+    internal fun establishTun(config: String): Int? {
         // Every value here comes from the screen that owns it, so the switch and
         // the tunnel agree (see AndroidVpnSettings).
         val appMode = AndroidVpnSettings.perAppMode(this)
-        val address = AndroidVpnSettings.interfaceAddress(this)
+        val spec = buildTunSpec(config)
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(AndroidVpnSettings.mtu(this))
-            .addAddress(address.ipv4Client, PRIVATE_VLAN4_PREFIX)
+            .addAddress(spec.ipv4Address, PRIVATE_VLAN4_PREFIX)
         // Apps targeting Q+ are metered by default, which made every network look
         // metered while connected and stalled Wi-Fi-only downloads and jobs; false
         // lets the VPN inherit the meteredness of the network underneath.
@@ -865,18 +954,11 @@ class MikuVpnService : VpnService(), ServiceControl {
         // tunnel advertises an address inside itself and the core hijacks port 53.
         // The setting may name resolvers instead; they are reached through the
         // tunnel either way, so the hijack still answers them.
-        AndroidVpnSettings.tunDnsServers(this).takeIf { it.isNotEmpty() }
-            ?.forEach { builder.addDnsServer(it) }
-            ?: builder.addDnsServer(if (CoreOverrides.dnsHijack(this).isBlank()) "1.1.1.1" else address.ipv4Router)
-        com.mikubox.mihomo.core.VpnRoutes.selected(this,
-            MihomoProfileStore.selected(this)?.config.orEmpty(), AndroidVpnSettings.ipv6Inbound(this)).forEach { route ->
+        spec.dnsServers.forEach { builder.addDnsServer(it) }
+        spec.routes.forEach { route ->
             builder.addRoute(route.substringBefore('/'), route.substringAfter('/').toInt())
         }
-        if (AndroidVpnSettings.ipv6Inbound(this)) {
-            builder.addAddress(address.ipv6Client, PRIVATE_VLAN6_PREFIX)
-            val v6Dns = AndroidVpnSettings.tunDnsServers(this).filter { it.contains(':') }
-            if (v6Dns.isEmpty()) builder.addDnsServer(if (CoreOverrides.dnsHijack(this).isBlank()) "2606:4700:4700::1111" else address.ipv6Router) else v6Dns.forEach { builder.addDnsServer(it) }
-        }
+        spec.ipv6Address?.let { builder.addAddress(it, PRIVATE_VLAN6_PREFIX) }
         // Mixed/system TCP uses an Android kernel listener whose replies must
         // return through the TUN. Excluding our UID also excludes those replies
         // and silently blackholes TCP. Protect only actual outbound sockets via
@@ -936,24 +1018,27 @@ class MikuVpnService : VpnService(), ServiceControl {
      * allowance, or Doze) throws, and letting that escape used to crash the
      * very restart that was supposed to bring the tunnel back.
      */
-    private fun startForegroundNotification(): Boolean = runCatching {
-        ensureChannel()
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            try {
-                // Android explicitly provides this type for configured VPN apps.
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
-            } catch (_: SecurityException) {
-                // Some platforms do not grant the VPN exemption until establish().
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+    private fun startForegroundNotification(): Boolean {
+        foregroundNotificationStarter?.let { return it() }
+        return runCatching {
+            ensureChannel()
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    // Android explicitly provides this type for configured VPN apps.
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+                } catch (_: SecurityException) {
+                    // Some platforms do not grant the VPN exemption until establish().
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
             }
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            true
+        }.getOrElse { error ->
+            LogUtil.w(message = "Could not promote the service to the foreground", throwable = error)
+            false
         }
-        true
-    }.getOrElse { error ->
-        LogUtil.w(message = "Could not promote the service to the foreground", throwable = error)
-        false
     }
 
     private fun ensureChannel() {
@@ -1152,7 +1237,12 @@ class MikuVpnService : VpnService(), ServiceControl {
             // A connect that was queued behind the previous teardown belongs to
             // a request made before this stop; it must not undo it.
             VpnController.cancelPendingConnect()
-            ConnectionStatus.update(context, ConnectionStatus.Phase.DISCONNECTING)
+            val phase = ConnectionStatus.phase.value
+            val transitionedToDisconnecting = phase != ConnectionStatus.Phase.DISCONNECTING &&
+                phase != ConnectionStatus.Phase.DISCONNECTED
+            if (transitionedToDisconnecting) {
+                ConnectionStatus.update(context, ConnectionStatus.Phase.DISCONNECTING)
+            }
             // Background start restrictions (API 26+) can reject a startService
             // from a non-visual entry point; a stop request that never lands
             // would leave the tunnel up, so swallow the rejection rather than
@@ -1168,7 +1258,7 @@ class MikuVpnService : VpnService(), ServiceControl {
                         .putExtra(EXTRA_START_SOURCE, source)
                 )
             }.isSuccess
-            if (!delivered) {
+            if (!delivered && transitionedToDisconnecting) {
                 // Nobody will process the stop (usually there is no service at
                 // all), so leave the phase consistent: the quick-settings tile
                 // refuses taps while it shows a transition.

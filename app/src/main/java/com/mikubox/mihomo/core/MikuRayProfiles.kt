@@ -21,13 +21,7 @@ object MikuRayProfiles : MikuProfiles.Impl {
         com.miku.ray.handler.SettingsChangeManager.makeSetupGroupTab()
     }
     override fun moveToGroup(id: String, groupId: String) {
-        require(groups().any { it.id == groupId }) {
-            // Shown verbatim by SubEditActivity's save error field, so it must
-            // localize like the rest of the group messages.
-            context.getString(com.miku.ray.R.string.mihomo_group_missing)
-        }
-        val profile = requireNotNull(MihomoProfileStore.profiles(context).firstOrNull { it.id == id })
-        MihomoProfileStore.update(context, profile.copy(groupId = groupId))
+        MihomoProfileStore.moveToGroup(context, id, groupId)
         sync()
     }
     override fun get(id: String): MikuProfiles.Profile? =
@@ -41,19 +35,20 @@ object MikuRayProfiles : MikuProfiles.Impl {
         // fallback's "No Mihomo-compatible proxy links".
         val config = MihomoSubscriptionDecoder.toMihomoConfig(context, content, validateYamlSyntax = true)
         com.miku.ray.ui.server.ConfigDocument.parse(config).let { com.miku.ray.ui.server.ConfigDocument.rules(it) }
-        val previous = id?.takeIf { it.isNotBlank() }?.let { wanted ->
-            requireNotNull(MihomoProfileStore.profiles(context).firstOrNull { it.id == wanted })
-        }
-        val result = if (previous == null) MihomoProfileStore.create(context, name, config)
-        else previous.copy(name = name, config = config, updatedAtMillis = System.currentTimeMillis()).also {
-            MihomoProfileStore.update(context, it)
+        val wantedId = id?.takeIf { it.isNotBlank() }
+        val result = if (wantedId == null) {
+            MihomoProfileStore.create(context, name, config)
+        } else {
+            MihomoProfileStore.update(context, wantedId) { latest ->
+                latest.copy(name = name, config = config, updatedAtMillis = System.currentTimeMillis())
+            }
         }
         sync()
         return result.id
     }
 
     override fun saveShareLink(id: String?, name: String, shareLink: String, groupId: String?): String {
-        val content = MihomoSubscriptionDecoder.toMihomoConfig(context, shareLink, validateYamlSyntax = true)
+        val content = MihomoSubscriptionDecoder.toMihomoConfig(context, shareLink, validateYamlSyntax = false)
         val savedId = save(id, name, content)
         groupId?.takeIf { it.isNotBlank() }?.let { moveToGroup(savedId, it) }
         return savedId

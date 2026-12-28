@@ -19,6 +19,12 @@ import kotlinx.coroutines.sync.withLock
  * "ask again now": it is what a deliberate refresh does.
  */
 object ExitIpSnapshot {
+    sealed interface Outcome {
+        data class Value(val text: String) : Outcome
+        data object Failed : Outcome
+        data object SuppressedByBackoff : Outcome
+    }
+
     private val mutex = Mutex()
     private var epoch = 0L
     private var value: String? = null
@@ -27,6 +33,19 @@ object ExitIpSnapshot {
     private var failures = 0
 
     @Synchronized fun current(): String? = value
+
+    /** Remaining hold-off time after a failed probe round, or 0 when ready to probe. */
+    @Synchronized fun remainingBackoffMs(nowMs: Long = SystemClock.elapsedRealtime()): Long {
+        if (failures <= 0) return 0L
+        val elapsed = (nowMs - failedAt).coerceAtLeast(0L)
+        return (retryDelayMs(failures) - elapsed).coerceAtLeast(0L)
+    }
+
+    @Synchronized fun isBackoffActive(nowMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        remainingBackoffMs(nowMs) > 0L
+
+    /** True while a probe round currently holds the snapshot mutex. */
+    fun isFetchInFlight(): Boolean = mutex.isLocked
 
     /** A deliberate refresh: the reading is gone, and so is the backoff. */
     @Synchronized fun invalidate() {
@@ -37,12 +56,17 @@ object ExitIpSnapshot {
         failures = 0
     }
 
-    suspend fun get(fetch: suspend () -> String?): String? = mutex.withLock {
+    suspend fun get(fetch: suspend () -> String?): String? =
+        (getOutcome(fetch) as? Outcome.Value)?.text
+
+    suspend fun getOutcome(fetch: suspend () -> String?): Outcome = mutex.withLock {
         val request: Long
         synchronized(this) {
             val now = SystemClock.elapsedRealtime()
-            value?.takeIf { now - sampledAt < SAMPLE_TTL_MS }?.let { return@withLock it }
-            if (failures > 0 && now - failedAt < retryDelayMs(failures)) return@withLock null
+            value?.takeIf { now - sampledAt < SAMPLE_TTL_MS }?.let { return@withLock Outcome.Value(it) }
+            if (failures > 0 && now - failedAt < retryDelayMs(failures)) {
+                return@withLock Outcome.SuppressedByBackoff
+            }
             request = epoch
         }
         val fetched = fetch()
@@ -50,19 +74,19 @@ object ExitIpSnapshot {
             when {
                 // Obsolete: the world moved past the sample this fetch was
                 // asked for. The state stays as it is, backoff included.
-                epoch != request -> null
+                epoch != request -> Outcome.Failed
 
                 fetched.isNullOrBlank() -> {
                     failures++
                     failedAt = SystemClock.elapsedRealtime()
-                    null
+                    Outcome.Failed
                 }
 
                 else -> {
                     value = fetched
                     sampledAt = SystemClock.elapsedRealtime()
                     failures = 0
-                    fetched
+                    Outcome.Value(fetched)
                 }
             }
         }

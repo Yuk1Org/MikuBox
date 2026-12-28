@@ -22,11 +22,13 @@ import com.miku.ray.extension.isComplexType
 import com.miku.ray.extension.matchesPattern
 import com.miku.ray.core.LauncherManager
 import com.miku.ray.handler.AngConfigManager
+import com.miku.ray.handler.ExitIpSnapshot
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsManager
 import com.miku.ray.handler.SpeedtestManager
 import com.miku.ray.util.LogUtil
 import com.miku.ray.util.MessageUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -125,6 +127,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (refreshList) notifyListChanged(-1)
             return
         }
+        cancelIpJobs()
+        ipRetryCount = 0
         if (!running && !isRestarting) {
             _ipResultText.value = ""
             activeIpRequestId = null
@@ -143,7 +147,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // The service measures on its own initiative (empty request id);
             // a stale id from a direct probe would make the UI drop that result.
             activeIpRequestId = null
-            directIpJob?.cancel()
         }
         if (refreshList) notifyListChanged(-1)
         if (!running && !isRestarting) {
@@ -177,6 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         reloadJob?.cancel()
+        cancelIpJobs()
         activeCurrentTestId?.let { mainRepository.sendMsg2Service(AppConfig.MSG_MEASURE_DELAY_CANCEL, it) }
         activeCountryCodeTestId?.let {
             mainRepository.sendMsg2CountryCodeTestService(
@@ -514,8 +518,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingIpRefreshJob: Job? = null
     private var directIpJob: Job? = null
 
+    private fun cancelIpJobs() {
+        pendingIpRefreshJob?.cancel()
+        pendingIpRefreshJob = null
+        directIpJob?.cancel()
+        directIpJob = null
+    }
+
     fun fetchCurrentIp(delayMs: Long = 0L) {
         pendingIpRefreshJob?.cancel()
+        pendingIpRefreshJob = null
         // A fresh, user-visible trigger starts a new retry budget.
         ipRetryCount = 0
         if (delayMs <= 0L) {
@@ -523,6 +535,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             pendingIpRefreshJob = viewModelScope.launch {
                 delay(delayMs)
+                pendingIpRefreshJob = null
                 doFetchCurrentIp()
             }
         }
@@ -541,7 +554,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val requestId = UUID.randomUUID().toString()
         activeIpRequestId = requestId
         if (isRunning.value) {
+            val backoffMs = ExitIpSnapshot.remainingBackoffMs()
+            if (backoffMs > 0L) {
+                scheduleIpRetry(backoffMs, incrementOnFire = false)
+                return
+            }
+            if (ExitIpSnapshot.isFetchInFlight()) {
+                scheduleIpRetry(IP_RETRY_DELAY_MS, incrementOnFire = false)
+                return
+            }
             mainRepository.requestIp(requestId)
+            // Schedule a retry in case the measurement fails silently (proxy port not
+            // yet ready, epoch changed mid-flight, or API timeout). The retry is
+            // cancelled if a successful result arrives first.
+            scheduleIpRetry(IP_RETRY_DELAY_MS, incrementOnFire = true)
         } else {
             // No tunnel (and possibly no service) to measure through — probe
             // the device's own connection directly instead. Whichever probe
@@ -549,23 +575,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // disconnected", not a race against newer request ids, because
             // concurrent fetches report the same direct exit anyway and a
             // strict id match used to drop the only answer that arrived.
+            pendingIpRefreshJob?.cancel()
+            pendingIpRefreshJob = null
             directIpJob?.cancel()
-            directIpJob = viewModelScope.launch(Dispatchers.IO) {
-                val ip = runCatching { SpeedtestManager.getRemoteIPInfo(direct = true) }.getOrNull()
+            directIpJob = viewModelScope.launch {
+                val ip = try {
+                    withContext(Dispatchers.IO) {
+                        SpeedtestManager.getRemoteIPInfo(direct = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
                 if (!ip.isNullOrBlank() && !isRunning.value) {
                     _ipResultText.value = ip
                     ipRetryCount = 0
+                    pendingIpRefreshJob?.cancel()
+                    pendingIpRefreshJob = null
+                } else if (!isRunning.value && !isRestarting && _ipResultText.value.isEmpty() && ipRetryCount < maxIpRetries) {
+                    scheduleIpRetry(IP_RETRY_DELAY_MS, incrementOnFire = true)
                 }
             }
         }
-        // Schedule a retry in case the measurement fails silently (proxy port not
-        // yet ready, epoch changed mid-flight, or API timeout). The retry is
-        // cancelled if a successful result arrives first.
+    }
+
+    private fun scheduleIpRetry(delayMs: Long, incrementOnFire: Boolean) {
+        pendingIpRefreshJob?.cancel()
         pendingIpRefreshJob = viewModelScope.launch {
-            delay(3000L)
-            if (ipRetryCount < maxIpRetries && _ipResultText.value.isEmpty()) {
-                ipRetryCount++
+            var nextDelayMs = delayMs
+            while (true) {
+                delay(nextDelayMs)
+                if (isRestarting || _ipResultText.value.isNotEmpty()) {
+                    pendingIpRefreshJob = null
+                    return@launch
+                }
+                if (isRunning.value) {
+                    val remaining = ExitIpSnapshot.remainingBackoffMs()
+                    if (remaining > 0L) {
+                        nextDelayMs = maxOf(remaining, IP_RETRY_DELAY_MS)
+                        continue
+                    }
+                    if (ExitIpSnapshot.isFetchInFlight()) {
+                        nextDelayMs = IP_RETRY_DELAY_MS
+                        continue
+                    }
+                }
+                if (ipRetryCount >= maxIpRetries) {
+                    pendingIpRefreshJob = null
+                    return@launch
+                }
+                if (incrementOnFire) ipRetryCount++
+                pendingIpRefreshJob = null
                 doFetchCurrentIp()
+                return@launch
             }
         }
     }
@@ -739,6 +802,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MmkvManager.setSelectServer(guid)
         pendingServerRestartGuid = guid
         isRestarting = true
+        cancelIpJobs()
+        ipRetryCount = 0
         // Clear the old node's IP immediately so the user never sees stale IP
         // while the new core is still starting (the ~1.2s debounce + restart window).
         _ipResultText.value = ""
@@ -877,6 +942,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             MainServiceEvent.StateRestart -> {
                 markConnectionStopped()
                 isRestarting = true
+                cancelIpJobs()
+                ipRetryCount = 0
                 _serviceRestartEvent.tryEmit(Unit)
             }
 
@@ -884,6 +951,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val app = getApplication<AngApplication>()
                 pendingServerRestartGuid = null
                 isRestarting = false
+                cancelIpJobs()
+                ipRetryCount = 0
                 _alertEvent.tryEmit(
                     true to app.getString(
                         if (event.restarted) R.string.toast_services_restart_success
@@ -943,6 +1012,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (isRunning.value && !event.ip.isNullOrBlank()) {
                         _ipResultText.value = event.ip
                         ipRetryCount = 0
+                        pendingIpRefreshJob?.cancel()
+                        pendingIpRefreshJob = null
                     }
                 } else {
                     LogUtil.w(message = "Dropped an exit-IP result for an unknown request id")
@@ -1032,4 +1103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun acceptsTestEvent(testId: String): Boolean =
         testId.isEmpty() || testId == activeTestId
+
+    companion object {
+        private const val IP_RETRY_DELAY_MS = 3_000L
+    }
 }

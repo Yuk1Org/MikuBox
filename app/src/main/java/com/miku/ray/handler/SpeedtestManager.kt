@@ -10,9 +10,12 @@ import com.miku.ray.util.LogUtil
 import com.miku.ray.util.ProxyAuthenticator
 import com.miku.ray.util.Utils
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Collections
 import java.util.concurrent.TimeUnit
@@ -109,9 +112,28 @@ object SpeedtestManager {
      * answer.
      */
     suspend fun getRemoteIPInfo(direct: Boolean = false): String? =
-        if (direct) fetchRemoteIPInfo(true) else ExitIpSnapshot.get { fetchRemoteIPInfo(false) }
+        (getRemoteIPInfoOutcome(direct) as? ExitIpSnapshot.Outcome.Value)?.text
 
-    private suspend fun fetchRemoteIPInfo(direct: Boolean): String? {
+    suspend fun getRemoteIPInfoOutcome(direct: Boolean = false): ExitIpSnapshot.Outcome =
+        if (direct) {
+            fetchRemoteIPInfo(direct = true, startedWhileRunning = false)
+                ?.let { ExitIpSnapshot.Outcome.Value(it) }
+                ?: ExitIpSnapshot.Outcome.Failed
+        } else {
+            val startedWhileRunning = com.miku.ray.MikuCoreBridge.isRunning()
+            ExitIpSnapshot.getOutcome {
+                if (startedWhileRunning && !com.miku.ray.MikuCoreBridge.isRunning()) {
+                    null
+                } else {
+                    fetchRemoteIPInfo(direct = false, startedWhileRunning = startedWhileRunning)
+                }
+            }
+        }
+
+    private suspend fun fetchRemoteIPInfo(direct: Boolean, startedWhileRunning: Boolean): String? {
+        if (!direct && startedWhileRunning && !com.miku.ray.MikuCoreBridge.isRunning()) {
+            return null
+        }
         val url = MmkvManager.decodeSettingsString(AppConfig.PREF_IP_API_URL)
         .takeIf { !it.isNullOrBlank() } ?: AppConfig.IP_API_URL
 
@@ -132,33 +154,44 @@ object SpeedtestManager {
             "https://api.ipify.org?format=json", "https://api.ip.sb/geoip").distinct()
 
         val showIsp = MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_ISP_INFO, true)
-        val round = raceExitIpProbes(
+        val round = raceExitIpProbeResults(
             urls = urls,
             windowMs = PROBE_WINDOW_MS,
             geoGraceMs = GEO_GRACE_WINDOW_MS,
             hasGeoInfo = { info -> countryCode(info) != null || (showIsp && extractIsp(info) != null) },
             fetch = { endpoint ->
-                fetchProbeContent(
-                    url = endpoint,
-                    timeoutMs = PROBE_TIMEOUT_MS,
-                    httpPort = httpPort,
-                    proxyUsername = proxyUsername,
-                    proxyPassword = proxyPassword,
-                )
+                if (!direct && startedWhileRunning && !com.miku.ray.MikuCoreBridge.isRunning()) {
+                    ProbeFetchResult(body = null, failureReason = "tunnel stopped")
+                } else {
+                    fetchProbeResult(
+                        url = endpoint,
+                        timeoutMs = PROBE_TIMEOUT_MS,
+                        httpPort = httpPort,
+                        proxyUsername = proxyUsername,
+                        proxyPassword = proxyPassword,
+                    )
+                }
             },
         )
         val found = round.winner
         if (found == null) {
+            if (!direct && startedWhileRunning && !com.miku.ray.MikuCoreBridge.isRunning()) {
+                return null
+            }
             val line = probeRoundFailureLine(
                 direct, httpPort,
                 com.miku.ray.MikuCoreBridge.isRunning(), com.miku.ray.MikuCoreBridge.isConnecting(),
                 round.outcomes,
             )
             LogUtil.w(message = line)
-            lastFailureDetail = line
+            if (!direct) {
+                lastFailureDetail = line
+            }
             return null
         }
-        lastFailureDetail = null
+        if (!direct) {
+            lastFailureDetail = null
+        }
         val (ipInfo, ip) = found
 
         val country = countryCode(ipInfo)
@@ -179,7 +212,9 @@ object SpeedtestManager {
         ipInfo.asname,
     ).firstOrNull { !it.isNullOrBlank() }
 
-    private val probeClient = OkHttpClient()
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    var probeClient: OkHttpClient = OkHttpClient()
 
     @androidx.annotation.VisibleForTesting
     suspend fun fetchProbeContent(
@@ -188,7 +223,7 @@ object SpeedtestManager {
         httpPort: Int,
         proxyUsername: String?,
         proxyPassword: String?,
-    ): String? = fetchProbeContent(url, timeoutMs, httpPort, proxyUsername, proxyPassword, probeClient)
+    ): String? = fetchProbeResult(url, timeoutMs, httpPort, proxyUsername, proxyPassword, probeClient).body
 
     @androidx.annotation.VisibleForTesting
     suspend fun fetchProbeContent(
@@ -198,7 +233,17 @@ object SpeedtestManager {
         proxyUsername: String?,
         proxyPassword: String?,
         clientBase: OkHttpClient,
-    ): String? {
+    ): String? = fetchProbeResult(url, timeoutMs, httpPort, proxyUsername, proxyPassword, clientBase).body
+
+    @androidx.annotation.VisibleForTesting
+    suspend fun fetchProbeResult(
+        url: String,
+        timeoutMs: Int,
+        httpPort: Int,
+        proxyUsername: String?,
+        proxyPassword: String?,
+        clientBase: OkHttpClient = probeClient,
+    ): ProbeFetchResult {
         val builder = clientBase.newBuilder()
             .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -220,6 +265,11 @@ object SpeedtestManager {
                 basicAuth = Credentials.basic(proxyUsername!!, proxyPassword!!, Charsets.UTF_8)
                 builder.proxyAuthenticator(ProxyAuthenticator.basic(basicAuth))
             }
+        } else {
+            // Isolate direct probes from any stale system ProxySelector (e.g.
+            // VPN appendHttpProxy still pointing at 127.0.0.1:<port> right
+            // after teardown).
+            builder.proxy(Proxy.NO_PROXY)
         }
         builder.addNetworkInterceptor(ProxyAuthenticator.httpOnlyPreemptiveInterceptor(basicAuth))
         val call = builder.build().newCall(requestBuilder.build())
@@ -229,27 +279,32 @@ object SpeedtestManager {
                 override fun onFailure(call: Call, e: IOException) {
                     if (cont.isActive) {
                         LogUtil.w(message = "Failed to get URL content: $url (${e.javaClass.simpleName}: ${e.message})")
-                        cont.resume(null)
+                        cont.resume(ProbeFetchResult(body = null, failureReason = describeProbeFailure(e)))
                     }
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    val body = try {
+                    val result = try {
                         response.use { res ->
                             if (!res.isSuccessful) {
                                 LogUtil.w(AppConfig.TAG, "Failed to get URL content, code=${res.code}")
-                                null
+                                ProbeFetchResult(body = null, failureReason = "HTTP ${res.code}")
                             } else {
-                                HttpUtil.readBodyUtf8Bounded(res.body, PROBE_MAX_BYTES)
+                                val body = HttpUtil.readBodyUtf8Bounded(res.body, PROBE_MAX_BYTES)
+                                if (body == null) {
+                                    ProbeFetchResult(body = null, failureReason = "no content")
+                                } else {
+                                    ProbeFetchResult(body = body)
+                                }
                             }
                         }
                     } catch (e: IOException) {
                         if (cont.isActive) {
                             LogUtil.w(message = "Failed to get URL content: $url (${e.javaClass.simpleName}: ${e.message})")
                         }
-                        null
+                        ProbeFetchResult(body = null, failureReason = describeProbeFailure(e))
                     }
-                    if (cont.isActive) cont.resume(body)
+                    if (cont.isActive) cont.resume(result)
                 }
             })
         }
@@ -266,6 +321,18 @@ object SpeedtestManager {
 
     /** Short grace wait so a bare-IP reply (e.g. ipify) does not drop geoip metadata arriving right after it. */
     private const val GEO_GRACE_WINDOW_MS = 600L
+}
+
+data class ProbeFetchResult(
+    val body: String?,
+    val failureReason: String? = null,
+)
+
+internal fun describeProbeFailure(e: Throwable): String = when {
+    e is SocketTimeoutException -> "timeout"
+    e is InterruptedIOException && e.message?.contains("timeout", ignoreCase = true) == true -> "timeout"
+    e is ConnectException -> "ConnectException"
+    else -> e.javaClass.simpleName
 }
 
 data class ExitIpProbeRoundResult(
@@ -287,6 +354,28 @@ suspend fun raceExitIpProbes(
     geoGraceMs: Long,
     hasGeoInfo: (IPAPIInfo) -> Boolean,
     fetch: suspend (String) -> String?,
+): ExitIpProbeRoundResult = raceExitIpProbeResults(
+    urls = urls,
+    windowMs = windowMs,
+    geoGraceMs = geoGraceMs,
+    hasGeoInfo = hasGeoInfo,
+    fetch = { endpoint ->
+        val body = fetch(endpoint)
+        ProbeFetchResult(body = body, failureReason = if (body == null) "no content" else null)
+    },
+)
+
+/**
+ * Richer counterpart to [raceExitIpProbes] that carries per-endpoint failure
+ * causes from [ProbeFetchResult] so [probeRoundFailureLine] logs the real
+ * transport/HTTP error instead of collapsing failures to `"no content"`.
+ */
+suspend fun raceExitIpProbeResults(
+    urls: List<String>,
+    windowMs: Long,
+    geoGraceMs: Long,
+    hasGeoInfo: (IPAPIInfo) -> Boolean,
+    fetch: suspend (String) -> ProbeFetchResult,
 ): ExitIpProbeRoundResult {
     if (urls.isEmpty()) return ExitIpProbeRoundResult(null, emptyList())
     val startedNanos = System.nanoTime()
@@ -297,14 +386,16 @@ suspend fun raceExitIpProbes(
     val firstBare = AtomicReference<Pair<IPAPIInfo, String>?>(null)
     val remaining = AtomicInteger(urls.size)
     val outcomes = Collections.synchronizedList(mutableListOf<Pair<String, String?>>())
+    val recorded = Array(urls.size) { AtomicReference<Pair<String, String?>?>(null) }
     val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val jobs = urls.map { endpoint ->
+    val jobs = urls.mapIndexed { index, endpoint ->
         probeScope.launch {
             val host = endpointHost(endpoint)
             val reason: String? = try {
-                val content = fetch(endpoint)
+                val result = fetch(endpoint)
+                val content = result.body
                 if (content == null) {
-                    "no content"
+                    result.failureReason?.takeIf { it.isNotBlank() } ?: "no content"
                 } else {
                     val info = JsonUtil.fromJsonSafe(content, IPAPIInfo::class.java)
                     val candidateIp = info?.let {
@@ -330,9 +421,11 @@ suspend fun raceExitIpProbes(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                e.javaClass.simpleName
+                describeProbeFailure(e)
             }
-            outcomes.add(host to reason)
+            val entry = host to reason
+            recorded[index].set(entry)
+            outcomes.add(entry)
             if (remaining.decrementAndGet() == 0) {
                 allDone.complete(Unit)
             }
@@ -371,7 +464,15 @@ suspend fun raceExitIpProbes(
         jobs.forEach { it.cancel() }
         probeScope.cancel()
     }
-    return ExitIpProbeRoundResult(chosen, outcomes.toList())
+    val finalOutcomes = outcomes.toMutableList()
+    if (chosen == null) {
+        urls.forEachIndexed { index, endpoint ->
+            if (recorded[index].get() == null) {
+                finalOutcomes.add(endpointHost(endpoint) to "timeout")
+            }
+        }
+    }
+    return ExitIpProbeRoundResult(chosen, finalOutcomes)
 }
 
 /**

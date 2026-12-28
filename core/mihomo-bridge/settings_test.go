@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -11,11 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	constant "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/tunnel"
 )
@@ -133,6 +136,26 @@ rules:
 							t.Errorf("%s untrusted certificate expected error or 502, got HTTP %d", target.name, status)
 						}
 					}
+					// Note: upstream tunnel.retry() keeps retrying TLS x509 errors until the HTTP client's
+					// deadline expires, so directly dial the live proxy to assert the exact TLS/certificate error.
+					var liveProxy constant.Proxy
+					if target.name == "direct" {
+						liveProxy = tunnel.Proxies()["TLS"]
+					} else {
+						liveProxy = proxies[byName["ProviderTLS"]]
+					}
+					if liveProxy == nil {
+						t.Fatalf("%s live proxy missing", target.name)
+					}
+					dialCtx, dialCancel := context.WithTimeout(context.Background(), 2*time.Second)
+					c, dialErr := liveProxy.DialContext(dialCtx, &constant.Metadata{NetWork: constant.TCP, Host: target.host, DstPort: 80})
+					dialCancel()
+					if c != nil {
+						_ = c.Close()
+					}
+					if dialErr == nil || (!strings.Contains(strings.ToLower(dialErr.Error()), "certificate") && !strings.Contains(strings.ToLower(dialErr.Error()), "x509")) {
+						t.Errorf("%s verify=true expected TLS/certificate error, got conn=%v err=%v", target.name, c != nil, dialErr)
+					}
 				}
 				transport.CloseIdleConnections()
 			}
@@ -202,7 +225,7 @@ func TestStartStripsDesktopKeysAfterOverridesAndClearsEffectiveOnStopAndError(t 
 	defer uiServer.Close()
 
 	dnsPort := reserveUDPPort(t)
-	mixedPort := reserveTCPPort(t)
+	mixedPort := reserveTCPAndUDPPort(t)
 	dnsListenAddr := fmt.Sprintf("127.0.0.1:%d", dnsPort)
 	cfg := fmt.Sprintf(`mixed-port: %d
 mode: rule

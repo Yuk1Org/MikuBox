@@ -15,24 +15,48 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
     override fun onStart() {
         waitForIdleSync()
         val output = Bundle()
+        fun disconnectQuietly() {
+            runCatching {
+                runOnMainSync { VpnController.disconnect(targetContext) }
+                val end = System.nanoTime() + 10_000_000_000L
+                while (com.mikubox.mihomo.service.ConnectionStatus.phase.value != com.mikubox.mihomo.service.ConnectionStatus.Phase.DISCONNECTED &&
+                    System.nanoTime() < end
+                ) {
+                    Thread.sleep(100)
+                }
+            }
+        }
+        fun runMode(errorKey: String = "stream", block: () -> Bundle) {
+            var result: Bundle? = null
+            var failure: Throwable? = null
+            try {
+                result = block()
+            } catch (error: Throwable) {
+                failure = error
+            } finally {
+                disconnectQuietly()
+            }
+            if (failure != null) {
+                output.putString(errorKey, android.util.Log.getStackTraceString(failure))
+                finish(android.app.Activity.RESULT_CANCELED, output)
+            } else {
+                finish(android.app.Activity.RESULT_OK, result!!)
+            }
+        }
         if (arguments.getString("deep_audit") == "true") {
-            try { finish(android.app.Activity.RESULT_OK, DeepAuditSmoke.run(this)) }
-            catch (error: Throwable) { output.putString("stream", android.util.Log.getStackTraceString(error)); finish(android.app.Activity.RESULT_CANCELED, output) }
+            runMode { DeepAuditSmoke.run(this) }
             return
         }
         if (arguments.getString("lifecycle") == "true") {
-            try { finish(android.app.Activity.RESULT_OK, LifecycleSmoke.run(this)) }
-            catch (error: Throwable) { output.putString("stream", android.util.Log.getStackTraceString(error)); finish(android.app.Activity.RESULT_CANCELED, output) }
+            runMode { LifecycleSmoke.run(this) }
             return
         }
         if (arguments.getString("profile_features") == "true") {
-            try { finish(android.app.Activity.RESULT_OK, ProfileFeaturesSmoke.run(this)) }
-            catch (error: Throwable) { output.putString("stream", android.util.Log.getStackTraceString(error)); finish(android.app.Activity.RESULT_CANCELED, output) }
+            runMode { ProfileFeaturesSmoke.run(this) }
             return
         }
         if (arguments.getString("quick_actions") == "true") {
-            try { finish(android.app.Activity.RESULT_OK, QuickActionsSmoke.run(this)) }
-            catch (error: Throwable) { output.putString("error", android.util.Log.getStackTraceString(error)); finish(android.app.Activity.RESULT_CANCELED, output) }
+            runMode(errorKey = "error") { QuickActionsSmoke.run(this) }
             return
         }
         try {
@@ -135,7 +159,10 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
                 MihomoProfileStore.select(context, other.id)
                 runOnMainSync { VpnController.connect(context) }
                 waitPhase(com.mikubox.mihomo.service.ConnectionStatus.Phase.CONNECTED)
-                check(com.mikubox.mihomo.core.MihomoCore.rules().none { it.type.equals("AND", true) })
+                val otherRules = com.mikubox.mihomo.core.MihomoCore.rules()
+                check(otherRules.isNotEmpty() && otherRules.none { it.type.equals("AND", true) }) {
+                    "Expected non-empty rules without AND after switching to unscripted profile, got: $otherRules"
+                }
                 runOnMainSync { VpnController.disconnect(context) }
                 waitPhase(com.mikubox.mihomo.service.ConnectionStatus.Phase.DISCONNECTED)
                 MihomoProfileStore.select(context, profile.id)
@@ -161,7 +188,7 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
             output.putString("stream", output.keySet().joinToString("\n") { "$it=${output.getString(it)}" })
             finish(android.app.Activity.RESULT_OK, output)
         } catch (failure: Throwable) {
-            runOnMainSync { VpnController.disconnect(targetContext) }
+            disconnectQuietly()
             output.putString("stream", failure.stackTraceToString())
             finish(android.app.Activity.RESULT_CANCELED, output)
         }

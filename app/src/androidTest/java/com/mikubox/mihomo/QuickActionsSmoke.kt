@@ -89,50 +89,94 @@ object QuickActionsSmoke {
         report.putString("country", "HK from local fixture through profile proxy")
         Thread.sleep(1000)
         MihomoProfileStore.select(ctx, profile.id)
-        VpnController.connect(ctx)
-        waitFor("VPN connected") { VpnController.isRunning }
-        fun ipText(): String { var result = ""; test.runOnMainSync { result = activity.findViewById<TextView>(com.miku.ray.R.id.tv_ip_state).text.toString() }; return result }
-        waitFor("initial IP") { ipText().contains("103.30.78.42") }
-        MmkvManager.encodeSettings(AppConfig.PREF_IP_API_URL, ipUrl("JP"))
-        test.runOnMainSync {
-            val root = activity.findViewById<android.view.ViewGroup>(com.miku.ray.R.id.routing_mode)
-            fun find(v: View): TextView? {
-                if (v is TextView && v.text == ctx.getString(com.miku.ray.R.string.mihomo_mode_global)) return v
-                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
-                return null
+        try {
+            VpnController.connect(ctx)
+            waitFor("VPN connected") { VpnController.isRunning }
+            val initialProxies = MihomoCore.proxies()
+            check(initialProxies.containsKey("QA-HK") && initialProxies.containsKey("QA-JP")) {
+                "Expected QA-HK and QA-JP in MihomoCore.proxies(), got ${initialProxies.keys}"
             }
-            check(find(root)?.performClick() == true)
+            var initialGlobalExit = initialProxies[MihomoCore.GLOBAL_GROUP]?.now
+            check(!initialGlobalExit.isNullOrBlank()) {
+                "Expected GLOBAL selector state from MihomoCore.proxies(), got ${initialProxies[MihomoCore.GLOBAL_GROUP]}"
+            }
+            // store-selected: true may persist QA-JP from a previous run on the emulator.
+            if (initialGlobalExit == "QA-JP") {
+                check(MihomoCore.selectProxy(MihomoCore.GLOBAL_GROUP, "QA-HK")) {
+                    "Failed to reset GLOBAL exit from stale QA-JP to QA-HK"
+                }
+                initialGlobalExit = MihomoCore.proxies()[MihomoCore.GLOBAL_GROUP]?.now
+            }
+            check(initialGlobalExit != "QA-JP") {
+                "Expected initial GLOBAL exit to differ from QA-JP before picker switch, got $initialGlobalExit"
+            }
+            fun ipText(): String { var result = ""; test.runOnMainSync { result = activity.findViewById<TextView>(com.miku.ray.R.id.tv_ip_state).text.toString() }; return result }
+            waitFor("initial IP") { ipText().contains("103.30.78.42") }
+            MmkvManager.encodeSettings(AppConfig.PREF_IP_API_URL, ipUrl("JP"))
+            test.runOnMainSync {
+                val root = activity.findViewById<android.view.ViewGroup>(com.miku.ray.R.id.routing_mode)
+                fun find(v: View): TextView? {
+                    if (v is TextView && v.text == ctx.getString(com.miku.ray.R.string.mihomo_mode_global)) return v
+                    if (v is android.view.ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+                    return null
+                }
+                check(find(root)?.performClick() == true)
+            }
+            waitFor("global mode persisted") { MihomoCoreSettings.mode(ctx) == MihomoCoreSettings.ProxyMode.GLOBAL }
+            waitFor("mode switch IP") { ipText().contains("45.143.235.225") }
+            report.putString("mode_ip", "mode switched to GLOBAL (mode=GLOBAL) and IP refreshed")
+            Thread.sleep(1000)
+            fun pickGlobalExit(target: String) {
+                test.runOnMainSync {
+                    val root = activity.findViewById<android.view.ViewGroup>(com.miku.ray.R.id.routing_mode)
+                    val column = root.getChildAt(0) as android.view.ViewGroup
+                    check(column.getChildAt(1).performClick())
+                }
+                test.waitForIdleSync()
+                // Alert-list rows are not accessibility-clickable (the list controller
+                // owns the click), so tap the row's coordinates like a finger would.
+                val bounds = android.graphics.Rect()
+                waitFor("exit picker ($target)") {
+                    val root = test.uiAutomation.rootInActiveWindow ?: return@waitFor false
+                    val matches = root.findAccessibilityNodeInfosByText(target).orEmpty()
+                    val node = matches.firstOrNull { it.isVisibleToUser } ?: matches.firstOrNull() ?: return@waitFor false
+                    node.getBoundsInScreen(bounds)
+                    !bounds.isEmpty
+                }
+                fun tapEvent(action: Int, downTime: Long) = android.view.MotionEvent.obtain(
+                    downTime, System.currentTimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0,
+                )
+                val downTime = System.currentTimeMillis()
+                check(test.uiAutomation.injectInputEvent(tapEvent(android.view.MotionEvent.ACTION_DOWN, downTime), true))
+                Thread.sleep(80)
+                check(test.uiAutomation.injectInputEvent(tapEvent(android.view.MotionEvent.ACTION_UP, downTime), true))
+                waitFor("GLOBAL exit switched to $target") {
+                    MihomoCore.proxies()[MihomoCore.GLOBAL_GROUP]?.now == target
+                }
+            }
+            MmkvManager.encodeSettings(AppConfig.PREF_IP_API_URL, ipUrl("HK"))
+            pickGlobalExit("QA-JP")
+            check(MihomoCore.proxies()[MihomoCore.GLOBAL_GROUP]?.now != initialGlobalExit) {
+                "GLOBAL exit did not change from $initialGlobalExit"
+            }
+            waitFor("node switch IP") { ipText().contains("103.30.78.42") }
+            pickGlobalExit("QA-HK")
+            report.putString("node_ip", "GLOBAL exit $initialGlobalExit -> QA-JP -> QA-HK verified via MihomoCore.proxies() and IP refreshed")
+            check(VpnController.isRunning)
+            MmkvManager.encodeServerTestDelayMillis(profile.id, 0)
+            click(com.miku.ray.R.id.btn_quick_real_ping)
+            waitFor("connected batch probe") { (MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis ?: 0) > 0 }
+            check(VpnController.isRunning) { "Probe stopped the active VPN" }
+            report.putString("isolation", "batch probe succeeded while VPN remained connected")
+            return report
+        } finally {
+            runCatching {
+                test.runOnMainSync { VpnController.disconnect(ctx) }
+                waitFor("VPN disconnected", seconds = 15) {
+                    com.mikubox.mihomo.service.ConnectionStatus.phase.value ==
+                        com.mikubox.mihomo.service.ConnectionStatus.Phase.DISCONNECTED
+                }
+            }
         }
-        waitFor("mode switch IP") { ipText().contains("45.143.235.225") }
-        report.putString("mode_ip", "HK to JP refreshed through mode button")
-        Thread.sleep(1000)
-        MmkvManager.encodeSettings(AppConfig.PREF_IP_API_URL, ipUrl("HK"))
-        test.runOnMainSync {
-            val root = activity.findViewById<android.view.ViewGroup>(com.miku.ray.R.id.routing_mode)
-            val column = root.getChildAt(0) as android.view.ViewGroup
-            check(column.getChildAt(1).performClick())
-        }
-        test.waitForIdleSync()
-        waitFor("exit picker") { test.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("QA-JP")?.isNotEmpty() == true }
-        // Alert-list rows are not accessibility-clickable (the list controller
-        // owns the click), so tap the row's coordinates like a finger would.
-        var node = test.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("QA-JP").first()
-        val bounds = android.graphics.Rect()
-        node.getBoundsInScreen(bounds)
-        fun tapEvent(action: Int, downTime: Long) = android.view.MotionEvent.obtain(
-            downTime, System.currentTimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
-        val downTime = System.currentTimeMillis()
-        check(test.uiAutomation.injectInputEvent(tapEvent(android.view.MotionEvent.ACTION_DOWN, downTime), true))
-        Thread.sleep(80)
-        check(test.uiAutomation.injectInputEvent(tapEvent(android.view.MotionEvent.ACTION_UP, downTime), true))
-        waitFor("node switch IP") { ipText().contains("103.30.78.42") }
-        report.putString("node_ip", "JP to HK refreshed through global exit picker")
-        check(VpnController.isRunning)
-        MmkvManager.encodeServerTestDelayMillis(profile.id, 0)
-        click(com.miku.ray.R.id.btn_quick_real_ping)
-        waitFor("connected batch probe") { (MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis ?: 0) > 0 }
-        check(VpnController.isRunning) { "Probe stopped the active VPN" }
-        report.putString("isolation", "batch probe succeeded while VPN remained connected")
-        return report
     }
 }

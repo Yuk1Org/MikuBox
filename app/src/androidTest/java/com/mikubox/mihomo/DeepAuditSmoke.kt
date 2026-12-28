@@ -38,6 +38,20 @@ object DeepAuditSmoke {
             }
         }
 
+        fun checkPrivateRegularFile(file: File, required: Boolean) {
+            val st = try {
+                android.system.Os.lstat(file.absolutePath)
+            } catch (e: android.system.ErrnoException) {
+                if (!required && e.errno == android.system.OsConstants.ENOENT) return
+                throw e
+            }
+            check(!android.system.OsConstants.S_ISLNK(st.st_mode)) { "${file.name} must not be a symlink" }
+            check(android.system.OsConstants.S_ISREG(st.st_mode)) { "${file.name} must be a regular file" }
+            check((st.st_mode and 0x3f) == 0) {
+                "${file.name} has overly permissive mode: 0${(st.st_mode and 0x1ff).toString(8)}"
+            }
+        }
+
         // B-2 (P0): rejected Promise stringification must never crash Go/CGO process.
         step("b2_rejected_promise_no_panic") {
             val scripts = listOf(
@@ -46,12 +60,14 @@ object DeepAuditSmoke {
                 "function main() { return Promise.reject({ toString() { while (true) {} } }); }",
             )
             for (src in scripts) {
+                val startedAt = System.nanoTime()
                 val err = runCatching { MihomoCore.evaluateScript("mode: rule", src) }
                     .exceptionOrNull()
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
                 check(err != null) { "Expected script rejection to return error: $src" }
+                check(elapsedMs < 5_000L) { "Rejected promise timed out (${elapsedMs}ms): $src" }
             }
             // B-13: builtin hijack + budget guard (must reject 32 MiB string fast).
-            val started = System.nanoTime()
             val hijack = runCatching {
                 MihomoCore.evaluateScript(
                     "mode: rule",
@@ -59,11 +75,13 @@ object DeepAuditSmoke {
                 )
             }
             check(hijack.isSuccess && !hijack.getOrThrow().has("hijacked") && hijack.getOrThrow().getString("mode") == "rule")
+            val bombStarted = System.nanoTime()
             val bomb = runCatching {
                 MihomoCore.evaluateScript("mode: rule", "function main(){ return { pad: 'x'.repeat(32 * 1024 * 1024) }; }")
             }
+            val bombElapsedMs = (System.nanoTime() - bombStarted) / 1_000_000L
             check(bomb.isFailure) { "32 MiB string bomb must be rejected" }
-            check((System.nanoTime() - started) / 1_000_000 < 3_000) { "Bomb rejection too slow" }
+            check(bombElapsedMs < 3_000L) { "Bomb rejection too slow: ${bombElapsedMs}ms" }
 
             // B-7: exact integer preservation through JS JSON round-trip (no scientific notation).
             val digits = "1" + "2345678"
@@ -78,6 +96,11 @@ object DeepAuditSmoke {
 
         // C-18 (P2): Theme import finite floats on real MMKV.
         step("c18_theme_nan_rejected") {
+            // Seed non-default finite sentinels so neither decode fallback (-1f)
+            // nor skipped keys can vacuously pass. ThemeShareManager.importSettings
+            // intentionally replaces invalid/missing float keys with defaultFloatValue().
+            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 14f)
+            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_BOTTOM_RADIUS, 12f)
             // 1e39 is a finite Double (passes JSON parser) but overflows to
             // Float.POSITIVE_INFINITY on toFloat() — the real C-18 corruption path.
             val rawDoc = """
@@ -94,8 +117,12 @@ object DeepAuditSmoke {
                 check(res is ThemeShareManager.ImportResult.Success) { "Theme import failed: $res" }
                 val fontSize = MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, -1f)
                 val blurRadius = MmkvManager.decodeSettingsFloat(AppConfig.PREF_BLUR_BOTTOM_RADIUS, -1f)
-                check(fontSize.isFinite()) { "Non-finite font size persisted: $fontSize" }
-                check(blurRadius.isFinite()) { "Non-finite blur radius persisted: $blurRadius" }
+                check(fontSize.isFinite() && fontSize == AppConfig.FONT_SIZE_DEFAULT) {
+                    "Expected overflowing font size to fall back to ${AppConfig.FONT_SIZE_DEFAULT}, got $fontSize"
+                }
+                check(blurRadius.isFinite() && blurRadius == AppConfig.DEFAULT_BLUR_BOTTOM_RADIUS) {
+                    "Expected NaN blur radius to fall back to ${AppConfig.DEFAULT_BLUR_BOTTOM_RADIUS}, got $blurRadius"
+                }
             } finally {
                 file.delete()
             }
@@ -163,6 +190,28 @@ object DeepAuditSmoke {
             }
         }
 
+        // L-12: Embedded NUL characters must throw IllegalArgumentException at JNI boundary.
+        step("l12_jni_embedded_nul_rejected") {
+            try {
+                val startConfigErr = MihomoCore.start(ctx, "mode: rule\u0000ignored", MihomoCore.NO_TUN, "", "", "deep-audit-jni").exceptionOrNull()
+                check(startConfigErr is IllegalArgumentException) { "start(config with NUL) expected IllegalArgumentException, got $startConfigErr" }
+                val startDnsErr = MihomoCore.start(ctx, "mode: rule", MihomoCore.NO_TUN, "nameserver: [system]\u0000x", "", "deep-audit-jni").exceptionOrNull()
+                check(startDnsErr is IllegalArgumentException) { "start(dnsOverride with NUL) expected IllegalArgumentException, got $startDnsErr" }
+                val startOverridesErr = MihomoCore.start(ctx, "mode: rule", MihomoCore.NO_TUN, "", "{}\u0000x", "deep-audit-jni").exceptionOrNull()
+                check(startOverridesErr is IllegalArgumentException) { "start(overridesJson with NUL) expected IllegalArgumentException, got $startOverridesErr" }
+            } finally {
+                MihomoCore.stop()
+            }
+            val selectGroupErr = runCatching { MihomoCore.selectProxy("GLOBAL\u0000ignored", "DIRECT") }.exceptionOrNull()
+            check(selectGroupErr is IllegalArgumentException) { "selectProxy(group with NUL) expected IllegalArgumentException, got $selectGroupErr" }
+            val selectNameErr = runCatching { MihomoCore.selectProxy("GLOBAL", "DIRECT\u0000ignored") }.exceptionOrNull()
+            check(selectNameErr is IllegalArgumentException) { "selectProxy(name with NUL) expected IllegalArgumentException, got $selectNameErr" }
+            val evalConfigErr = runCatching { MihomoCore.evaluateScript("mode: rule\u0000ignored", "function main(c) { return c; }") }.exceptionOrNull()
+            check(evalConfigErr is IllegalArgumentException) { "evaluateScript(config with NUL) expected IllegalArgumentException, got $evalConfigErr" }
+            val evalSourceErr = runCatching { MihomoCore.evaluateScript("mode: rule", "function main(c) { return c; }\u0000ignored") }.exceptionOrNull()
+            check(evalSourceErr is IllegalArgumentException) { "evaluateScript(source with NUL) expected IllegalArgumentException, got $evalSourceErr" }
+        }
+
         // Full VPN lifecycle across TUN stacks: emoji group live, core.log closed & persisted, repeated reconnect.
         for (stack in listOf(MihomoCoreSettings.TunStack.GVISOR, MihomoCoreSettings.TunStack.MIXED, MihomoCoreSettings.TunStack.SYSTEM)) {
             step("vpn_${stack.name.lowercase()}_lifecycle_and_core_log") {
@@ -183,8 +232,11 @@ object DeepAuditSmoke {
                     check(MihomoCore.proxies().containsKey(nodeHk)) { "Live core lost emoji node on cycle $cycle" }
                     check(MihomoCore.selectProxy(groupName, if (cycle % 2 == 0) nodeJp else nodeHk))
                     val connectedMs = (System.nanoTime() - t0) / 1_000_000
-                    val logFile = File(File(ctx.filesDir, "mihomo"), "core.log")
+                    val coreDir = File(ctx.filesDir, "mihomo")
+                    val logFile = File(coreDir, "core.log")
                     check(logFile.isFile && logFile.length() > 0) { "core.log missing or empty for $stack cycle $cycle" }
+                    checkPrivateRegularFile(logFile, required = true)
+                    checkPrivateRegularFile(File(coreDir, "core-stderr.log"), required = false)
                     test.runOnMainSync { VpnController.disconnect(ctx) }
                     waitPhase(ConnectionStatus.Phase.DISCONNECTED, 20_000)
                     val content = logFile.readText()

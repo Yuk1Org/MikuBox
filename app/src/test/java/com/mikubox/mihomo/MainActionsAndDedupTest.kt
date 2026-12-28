@@ -198,8 +198,24 @@ class MainActionsAndDedupTest {
 
     @Test
     fun serverCustomConfigActivityDeleteHonorsConfirmRemovePreference() {
+        val active = createSyncedProfile("Active", "mode: rule\nrules:\n  - MATCH,DIRECT\n")
         val first = createSyncedProfile("First", "mode: rule\nrules:\n  - MATCH,DIRECT\n")
         val second = createSyncedProfile("Second", "mode: rule\nrules:\n  - MATCH,DIRECT\n")
+        assertEquals(active.id, MmkvManager.getSelectServer())
+
+        // Selected profile cannot be deleted even when the service is stopped.
+        val activeIntent = Intent(context, ServerCustomConfigActivity::class.java).putExtra("guid", active.id)
+        val activeController = Robolectric.buildActivity(ServerCustomConfigActivity::class.java, activeIntent).setup()
+        try {
+            val activeActivity = activeController.get()
+            ShadowDialog.reset()
+            activeActivity.onOptionsItemSelected(RoboMenuItem(R.id.del_config))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull("Selected profile must not open delete confirm dialog", ShadowDialog.getLatestDialog())
+            assertNotNull("Selected profile must not be deleted", MihomoProfileStore.profiles(context).firstOrNull { it.id == active.id })
+        } finally {
+            activeController.pause().stop().destroy()
+        }
 
         // Default (unset -> true): asks for confirmation before deleting.
         val intent1 = Intent(context, ServerCustomConfigActivity::class.java).putExtra("guid", first.id)

@@ -150,6 +150,26 @@ func reserveUDPPort(t *testing.T) int {
 	return port
 }
 
+func reserveTCPAndUDPPort(t *testing.T) int {
+	t.Helper()
+	for range 32 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			continue
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		udp, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		_ = ln.Close()
+		if err != nil {
+			continue
+		}
+		_ = udp.Close()
+		return port
+	}
+	t.Fatal("failed to reserve free TCP+UDP port")
+	return 0
+}
+
 func startTCPEchoServer(t *testing.T) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -156,6 +156,7 @@ func TestMihomoStopClosesCoreLog(t *testing.T) {
 	if err := coreLog.open(path); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(coreLog.close)
 	coreLog.write([]byte("active-session\n"))
 
 	MihomoStop()

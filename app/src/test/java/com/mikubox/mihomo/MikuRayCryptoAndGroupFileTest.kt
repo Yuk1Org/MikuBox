@@ -148,9 +148,10 @@ class MikuRayCryptoAndGroupFileTest {
             }
             assertTrue(
                 "Expected explicit header message for $label, got: ${error.message}",
-                error.message.orEmpty().contains("header", ignoreCase = true) ||
+                (error.message.orEmpty().contains("header", ignoreCase = true) ||
                     error.message.orEmpty().contains("length", ignoreCase = true) ||
-                    error.message.orEmpty().contains("corrupted", ignoreCase = true) && !error.message.orEmpty().contains("wrong password"),
+                    error.message.orEmpty().contains("corrupted", ignoreCase = true)) &&
+                    !error.message.orEmpty().contains("wrong password", ignoreCase = true),
             )
         }
     }

@@ -42,33 +42,74 @@ object ProfileFeaturesSmoke {
             while (ConnectionStatus.phase.value != phase && System.nanoTime() < end) Thread.sleep(100)
             check(ConnectionStatus.phase.value == phase) { "Expected $phase, got ${ConnectionStatus.phase.value}" }
         }
-        test.runOnMainSync { VpnController.connect(context) }
-        waitPhase(ConnectionStatus.Phase.CONNECTED)
-        val rules = com.mikubox.mihomo.core.MihomoCore.rules()
-        check(rules.none { it.target == "REJECT" })
-        check(rules.any { it.target == "Proxy" })
-        // A deliberate disconnect must leave it disconnected.
-        test.runOnMainSync { VpnController.disconnect(context) }
-        waitPhase(ConnectionStatus.Phase.DISCONNECTED)
-        ProfileRouting.setEnabled(context, profile.id, false)
-        test.runOnMainSync { VpnController.connect(context) }
-        waitPhase(ConnectionStatus.Phase.CONNECTED)
-        check(com.mikubox.mihomo.core.MihomoCore.rules().all { it.target == "DIRECT" })
-        test.runOnMainSync { VpnController.disconnect(context) }
-        waitPhase(ConnectionStatus.Phase.DISCONNECTED)
-        ProfileRouting.setEnabled(context, profile.id, true)
-        ProfileRouting.setPolicy(context, profile.id, "REJECT", true)
-        check(MihomoProfileStore.selected(context)?.config == profile.config)
-        com.mikubox.mihomo.core.MikuRayProfiles.deleteGroup(group.id)
-        repeat(2) { MikuRayProfileSync.sync(context) }
-        check(MmkvManager.decodeSubscription(group.id) == null)
-        check(profile.id in MmkvManager.decodeServerList(AppConfig.DEFAULT_SUBSCRIPTION_ID))
-        check(MihomoProfileStore.selected(context)?.id == profile.id)
-        check(MihomoProfileStore.selected(context)?.config == profile.config)
-        val subscription = MihomoProfileStore.createSubscription(context, "Bootstrap QA", "http://10.0.2.2:18081/sub/qa", 0, updateThroughProxy = true)
-        com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, subscription)
-        check(MihomoProfileStore.profiles(context).first { it.id == subscription.id }.let { it.config.isNotBlank() && it.updateThroughProxy })
-        MikuRayProfileSync.sync(context)
+        try {
+            test.runOnMainSync { VpnController.connect(context) }
+            waitPhase(ConnectionStatus.Phase.CONNECTED)
+            val rules = com.mikubox.mihomo.core.MihomoCore.rules()
+            check(rules.none { it.target == "REJECT" })
+            check(rules.any { it.target == "Proxy" })
+            // A deliberate disconnect must leave it disconnected.
+            test.runOnMainSync { VpnController.disconnect(context) }
+            waitPhase(ConnectionStatus.Phase.DISCONNECTED)
+            ProfileRouting.setEnabled(context, profile.id, false)
+            test.runOnMainSync { VpnController.connect(context) }
+            waitPhase(ConnectionStatus.Phase.CONNECTED)
+            val disabledRules = com.mikubox.mihomo.core.MihomoCore.rules()
+            check(disabledRules.isNotEmpty() && disabledRules.all { it.target == "DIRECT" }) {
+                "Expected non-empty DIRECT-only rules when profile routing is disabled, got: $disabledRules"
+            }
+            test.runOnMainSync { VpnController.disconnect(context) }
+            waitPhase(ConnectionStatus.Phase.DISCONNECTED)
+            ProfileRouting.setEnabled(context, profile.id, true)
+            ProfileRouting.setPolicy(context, profile.id, "REJECT", true)
+            check(MihomoProfileStore.selected(context)?.config == profile.config)
+            com.mikubox.mihomo.core.MikuRayProfiles.deleteGroup(group.id)
+            repeat(2) { MikuRayProfileSync.sync(context) }
+            check(MmkvManager.decodeSubscription(group.id) == null)
+            check(profile.id in MmkvManager.decodeServerList(AppConfig.DEFAULT_SUBSCRIPTION_ID))
+            check(MihomoProfileStore.selected(context)?.id == profile.id)
+            check(MihomoProfileStore.selected(context)?.config == profile.config)
+            val subUrl = "http://10.0.2.2:18081/sub/qa"
+            val probe = java.net.URL(subUrl).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+            val needsSeed = try {
+                probe.requestMethod = "GET"
+                probe.connectTimeout = 5000
+                probe.readTimeout = 5000
+                if (probe.responseCode == 200) probe.inputStream.use { it.readBytes().isEmpty() } else true
+            } finally {
+                probe.disconnect()
+            }
+            if (needsSeed) {
+                val subConfig = """
+                    mixed-port: 10808
+                    dns: {enable: true, nameserver: [system]}
+                    proxies: [{name: SUB-LOCAL, type: direct}]
+                    rules: ['MATCH,SUB-LOCAL']
+                """.trimIndent()
+                val payload = subConfig.toByteArray(Charsets.UTF_8)
+                val conn = java.net.URL(subUrl).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+                try {
+                    conn.requestMethod = "POST"
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(payload.size)
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 5000
+                    conn.outputStream.use { it.write(payload) }
+                    check(conn.responseCode == 200) { "Fixture /sub/qa seed failed: ${conn.responseCode}" }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            val subscription = MihomoProfileStore.createSubscription(context, "Bootstrap QA", subUrl, 0, updateThroughProxy = true)
+            com.mikubox.mihomo.profile.MihomoSubscriptionUpdater.update(context, subscription)
+            check(MihomoProfileStore.profiles(context).first { it.id == subscription.id }.let { it.config.isNotBlank() && it.updateThroughProxy })
+            MikuRayProfileSync.sync(context)
+        } finally {
+            runCatching {
+                test.runOnMainSync { VpnController.disconnect(context) }
+                waitPhase(ConnectionStatus.Phase.DISCONNECTED)
+            }
+        }
         return Bundle().apply {
             putString("profileId", profile.id)
             putString("groupId", group.id)

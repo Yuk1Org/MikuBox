@@ -1,18 +1,24 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestMixedInboundAppliesNativeRouting(t *testing.T) {
+	var originHits atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
 		fmt.Fprint(w, "mihomo-route-ok")
 	}))
 	defer origin.Close()
@@ -25,6 +31,7 @@ func TestMixedInboundAppliesNativeRouting(t *testing.T) {
 	t.Cleanup(shutdownCore)
 	proxy, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	for _, blocked := range []bool{false, true} {
+		originHits.Store(0)
 		rule := "MATCH,DIRECT"
 		if blocked {
 			rule = "AND,((OR,((DOMAIN-SUFFIX,unused.test),(IP-CIDR,127.0.0.0/8))),(NETWORK,tcp)),REJECT\n  - MATCH,DIRECT"
@@ -37,8 +44,20 @@ func TestMixedInboundAppliesNativeRouting(t *testing.T) {
 		client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
 		response, err := client.Get(origin.URL)
 		if blocked {
-			if err == nil && response.StatusCode == http.StatusOK {
-				t.Error("REJECT rule allowed traffic")
+			if hits := originHits.Load(); hits != 0 {
+				t.Errorf("REJECT rule allowed %d request(s) to reach origin", hits)
+			}
+			if err != nil {
+				var netErr net.Error
+				if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+					t.Errorf("REJECT rule timed out instead of rejecting cleanly: %v", err)
+				}
+			} else {
+				body, _ := io.ReadAll(response.Body)
+				// Mihomo's HTTP inbound converts REJECT's io.EOF into 502 Bad Gateway with an empty body.
+				if response.StatusCode != http.StatusBadGateway || strings.Contains(string(body), "mihomo-route-ok") {
+					t.Errorf("REJECT rule unexpected HTTP %d body=%q", response.StatusCode, body)
+				}
 			}
 		} else {
 			if err != nil {

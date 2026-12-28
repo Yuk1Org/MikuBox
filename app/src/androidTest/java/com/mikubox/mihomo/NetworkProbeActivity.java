@@ -32,6 +32,7 @@ public class NetworkProbeActivity extends Activity {
                         result.putString("direct_" + size, "PASS");
                     } catch (Throwable e) {
                         result.putString("direct_" + size, "FAIL " + e);
+                        recordFailure(result, "direct_" + size + ": " + e);
                         break;
                     } finally { c.disconnect(); }
                 }
@@ -60,16 +61,24 @@ public class NetworkProbeActivity extends Activity {
                             c = (HttpURLConnection)new URL("https://" + host + "/").openConnection(Proxy.NO_PROXY);
                             c.setConnectTimeout(10000); c.setReadTimeout(10000); c.setInstanceFollowRedirects(false);
                             result.putString(host, "TLS/HTTP " + c.getResponseCode());
-                        } catch (Exception e) { result.putString(host, "FAIL " + e); }
+                        } catch (Exception e) {
+                            result.putString(host, "FAIL " + e);
+                            recordFailure(result, host + ": " + e);
+                        }
                         finally { if (c != null) c.disconnect(); }
                     }
                 }
-            } catch (Throwable e) { result.putString("failure", e.toString()); }
+            } catch (Throwable e) { recordFailure(result, e.toString()); }
             // Also observable when checking a killed/restarted release process,
             // where instrumentation cannot stay attached to the target UID.
             android.util.Log.i("MikuNetworkProbe", result.toString());
             sendBroadcast(new Intent("com.mikubox.mihomo.QA_NETWORK_RESULT").setPackage("com.mikubox.mihomo").putExtras(result));
             runOnUiThread(this::finish);
         }, "external-uid-probe").start();
+    }
+
+    private static void recordFailure(Bundle result, String detail) {
+        String existing = result.getString("failure");
+        result.putString("failure", existing == null ? detail : existing + "; " + detail);
     }
 }

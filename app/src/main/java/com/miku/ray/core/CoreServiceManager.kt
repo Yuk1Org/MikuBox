@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -158,6 +159,8 @@ object CoreServiceManager {
 
     private val connectionEpoch = java.util.concurrent.atomic.AtomicLong()
     private val ipSequence = java.util.concurrent.atomic.AtomicLong()
+    private val ipJobLock = Any()
+    private var activeIpJob: Job? = null
     /**
      * Owns the probes for the current connection only. Cancelling it on stop
      * keeps a probe that was already in flight from logging a misleading
@@ -240,8 +243,12 @@ object CoreServiceManager {
     }
 
     private fun restartProbeRound() {
-        probeScope.cancel()
-        probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        synchronized(ipJobLock) {
+            activeIpJob?.cancel()
+            activeIpJob = null
+            probeScope.cancel()
+            probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        }
     }
 
     /**
@@ -348,26 +355,38 @@ object CoreServiceManager {
         // A request that arrives after the teardown began has no inbound to
         // ask; starting it would only produce a ConnectException in the log.
         if (!isRunning()) return
-        val epoch = connectionEpoch.get()
-        val sequence = ipSequence.incrementAndGet()
-        probeScope.launch {
-            val ip = try {
-                SpeedtestManager.getRemoteIPInfo()
-            } catch (_: CancellationException) {
-                // The round was cancelled with the tunnel: this is not a
-                // measurement that came back empty, so it must not be logged
-                // as one.
-                return@launch
-            } catch (_: Exception) {
-                null
+        val job = synchronized(ipJobLock) {
+            if (!isRunning()) return
+            val epoch = connectionEpoch.get()
+            val sequence = ipSequence.incrementAndGet()
+            activeIpJob?.cancel()
+            val launched = probeScope.launch {
+                val ip = try {
+                    SpeedtestManager.getRemoteIPInfo()
+                } catch (_: CancellationException) {
+                    // The round was cancelled (superseded or tunnel stopped):
+                    // this is not a measurement that came back empty, so it
+                    // must not be logged as one.
+                    return@launch
+                } catch (_: Exception) {
+                    null
+                }
+                val stillCurrent = isRunning() && epoch == connectionEpoch.get() && sequence == ipSequence.get()
+                if (!stillCurrent) return@launch
+                if (ip.isNullOrBlank()) {
+                    // The probe has its own failure logs; this marks the request
+                    // that died with it, so a blank readout is attributable.
+                    LogUtil.w(message = "Exit-IP measurement returned nothing (requestId=$requestId)")
+                } else {
+                    MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_IP_SUCCESS, ip, requestId)
+                }
             }
-            if (ip.isNullOrBlank()) {
-                // The probe has its own failure logs; this marks the request
-                // that died with it, so a blank readout is attributable.
-                LogUtil.w(message = "Exit-IP measurement returned nothing (requestId=$requestId)")
-            }
-            if (!ip.isNullOrBlank() && isRunning() && epoch == connectionEpoch.get() && sequence == ipSequence.get()) {
-                MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_IP_SUCCESS, ip, requestId)
+            activeIpJob = launched
+            launched
+        }
+        job.invokeOnCompletion {
+            synchronized(ipJobLock) {
+                if (activeIpJob === job) activeIpJob = null
             }
         }
     }

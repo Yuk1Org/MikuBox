@@ -759,7 +759,10 @@ class MikuVpnService : VpnService(), ServiceControl {
     }
 
     /** Tears the tunnel and the core down, leaving the service itself alive. */
-    private fun stopCore(playDisconnectSound: Boolean = true) {
+    private fun stopCore(
+        playDisconnectSound: Boolean = true,
+        onStopped: (() -> Unit)? = null,
+    ) {
         // Read before the flags are cleared: a stop that had no tunnel to stop
         // must not tell the UI that a connection ended.
         val hadTunnel = tunFd != MihomoCore.NO_TUN
@@ -781,9 +784,8 @@ class MikuVpnService : VpnService(), ServiceControl {
         TrafficController.stop()
         TrafficController.setGroupTagsProvider(null)
         com.mikubox.mihomo.core.MikuRayCoreBridge.invalidateTrafficGroupCache()
-        if (hadTunnel) {
-            CoreServiceManager.announceTunnelStopped(this)
-            if (playDisconnectSound) emitConnectionSound(connected = false)
+        if (hadTunnel && playDisconnectSound) {
+            emitConnectionSound(connected = false)
         }
         checkpointHandler.removeCallbacks(trafficCheckpoint)
         releaseWakeLock()
@@ -791,16 +793,28 @@ class MikuVpnService : VpnService(), ServiceControl {
         // so this only drops the reference. Folding the traffic has to happen
         // before the core stops (it reads the live counters).
         tunFd = MihomoCore.NO_TUN
+        val finishTeardown: () -> Unit = {
+            if (generation.get() == stopGeneration) {
+                if (ConnectionStatus.revision == stoppingRevision) {
+                    ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
+                }
+                if (hadTunnel) {
+                    CoreServiceManager.announceTunnelStopped(this)
+                }
+                onStopped?.invoke()
+            }
+        }
         // The process-wide queue outlives services; ownership prevents a late
         // onDestroy from shutting down a newer service's core.
-        runCatching {
+        val queued = runCatching {
             startExecutor.execute {
                 runCatching { CoreServiceRuntime.stop(this) }
                 if (generation.get() == stopGeneration) com.mikubox.mihomo.core.AndroidNetworkBridge.stop(this)
-                checkpointHandler.post {
-                    if (generation.get() == stopGeneration && ConnectionStatus.revision == stoppingRevision) ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
-                }
+                checkpointHandler.post(finishTeardown)
             }
+        }
+        if (queued.isFailure) {
+            finishTeardown()
         }
     }
 
@@ -814,14 +828,16 @@ class MikuVpnService : VpnService(), ServiceControl {
         // connect to finish must not resurrect it (the debounce callback's own
         // running check backs this up).
         VpnController.clearPendingRestart()
-        TrafficController.stop()
         // The probe scope belongs to this service instance alone: cancelled
         // here, the disconnected process holds nothing and stays free for the
         // system's cleaners.
         statsScope.cancel()
-        stopCore()
-        stopForegroundCompat()
-        stopSelf()
+        stopCore(
+            onStopped = {
+                runCatching { stopForegroundCompat() }
+                runCatching { stopSelf() }
+            },
+        )
     }
 
     /**

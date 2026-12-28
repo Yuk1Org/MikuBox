@@ -59,24 +59,35 @@ object TrafficController {
     }
 
     fun start() {
-        if (job?.isActive == true) return
-        job = null
-        lastTickTime = 0L
-        job = scope.launch {
-            while (isActive) {
-                tick()
-                delay(QUERY_INTERVAL_MS)
+        val started = synchronized(this) {
+            if (job?.isActive == true) return
+            job = null
+            lastTickTime = 0L
+            job = scope.launch {
+                while (isActive) {
+                    tick()
+                    delay(QUERY_INTERVAL_MS)
+                }
             }
+            true
         }
-        LogUtil.i(AppConfig.TAG, "TrafficController: started")
+        if (started) {
+            LogUtil.i(AppConfig.TAG, "TrafficController: started")
+        }
     }
 
     fun stop() {
-        job?.cancel()
-        job = null
-        listener = null
-        lastTickTime = 0L
-        LogUtil.i(AppConfig.TAG, "TrafficController: stopped")
+        val wasActive = synchronized(this) {
+            val active = job != null || listener != null
+            job?.cancel()
+            job = null
+            listener = null
+            lastTickTime = 0L
+            active
+        }
+        if (wasActive) {
+            LogUtil.i(AppConfig.TAG, "TrafficController: stopped")
+        }
     }
 
     private fun normalizeIntervalMs(lastTick: Long, now: Long): Long =

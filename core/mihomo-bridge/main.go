@@ -9,9 +9,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -20,15 +22,19 @@ import (
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
+	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	constant "github.com/metacubex/mihomo/constant"
+	provider "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/listener"
 	listenerconfig "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/listener/inner"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/ntp/ntp"
 	"github.com/metacubex/mihomo/tunnel"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 	tun "github.com/metacubex/sing-tun"
@@ -123,11 +129,29 @@ func attachTun(fd int) error {
 	return nil
 }
 
+const proxyCloseTimeout = 500 * time.Millisecond
+
 // Upstream Shutdown is intended for process exit and only cleans up TUN.
-// An embedded core must also release proxy sockets and live connections.
+// An embedded core must also suspend admission, close providers and proxies,
+// release listeners and DNS transports, and tear down live connections.
 func shutdownCore() {
+	started := time.Now()
+
+	// Stop admitting new TCP/UDP/inner connections before tearing anything down.
+	tunnel.OnSuspend()
+	inner.New(nil)
 	core.pendingTun = nil
 	stopTrafficSampler()
+
+	// Snapshot active providers, rule providers, and proxies before clearing
+	// tunnel state. Closing providers first cancels health-check and fetcher
+	// contexts immediately so no background dials start during teardown.
+	proxyMap := tunnel.Proxies()
+	proxyProviders := collectUniqueProxyProviders(tunnel.Providers(), proxyMap)
+	ruleProviders := tunnel.RuleProviders()
+	proxiesToClose := collectUniqueProxies(proxyMap, proxyProviders)
+	closedProviders := closeProviders(proxyProviders, ruleProviders)
+
 	// ReCreateServer is the route package's public reload entry point: with an
 	// empty config it closes every previously started HTTP, TLS, unix and pipe
 	// controller listener. Wait for configured TCP endpoints to stop accepting
@@ -146,15 +170,225 @@ func shutdownCore() {
 	listener.ReCreateTuic(listenerconfig.TuicServer{}, tunnel.Tunnel)
 	listener.PatchTunnel(nil, tunnel.Tunnel)
 	listener.PatchInboundListeners(nil, tunnel.Tunnel, true)
+	tunnel.UpdateListeners(nil)
 	dns.ReCreateServer("", nil, nil)
 	// Cleanup closes the device but retains LastTunConf. Android may reuse the
 	// same fd on reconnect, causing ReCreateTun to skip opening the new device.
 	listener.ReCreateTun(listenerconfig.Tun{}, tunnel.Tunnel)
+	ntp.ReCreateNTPService("", 0, "", nil, false)
+
+	// Close live connections right after listeners/providers stop so active
+	// TCP relays and UDP NAT sessions unwind before proxy transports close.
+	closedConns := closeTrackedConnections()
+
+	// Close outbound proxy adapters (e.g. gRPC, SingMux, QUIC, WireGuard) so
+	// pooled sockets do not linger until GC finalizers run.
+	closeProxies(proxiesToClose)
+
+	// Clear tunnel routing tables so no stale references remain across runs.
+	tunnel.UpdateProxies(nil, nil)
+	tunnel.UpdateRules(nil, nil, nil)
+	tunnel.UpdateSniffer(nil)
+
+	// Run upstream shutdown while DefaultHostMapper is still populated so
+	// StoreFakePoolState() persists fake-IP mappings before we clear resolvers.
 	executor.Shutdown()
+
+	// Synchronously reset DNS transports/caches and clear all resolver globals.
+	resetAndClearResolvers()
+
+	// Final sweep for any connection whose dial finished during teardown.
+	closedConns += closeTrackedConnections()
+
+	log.Infoln("[Stop] closed connections=%d providers=%d elapsedMs=%d",
+		closedConns, closedProviders, time.Since(started).Milliseconds())
+}
+
+func isNilInterfaceValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+func collectUniqueProxyProviders(
+	providerMap map[string]provider.ProxyProvider,
+	proxyMap map[string]constant.Proxy,
+) []provider.ProxyProvider {
+	type providerHolder interface {
+		Providers() []provider.ProxyProvider
+	}
+	var result []provider.ProxyProvider
+	seenPtrs := make(map[uintptr]struct{}, len(providerMap))
+	add := func(pd provider.ProxyProvider) {
+		if isNilInterfaceValue(pd) {
+			return
+		}
+		rv := reflect.ValueOf(pd)
+		if rv.Kind() == reflect.Pointer {
+			ptr := rv.Pointer()
+			if _, ok := seenPtrs[ptr]; ok {
+				return
+			}
+			seenPtrs[ptr] = struct{}{}
+		}
+		result = append(result, pd)
+	}
+	for _, pd := range providerMap {
+		add(pd)
+	}
+	for _, p := range proxyMap {
+		if isNilInterfaceValue(p) {
+			continue
+		}
+		if holder, ok := p.Adapter().(providerHolder); ok {
+			for _, pd := range holder.Providers() {
+				add(pd)
+			}
+		}
+	}
+	return result
+}
+
+func collectUniqueProxies(
+	proxyMap map[string]constant.Proxy,
+	providers []provider.ProxyProvider,
+) []constant.Proxy {
+	var result []constant.Proxy
+	seenPtrs := make(map[uintptr]struct{}, len(proxyMap))
+	add := func(p constant.Proxy) {
+		if isNilInterfaceValue(p) {
+			return
+		}
+		rv := reflect.ValueOf(p)
+		if rv.Kind() == reflect.Pointer {
+			ptr := rv.Pointer()
+			if _, ok := seenPtrs[ptr]; ok {
+				return
+			}
+			seenPtrs[ptr] = struct{}{}
+		}
+		result = append(result, p)
+	}
+	for _, p := range proxyMap {
+		add(p)
+	}
+	for _, pd := range providers {
+		if isNilInterfaceValue(pd) {
+			continue
+		}
+		for _, p := range pd.Proxies() {
+			add(p)
+		}
+	}
+	return result
+}
+
+func closeProviders(
+	proxyProviders []provider.ProxyProvider,
+	ruleProviders map[string]provider.RuleProvider,
+) int {
+	closed := 0
+	for _, pd := range proxyProviders {
+		if closer, ok := pd.(io.Closer); ok {
+			_ = closer.Close()
+			closed++
+		}
+	}
+	seenRulePtrs := make(map[uintptr]struct{}, len(ruleProviders))
+	for _, rp := range ruleProviders {
+		if isNilInterfaceValue(rp) {
+			continue
+		}
+		rv := reflect.ValueOf(rp)
+		if rv.Kind() == reflect.Pointer {
+			ptr := rv.Pointer()
+			if _, ok := seenRulePtrs[ptr]; ok {
+				continue
+			}
+			seenRulePtrs[ptr] = struct{}{}
+		}
+		if closer, ok := rp.(io.Closer); ok {
+			_ = closer.Close()
+			closed++
+		}
+	}
+	return closed
+}
+
+func closeProxies(proxies []constant.Proxy) {
+	if len(proxies) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, proxy := range proxies {
+		if isNilInterfaceValue(proxy) {
+			continue
+		}
+		wg.Add(1)
+		go func(p constant.Proxy) {
+			defer wg.Done()
+			_ = p.Close()
+		}(proxy)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(proxyCloseTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		log.Warnln("[Stop] timed out waiting for %d proxies to close", len(proxies))
+	}
+}
+
+func closeTrackedConnections() int {
+	closed := 0
 	statistic.DefaultManager.Range(func(tracker statistic.Tracker) bool {
-		_ = tracker.Close()
+		if tracker != nil {
+			_ = tracker.Close()
+			closed++
+		}
 		return true
 	})
+	return closed
+}
+
+func resetAndClearResolvers() {
+	defaultResolver := resolver.DefaultResolver
+	proxyResolver := resolver.ProxyServerHostResolver
+	directResolver := resolver.DirectHostResolver
+
+	resolver.DefaultResolver = nil
+	resolver.DefaultHostMapper = nil
+	resolver.DefaultService = nil
+	resolver.ProxyServerHostResolver = nil
+	resolver.DirectHostResolver = nil
+
+	if !isNilInterfaceValue(defaultResolver) {
+		defaultResolver.ResetConnection()
+		defaultResolver.ClearCache()
+		if _, isComposite := defaultResolver.(dns.Resolvers); isComposite {
+			return
+		}
+	}
+	if !isNilInterfaceValue(proxyResolver) && proxyResolver != defaultResolver {
+		proxyResolver.ResetConnection()
+		proxyResolver.ClearCache()
+	}
+	if !isNilInterfaceValue(directResolver) && directResolver != defaultResolver && directResolver != proxyResolver {
+		directResolver.ResetConnection()
+		directResolver.ClearCache()
+	}
 }
 
 func waitForControllerClose(addrs []string) {
@@ -265,19 +499,37 @@ func MihomoCloseConnection(id *C.char) C.int {
 	return 0
 }
 
+// MihomoSetTimezoneOffset sets the fixed UTC offset in seconds used when
+// formatting persisted core.log timestamps. On Android CGO builds Go's
+// time.Local lacks tzdata and defaults to UTC; passing the device's current
+// offset keeps core.log timestamps aligned with logcat's local wall clock.
+//
+//export MihomoSetTimezoneOffset
+func MihomoSetTimezoneOffset(offsetSeconds C.int) {
+	setCoreLogTimezoneOffset(int(offsetSeconds))
+}
+
 // MihomoProxies mirrors the RESTful controller's GET /proxies, returning every
 // proxy and group as JSON so the app can render a node list without opening a
 // controller port. Returns {"proxies": {...}} or an empty string on failure.
 //
 //export MihomoProxies
 func MihomoProxies() *C.char {
+	return C.CString(proxiesJSON())
+}
+
+func proxiesJSON() string {
+	proxies := tunnel.Proxies()
+	if proxies == nil {
+		proxies = map[string]constant.Proxy{}
+	}
 	payload, err := json.Marshal(map[string]any{
-		"proxies": tunnel.Proxies(),
+		"proxies": proxies,
 	})
 	if err != nil {
-		return C.CString("")
+		return ""
 	}
-	return C.CString(string(payload))
+	return string(payload)
 }
 
 // MihomoSelectProxy points a selector group at one of its members, mirroring

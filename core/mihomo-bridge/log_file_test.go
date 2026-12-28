@@ -43,10 +43,42 @@ func TestLogrusPriorityMappingAndFormatting(t *testing.T) {
 	if msg != "[TUN] slow elapsedMs=45 fd=12" {
 		t.Fatalf("formatCoreLogMessage = %q", msg)
 	}
+
+	prevLoc := coreLogLoc.Load()
+	t.Cleanup(func() { coreLogLoc.Store(prevLoc) })
+
+	setCoreLogTimezoneOffset(0)
 	line := formatCoreLogEntry(entry)
 	want := "12-24 13:05:06.789 W/MikuBox: [TUN] slow elapsedMs=45 fd=12\n"
 	if line != want {
-		t.Fatalf("formatCoreLogEntry = %q, want %q", line, want)
+		t.Fatalf("formatCoreLogEntry(UTC) = %q, want %q", line, want)
+	}
+}
+
+func TestFormatCoreLogEntryUsesConfiguredTimezoneOffset(t *testing.T) {
+	prevLoc := coreLogLoc.Load()
+	t.Cleanup(func() { coreLogLoc.Store(prevLoc) })
+
+	entry := &logrus.Entry{
+		Time:    time.Date(2026, 12, 24, 13, 5, 6, 789_000_000, time.UTC),
+		Level:   logrus.InfoLevel,
+		Message: "[Start] ready",
+	}
+
+	setCoreLogTimezoneOffset(8 * 3600)
+	if got, want := formatCoreLogEntry(entry), "12-24 21:05:06.789 I/MikuBox: [Start] ready\n"; got != want {
+		t.Fatalf("formatCoreLogEntry(+08:00) = %q, want %q", got, want)
+	}
+
+	setCoreLogTimezoneOffset(-5 * 3600)
+	if got, want := formatCoreLogEntry(entry), "12-24 08:05:06.789 I/MikuBox: [Start] ready\n"; got != want {
+		t.Fatalf("formatCoreLogEntry(-05:00) = %q, want %q", got, want)
+	}
+
+	coreLogLoc.Store(nil)
+	wantLocal := entry.Time.In(time.Local).Format("01-02 15:04:05.000") + " I/MikuBox: [Start] ready\n"
+	if got := formatCoreLogEntry(entry); got != wantLocal {
+		t.Fatalf("formatCoreLogEntry(default time.Local) = %q, want %q", got, wantLocal)
 	}
 }
 

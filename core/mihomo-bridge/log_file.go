@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/sirupsen/logrus"
 )
@@ -139,8 +141,38 @@ func formatCoreLogMessage(entry *logrus.Entry) string {
 	return b.String()
 }
 
+var coreLogLoc atomic.Pointer[time.Location]
+
+func coreLogLocation() *time.Location {
+	if loc := coreLogLoc.Load(); loc != nil {
+		return loc
+	}
+	return time.Local
+}
+
+// setCoreLogTimezoneOffset configures the UTC offset (in seconds east of UTC)
+// used when formatting persisted core.log timestamps.
+func setCoreLogTimezoneOffset(offsetSeconds int) {
+	coreLogLoc.Store(time.FixedZone(formatTimezoneOffsetName(offsetSeconds), offsetSeconds))
+}
+
+func formatTimezoneOffsetName(offsetSeconds int) string {
+	if offsetSeconds == 0 {
+		return "UTC"
+	}
+	sign := '+'
+	abs := offsetSeconds
+	if abs < 0 {
+		sign = '-'
+		abs = -abs
+	}
+	hours := abs / 3600
+	minutes := (abs % 3600) / 60
+	return fmt.Sprintf("UTC%c%02d:%02d", sign, hours, minutes)
+}
+
 func formatCoreLogEntry(entry *logrus.Entry) string {
-	ts := entry.Time.Format("01-02 15:04:05.000")
+	ts := entry.Time.In(coreLogLocation()).Format("01-02 15:04:05.000")
 	lvl := logrusLevelChar(entry.Level)
 	return fmt.Sprintf("%s %c/%s: %s\n", ts, lvl, "MikuBox", formatCoreLogMessage(entry))
 }

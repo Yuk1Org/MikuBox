@@ -16,7 +16,6 @@ import com.miku.ray.util.requestSubscriptionImportName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URLDecoder
 
 class UrlSchemeActivity : BaseActivity() {
 
@@ -26,22 +25,19 @@ class UrlSchemeActivity : BaseActivity() {
 
         try {
             var link: String? = null
-            // Shared text was sent by the user picking this app in the share
-            // sheet; a deep link can be fired by any app or web page, so only
-            // that one asks first.
-            var fromDeepLink = false
+            // Any externally delivered intent (including explicit ACTION_SEND
+            // from another installed app) must ask before importing.
             intent.apply {
                 if (action == Intent.ACTION_SEND) {
                     if ("text/plain" == type) {
                         link = getStringExtra(Intent.EXTRA_TEXT)?.let { prepare(it, null) }
                     }
                 } else if (action == Intent.ACTION_VIEW) {
-                    when (data?.host) {
+                    when (data?.host?.lowercase(java.util.Locale.ROOT)) {
                         "install-config", "install-sub" -> {
                             val uri: Uri? = intent.data
                             val shareUrl = uri?.getQueryParameter("url").orEmpty()
                             link = prepare(shareUrl, uri?.fragment)
-                            fromDeepLink = true
                         }
 
                         else -> {
@@ -52,12 +48,12 @@ class UrlSchemeActivity : BaseActivity() {
             }
 
             val pending = link
-            when {
-                pending == null -> openMain()
-                fromDeepLink -> ImportConfirmation.ask(this, pending) { accepted ->
+            if (pending == null) {
+                openMain()
+            } else {
+                ImportConfirmation.ask(this, pending) { accepted ->
                     if (accepted) import(pending) else openMain()
                 }
-                else -> import(pending)
             }
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Error processing URL scheme", e)
@@ -71,14 +67,15 @@ class UrlSchemeActivity : BaseActivity() {
         if (uriString.isNullOrEmpty()) {
             return null
         }
-        // The shared text is a node link or subscription URL, i.e. credentials:
-        // it must not reach the log buffer that the crash report attaches.
-        var decodedUrl = runCatching { URLDecoder.decode(uriString, "UTF-8") }.getOrDefault(uriString)
-        val uri = Uri.parse(decodedUrl) ?: return null
-        if (uri.fragment.isNullOrEmpty() && !fragment.isNullOrEmpty()) {
-            decodedUrl += "#${fragment}"
+        // Uri.getQueryParameter("url") already percent-decodes ACTION_VIEW once,
+        // and ACTION_SEND delivers the literal text. Avoid URLDecoder.decode so
+        // '+' and '%26' are preserved without double-decoding or form semantics.
+        var prepared = uriString
+        val uri = Uri.parse(prepared) ?: return null
+        if (uri.fragment.isNullOrEmpty() && !fragment.isNullOrEmpty() && !prepared.contains('#')) {
+            prepared += "#$fragment"
         }
-        return decodedUrl
+        return prepared
     }
 
     private fun import(decodedUrl: String) {

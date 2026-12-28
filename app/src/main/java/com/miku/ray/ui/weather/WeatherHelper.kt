@@ -225,7 +225,7 @@ object WeatherHelper {
         if (parts.size != 2) return null
         val lat = parts[0].toDoubleOrNull() ?: return null
         val lon = parts[1].toDoubleOrNull() ?: return null
-        if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) return null
+        if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
         return android.location.Location("custom").apply {
             latitude = lat
             longitude = lon

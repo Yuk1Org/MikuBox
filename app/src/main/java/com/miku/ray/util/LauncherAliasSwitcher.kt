@@ -63,16 +63,21 @@ object LauncherAliasSwitcher {
         applyAliases(context, currentIconVariant(), nameVariant)
     }
 
-    internal fun applyAliases(context: Context, iconVariant: String, nameVariant: String) {
+    @androidx.annotation.VisibleForTesting
+    fun applyAliases(context: Context, iconVariant: String, nameVariant: String) {
         // A value from an imported theme or backup that names no alias would
         // disable every launcher entry, and the app would vanish from the launcher.
         if (iconVariant !in ICON_KEYS || nameVariant !in NAME_KEYS) return
         val pm = context.packageManager
         val target = aliasName(iconVariant, nameVariant)
+        // Enable the target alias first so a process kill mid-loop never leaves zero launcher entries enabled.
+        setAliasEnabled(pm, context.packageName, target, true)
         for (iconKey in ICON_KEYS) {
             for (nameKey in NAME_KEYS) {
                 val alias = aliasName(iconKey, nameKey)
-                setAliasEnabled(pm, context.packageName, alias, alias == target)
+                if (alias != target) {
+                    setAliasEnabled(pm, context.packageName, alias, false)
+                }
             }
         }
     }

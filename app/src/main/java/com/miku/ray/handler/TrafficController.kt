@@ -43,10 +43,18 @@ object TrafficController {
         )
     }
 
+    private data class TickSnapshot(
+        val totals: TrafficTotals,
+        val intervalMs: Long,
+        val sessionId: Long,
+        val externalProfileTrafficOwner: Boolean,
+    )
+
     @Volatile private var listener: Listener? = null
     @Volatile private var groupTagsProvider: (() -> Set<String>)? = null
     @Volatile private var externalProfileTrafficOwner: Boolean = false
     @Volatile private var lastTickTime: Long = 0L
+    private var sessionId: Long = 0L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -65,12 +73,15 @@ object TrafficController {
      * adding proxy-only deltas onto the same key every 3 seconds.
      */
     fun setExternalProfileTrafficOwner(external: Boolean) {
-        this.externalProfileTrafficOwner = external
+        synchronized(this) {
+            this.externalProfileTrafficOwner = external
+        }
     }
 
     fun start() {
         val started = synchronized(this) {
             if (job?.isActive == true) return
+            sessionId += 1L
             job = null
             lastTickTime = 0L
             job = scope.launch {
@@ -89,6 +100,7 @@ object TrafficController {
     fun stop() {
         val wasActive = synchronized(this) {
             val active = job != null || listener != null
+            sessionId += 1L
             job?.cancel()
             job = null
             listener = null
@@ -177,9 +189,26 @@ object TrafficController {
         now: Long = SystemClock.elapsedRealtime(),
         statsProvider: () -> List<OutboundTrafficStat> = CoreServiceManager::queryAllOutboundTrafficStats,
         groupTags: Set<String> = groupTagsProvider?.invoke().orEmpty(),
-    ): Pair<TrafficTotals, Long>? {
-        val intervalMs = normalizeIntervalMs(lastTickTime, now)
-        lastTickTime = now
+    ): Pair<TrafficTotals, Long>? =
+        dispatchTickSnapshot(now = now, statsProvider = statsProvider, groupTags = groupTags)
+            ?.let { it.totals to it.intervalMs }
+
+    private fun dispatchTickSnapshot(
+        now: Long = SystemClock.elapsedRealtime(),
+        statsProvider: () -> List<OutboundTrafficStat> = CoreServiceManager::queryAllOutboundTrafficStats,
+        groupTags: Set<String> = groupTagsProvider?.invoke().orEmpty(),
+    ): TickSnapshot? {
+        val capturedSessionId: Long
+        val capturedExternalOwner: Boolean
+        val intervalMs: Long
+        val currentListener: Listener?
+        synchronized(this) {
+            capturedSessionId = sessionId
+            capturedExternalOwner = externalProfileTrafficOwner
+            intervalMs = normalizeIntervalMs(lastTickTime, now)
+            lastTickTime = now
+            currentListener = listener
+        }
 
         val totals = runCatching {
             aggregateOutboundStats(statsProvider(), groupTags)
@@ -187,8 +216,12 @@ object TrafficController {
             LogUtil.e(AppConfig.TAG, "TrafficController: queryAllOutboundTrafficStats failed", e)
         }.getOrNull() ?: return null
 
+        if (isSessionStale(capturedSessionId)) {
+            return null
+        }
+
         runCatching {
-            listener?.onTraffic(
+            currentListener?.onTraffic(
                 totals.proxyUplink,
                 totals.proxyDownlink,
                 totals.directUplink,
@@ -199,7 +232,12 @@ object TrafficController {
             LogUtil.e(AppConfig.TAG, "TrafficController: listener failed", e)
         }
 
-        return totals to intervalMs
+        return TickSnapshot(
+            totals = totals,
+            intervalMs = intervalMs,
+            sessionId = capturedSessionId,
+            externalProfileTrafficOwner = capturedExternalOwner,
+        )
     }
 
     fun tickForTest(
@@ -208,17 +246,22 @@ object TrafficController {
         groupTags: Set<String> = groupTagsProvider?.invoke().orEmpty(),
     ) {
         applyTick(
-            dispatchTick(now = now, statsProvider = statsProvider, groupTags = groupTags) ?: return
+            dispatchTickSnapshot(now = now, statsProvider = statsProvider, groupTags = groupTags) ?: return
         )
     }
 
     private fun tick() {
-        val dispatched = dispatchTick() ?: return
+        val dispatched = dispatchTickSnapshot() ?: return
         applyTick(dispatched)
     }
 
-    private fun applyTick(dispatched: Pair<TrafficTotals, Long>) {
-        val (totals, intervalMs) = dispatched
+    private fun isSessionStale(capturedSessionId: Long): Boolean =
+        synchronized(this) { sessionId != capturedSessionId }
+
+    private fun applyTick(snapshot: TickSnapshot) {
+        if (isSessionStale(snapshot.sessionId)) return
+        val totals = snapshot.totals
+        val intervalMs = snapshot.intervalMs
 
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SHOW_REALTIME_TRAFFIC_IP, false)) {
             val speedText = formatSpeedText(
@@ -226,6 +269,7 @@ object TrafficController {
                 totals.proxyDownlink + totals.directDownlink,
                 intervalMs,
             )
+            if (isSessionStale(snapshot.sessionId)) return
             getService()?.let { svc ->
                 MessageUtil.sendMsg2UI(svc, AppConfig.MSG_TRAFFIC_SPEED_UPDATED, speedText)
             }
@@ -234,6 +278,7 @@ object TrafficController {
         val totalUplink = totals.proxyUplink + totals.directUplink
         val totalDownlink = totals.proxyDownlink + totals.directDownlink
         if (totalUplink + totalDownlink <= 0L) return
+        if (isSessionStale(snapshot.sessionId)) return
 
         if (SearchBarChipMode.current() in setOf(
                 SearchBarChipMode.TOTAL_TRAFFIC,
@@ -250,7 +295,9 @@ object TrafficController {
         } else {
             MmkvManager.getSelectServer()?.takeIf { it.isNotBlank() } ?: return
         }
-        val wroteProfileRow = !externalProfileTrafficOwner
+        if (isSessionStale(snapshot.sessionId)) return
+
+        val wroteProfileRow = !snapshot.externalProfileTrafficOwner
         if (wroteProfileRow) {
             MmkvManager.addProfileTraffic(guid, totals.proxyUplink, totals.proxyDownlink)
         }
@@ -259,7 +306,7 @@ object TrafficController {
             MmkvManager.addProfileTraffic(memberGuid, bytes[0], bytes[1])
         }
 
-        if (wroteProfileRow || totals.memberTraffic.isNotEmpty()) {
+        if ((wroteProfileRow || totals.memberTraffic.isNotEmpty()) && !isSessionStale(snapshot.sessionId)) {
             getService()?.let { svc ->
                 MessageUtil.sendMsg2UI(svc, AppConfig.MSG_TRAFFIC_UPDATED, guid)
             }

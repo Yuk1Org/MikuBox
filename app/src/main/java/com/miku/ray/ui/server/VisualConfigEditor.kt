@@ -260,6 +260,7 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
                     val value: Any = when (old) {
                         is Int -> text.toInt()
                         is Long -> text.toLong()
+                        is java.math.BigInteger -> text.toBigInteger()
                         is Number -> text.toDouble().also { require(it.isFinite()) }
                         else -> text
                     }
@@ -272,8 +273,20 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
 
     private fun editRule(source: String, save: (String) -> Unit) {
         val parts = source.split(',').map(String::trim)
-        val flags = parts.takeLastWhile { it.lowercase() in setOf("no-resolve", "src") }
-        val rule = parts.dropLast(flags.size)
+        val rawFlags = if (parts.size > 3) {
+            parts.takeLastWhile { it.lowercase(java.util.Locale.ROOT) in setOf("no-resolve", "src") }
+                .let { trailing ->
+                    if (parts.size - trailing.size >= 3) {
+                        trailing
+                    } else {
+                        parts.drop(3).takeLastWhile { it.lowercase(java.util.Locale.ROOT) in setOf("no-resolve", "src") }
+                    }
+                }
+        } else {
+            emptyList()
+        }
+        val flags = rawFlags.map { it.lowercase(java.util.Locale.ROOT) }
+        val rule = parts.dropLast(rawFlags.size)
         val fields = LinearLayout(context).apply {
             orientation = VERTICAL
             val padding = (24 * resources.displayMetrics.density).toInt()
@@ -326,7 +339,9 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
         dialog.setOnShowListener {
             dialog.getButton(-1).setOnClickListener {
                 runCatching {
-                    val value = ConfigDocument.parse("value: ${valueInput.text}")["value"]
+                    val parsed = ConfigDocument.parse("value: ${valueInput.text}")
+                    require(parsed.size == 1 && parsed.containsKey("value")) { "值不能包含额外的 YAML 字段" }
+                    val value = parsed["value"]
                     when (val parent = current()) {
                         is MutableMap<*, *> -> {
                             val key = keyInput.text.toString().trim()

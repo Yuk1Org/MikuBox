@@ -104,6 +104,28 @@ object MmkvManager {
         }
     }
 
+    private inline fun <T> withServerAffLock(block: () -> T): T {
+        return synchronized(serverAffStorage) {
+            serverAffStorage.lock()
+            try {
+                block()
+            } finally {
+                serverAffStorage.unlock()
+            }
+        }
+    }
+
+    private inline fun <T> withDailyTrafficLock(block: () -> T): T {
+        return synchronized(dailyTrafficStorage) {
+            dailyTrafficStorage.lock()
+            try {
+                block()
+            } finally {
+                dailyTrafficStorage.unlock()
+            }
+        }
+    }
+
     private fun requireStorageWrite(success: Boolean, message: String) {
         if (!success) throw ProfileStorageException(message)
     }
@@ -116,7 +138,9 @@ object MmkvManager {
         }
         val keys = guids.toTypedArray()
         profileFullStorage.removeValuesForKeys(keys)
-        serverAffStorage.removeValuesForKeys(keys)
+        withServerAffLock {
+            serverAffStorage.removeValuesForKeys(keys)
+        }
         serverRawStorage.removeValuesForKeys(keys)
     }
 
@@ -222,16 +246,18 @@ object MmkvManager {
 
     fun encodeServerConfig(guid: String, config: ProfileItem): String {
         val key = guid.ifBlank { Utils.getUuid() }
-        profileFullStorage.encode(key, JsonUtil.toJson(config))
+        withProfileIndexLock {
+            profileFullStorage.encode(key, JsonUtil.toJson(config))
 
-        val subId = getSubscriptionId(config.subscriptionId)
-        val serverList = decodeServerList(subId)
+            val subId = getSubscriptionId(config.subscriptionId)
+            val serverList = decodeServerList(subId)
 
-        if (!serverList.contains(key)) {
-            serverList.add(0, key)
-            encodeServerList(serverList, subId)
-            if (getSelectServer().isNullOrBlank()) {
-                mainStorage.encode(KEY_SELECTED_SERVER, key)
+            if (!serverList.contains(key)) {
+                serverList.add(0, key)
+                encodeServerList(serverList, subId)
+                if (getSelectServer().isNullOrBlank()) {
+                    mainStorage.encode(KEY_SELECTED_SERVER, key)
+                }
             }
         }
 
@@ -336,64 +362,76 @@ object MmkvManager {
             return
         }
 
-        val config = decodeServerConfig(guid)
-        val subId = getSubscriptionId(config?.subscriptionId)
-        foldTrafficIntoGroupResidual(guid, subId)
+        withProfileIndexLock {
+            val config = decodeServerConfig(guid)
+            val subId = getSubscriptionId(config?.subscriptionId)
+            foldTrafficIntoGroupResidual(guid, subId)
 
-        val serverList = decodeServerList(subId)
-        serverList.remove(guid)
-        encodeServerList(serverList, subId)
+            val serverList = decodeServerList(subId)
+            serverList.remove(guid)
+            encodeServerList(serverList, subId)
 
-        if (getSelectServer() == guid) {
-            mainStorage.remove(KEY_SELECTED_SERVER)
+            if (getSelectServer() == guid) {
+                mainStorage.remove(KEY_SELECTED_SERVER)
+            }
+            removeFromOriginServerList(listOf(guid), subId)
+            profileFullStorage.remove(guid)
+            withServerAffLock {
+                serverAffStorage.remove(guid)
+            }
+            serverRawStorage.remove(guid)
+            unpinServers(listOf(guid))
         }
-        removeFromOriginServerList(listOf(guid), subId)
-        profileFullStorage.remove(guid)
-        serverAffStorage.remove(guid)
-        serverRawStorage.remove(guid)
-        unpinServers(listOf(guid))
     }
 
     fun removeServers(guids: List<String>, subscriptionId: String) {
         guids.forEach { com.miku.ray.MikuProfiles.impl?.remove(it) }
         if (guids.isEmpty()) return
-        val subId = getSubscriptionId(subscriptionId)
-        val serverList = decodeServerList(subId)
-        if (serverList.removeAll(guids)) {
-            encodeServerList(serverList, subId)
-        }
-        unpinServers(guids)
-
-        val selectedServer = getSelectServer()
-        guids.forEach { guid ->
-            foldTrafficIntoGroupResidual(guid, subId)
-            if (selectedServer == guid) {
-                mainStorage.remove(KEY_SELECTED_SERVER)
+        withProfileIndexLock {
+            val subId = getSubscriptionId(subscriptionId)
+            val serverList = decodeServerList(subId)
+            if (serverList.removeAll(guids)) {
+                encodeServerList(serverList, subId)
             }
-            profileFullStorage.remove(guid)
-            serverAffStorage.remove(guid)
-            serverRawStorage.remove(guid)
+            unpinServers(guids)
+
+            val selectedServer = getSelectServer()
+            guids.forEach { guid ->
+                foldTrafficIntoGroupResidual(guid, subId)
+                if (selectedServer == guid) {
+                    mainStorage.remove(KEY_SELECTED_SERVER)
+                }
+                profileFullStorage.remove(guid)
+                withServerAffLock {
+                    serverAffStorage.remove(guid)
+                }
+                serverRawStorage.remove(guid)
+            }
+            removeFromOriginServerList(guids, subId)
         }
-        removeFromOriginServerList(guids, subId)
     }
 
     fun removeServerViaSubid(subscriptionId: String?) {
-        val subId = getSubscriptionId(subscriptionId)
-        val serverList = decodeServerList(subId)
+        withProfileIndexLock {
+            val subId = getSubscriptionId(subscriptionId)
+            val serverList = decodeServerList(subId)
 
-        serverList.forEach { guid ->
-            if (getSelectServer() == guid) {
-                mainStorage.remove(KEY_SELECTED_SERVER)
+            serverList.forEach { guid ->
+                if (getSelectServer() == guid) {
+                    mainStorage.remove(KEY_SELECTED_SERVER)
+                }
+                profileFullStorage.remove(guid)
+                withServerAffLock {
+                    serverAffStorage.remove(guid)
+                }
+                serverRawStorage.remove(guid)
             }
-            profileFullStorage.remove(guid)
-            serverAffStorage.remove(guid)
-            serverRawStorage.remove(guid)
-        }
-        unpinServers(serverList)
-        removeFromOriginServerList(serverList, subId)
+            unpinServers(serverList)
+            removeFromOriginServerList(serverList, subId)
 
-        serverList.clear()
-        encodeServerList(serverList, subId)
+            serverList.clear()
+            encodeServerList(serverList, subId)
+        }
     }
 
     fun decodeServerAffiliationInfo(guid: String): ServerAffiliationInfo? {
@@ -411,9 +449,11 @@ object MmkvManager {
         if (guid.isBlank()) {
             return
         }
-        val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
-        aff.testDelayMillis = testResult
-        serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        withServerAffLock {
+            val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
+            aff.testDelayMillis = testResult
+            serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        }
     }
 
     /**
@@ -429,42 +469,50 @@ object MmkvManager {
         if (guid.isBlank()) {
             return
         }
-        val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
-        if (aff.uplinkTotal == uplinkTotal && aff.downlinkTotal == downlinkTotal) {
-            return
+        withServerAffLock {
+            val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
+            if (aff.uplinkTotal == uplinkTotal && aff.downlinkTotal == downlinkTotal) {
+                return@withServerAffLock
+            }
+            aff.uplinkTotal = uplinkTotal
+            aff.downlinkTotal = downlinkTotal
+            serverAffStorage.encode(guid, JsonUtil.toJson(aff))
         }
-        aff.uplinkTotal = uplinkTotal
-        aff.downlinkTotal = downlinkTotal
-        serverAffStorage.encode(guid, JsonUtil.toJson(aff))
     }
 
     fun encodeServerCountryCode(guid: String, countryCode: String?) {
         if (guid.isBlank()) {
             return
         }
-        val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
-        aff.countryCode = countryCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-        serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        withServerAffLock {
+            val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
+            aff.countryCode = countryCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        }
     }
   
     private fun groupTrafficUpKey(subId: String) = "grp_traffic_up_$subId"
     private fun groupTrafficDownKey(subId: String) = "grp_traffic_down_$subId"
 
     private fun foldTrafficIntoGroupResidual(guid: String, subId: String) {
-        val aff = decodeServerAffiliationInfo(guid) ?: return
-        if (aff.uplinkTotal == 0L && aff.downlinkTotal == 0L) return
-        val upKey = groupTrafficUpKey(subId)
-        val downKey = groupTrafficDownKey(subId)
-        serverAffStorage.encode(upKey, serverAffStorage.decodeLong(upKey, 0L) + aff.uplinkTotal)
-        serverAffStorage.encode(downKey, serverAffStorage.decodeLong(downKey, 0L) + aff.downlinkTotal)
+        withServerAffLock {
+            val aff = decodeServerAffiliationInfo(guid) ?: return@withServerAffLock
+            if (aff.uplinkTotal == 0L && aff.downlinkTotal == 0L) return@withServerAffLock
+            val upKey = groupTrafficUpKey(subId)
+            val downKey = groupTrafficDownKey(subId)
+            serverAffStorage.encode(upKey, serverAffStorage.decodeLong(upKey, 0L) + aff.uplinkTotal)
+            serverAffStorage.encode(downKey, serverAffStorage.decodeLong(downKey, 0L) + aff.downlinkTotal)
+        }
     }
 
     fun addProfileTraffic(guid: String, uplink: Long, downlink: Long) {
         if (guid.isBlank() || (uplink == 0L && downlink == 0L)) return
-        val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
-        aff.uplinkTotal += uplink
-        aff.downlinkTotal += downlink
-        serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        withServerAffLock {
+            val aff = decodeServerAffiliationInfo(guid) ?: ServerAffiliationInfo()
+            aff.uplinkTotal += uplink
+            aff.downlinkTotal += downlink
+            serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        }
     }
 
     fun getProfileTrafficString(guid: String): String? {
@@ -476,26 +524,32 @@ object MmkvManager {
 
     fun resetProfileTraffic(guid: String) {
         if (guid.isBlank()) return
-        val aff = decodeServerAffiliationInfo(guid) ?: return
-        aff.uplinkTotal = 0L
-        aff.downlinkTotal = 0L
-        serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        withServerAffLock {
+            val aff = decodeServerAffiliationInfo(guid) ?: return@withServerAffLock
+            aff.uplinkTotal = 0L
+            aff.downlinkTotal = 0L
+            serverAffStorage.encode(guid, JsonUtil.toJson(aff))
+        }
     }
 
     fun resetGroupTraffic(subscriptionId: String) {
         if (subscriptionId.isBlank()) {
             decodeAllServerList().forEach { guid -> resetProfileTraffic(guid) }
             val groupIds = (decodeSubsList() + DEFAULT_SUBSCRIPTION_ID).distinct()
-            groupIds.forEach { subId ->
-                serverAffStorage.remove(groupTrafficUpKey(subId))
-                serverAffStorage.remove(groupTrafficDownKey(subId))
+            withServerAffLock {
+                groupIds.forEach { subId ->
+                    serverAffStorage.remove(groupTrafficUpKey(subId))
+                    serverAffStorage.remove(groupTrafficDownKey(subId))
+                }
             }
             return
         }
         val subId = getSubscriptionId(subscriptionId)
         decodeServerList(subId).forEach { guid -> resetProfileTraffic(guid) }
-        serverAffStorage.remove(groupTrafficUpKey(subId))
-        serverAffStorage.remove(groupTrafficDownKey(subId))
+        withServerAffLock {
+            serverAffStorage.remove(groupTrafficUpKey(subId))
+            serverAffStorage.remove(groupTrafficDownKey(subId))
+        }
     }
 
     fun getGroupTrafficString(subscriptionId: String): String? {
@@ -513,7 +567,7 @@ object MmkvManager {
     }
 
     fun resetAllTraffic() {
-        decodeAllServerList().forEach { guid -> resetProfileTraffic(guid) }
+        resetGroupTraffic("")
         clearTotalTrafficAllTime()
         clearDailyTrafficHistory()
     }
@@ -532,20 +586,26 @@ object MmkvManager {
 
     fun addTotalTrafficAllTime(uplink: Long, downlink: Long) {
         if (uplink == 0L && downlink == 0L) return
-        val newUplinkTotal = dailyTrafficStorage.decodeLong(KEY_TOTAL_TRAFFIC_UPLINK, 0L) + uplink
-        val newDownlinkTotal = dailyTrafficStorage.decodeLong(KEY_TOTAL_TRAFFIC_DOWNLINK, 0L) + downlink
-        dailyTrafficStorage.encode(KEY_TOTAL_TRAFFIC_UPLINK, newUplinkTotal)
-        dailyTrafficStorage.encode(KEY_TOTAL_TRAFFIC_DOWNLINK, newDownlinkTotal)
+        withDailyTrafficLock {
+            val newUplinkTotal = dailyTrafficStorage.decodeLong(KEY_TOTAL_TRAFFIC_UPLINK, 0L) + uplink
+            val newDownlinkTotal = dailyTrafficStorage.decodeLong(KEY_TOTAL_TRAFFIC_DOWNLINK, 0L) + downlink
+            dailyTrafficStorage.encode(KEY_TOTAL_TRAFFIC_UPLINK, newUplinkTotal)
+            dailyTrafficStorage.encode(KEY_TOTAL_TRAFFIC_DOWNLINK, newDownlinkTotal)
+        }
     }
 
     private fun clearTotalTrafficAllTime() {
-        dailyTrafficStorage.remove(KEY_TOTAL_TRAFFIC_UPLINK)
-        dailyTrafficStorage.remove(KEY_TOTAL_TRAFFIC_DOWNLINK)
+        withDailyTrafficLock {
+            dailyTrafficStorage.remove(KEY_TOTAL_TRAFFIC_UPLINK)
+            dailyTrafficStorage.remove(KEY_TOTAL_TRAFFIC_DOWNLINK)
+        }
     }
 
     private fun clearDailyTrafficHistory() {
-        decodeDailyTrafficDates().forEach { dailyTrafficStorage.removeValueForKey(it) }
-        dailyTrafficStorage.remove(KEY_DAILY_TRAFFIC_DATES)
+        withDailyTrafficLock {
+            decodeDailyTrafficDates().forEach { dailyTrafficStorage.removeValueForKey(it) }
+            dailyTrafficStorage.remove(KEY_DAILY_TRAFFIC_DATES)
+        }
     }
 
     fun clearTotalTrafficDataAndHistory() {
@@ -576,15 +636,17 @@ object MmkvManager {
     fun addDailyTraffic(uplink: Long, downlink: Long) {
         if (uplink == 0L && downlink == 0L) return
         val todayKey = dailyTrafficDateKey(java.util.Calendar.getInstance())
-        val info = decodeDailyTrafficInfo(todayKey) ?: DailyTrafficInfo()
-        info.uplinkTotal += uplink
-        info.downlinkTotal += downlink
-        dailyTrafficStorage.encode(todayKey, JsonUtil.toJson(info))
+        withDailyTrafficLock {
+            val info = decodeDailyTrafficInfo(todayKey) ?: DailyTrafficInfo()
+            info.uplinkTotal += uplink
+            info.downlinkTotal += downlink
+            dailyTrafficStorage.encode(todayKey, JsonUtil.toJson(info))
 
-        val dates = decodeDailyTrafficDates()
-        if (!dates.contains(todayKey)) {
-            dates.add(todayKey)
-            pruneOldDailyTraffic(dates)
+            val dates = decodeDailyTrafficDates()
+            if (!dates.contains(todayKey)) {
+                dates.add(todayKey)
+                pruneOldDailyTraffic(dates)
+            }
         }
     }
 
@@ -653,9 +715,11 @@ object MmkvManager {
 
     fun clearAllTestDelayResults(keys: List<String>?) {
         keys?.forEach { key ->
-            decodeServerAffiliationInfo(key)?.let { aff ->
-                aff.testDelayMillis = 0
-                serverAffStorage.encode(key, JsonUtil.toJson(aff))
+            withServerAffLock {
+                decodeServerAffiliationInfo(key)?.let { aff ->
+                    aff.testDelayMillis = 0
+                    serverAffStorage.encode(key, JsonUtil.toJson(aff))
+                }
             }
         }
     }
@@ -668,36 +732,45 @@ object MmkvManager {
 
     fun clearAllCountryCodes(keys: List<String>?) {
         keys?.forEach { key ->
-            decodeServerAffiliationInfo(key)?.let { aff ->
-                aff.countryCode = null
-                serverAffStorage.encode(key, JsonUtil.toJson(aff))
+            withServerAffLock {
+                decodeServerAffiliationInfo(key)?.let { aff ->
+                    aff.countryCode = null
+                    serverAffStorage.encode(key, JsonUtil.toJson(aff))
+                }
             }
         }
     }
 
     fun removeAllServer(): Int {
-        val pinnedServers = decodePinnedServers()
-        val subsList = decodeSubsList().toMutableList()
-        if (!subsList.contains(DEFAULT_SUBSCRIPTION_ID)) {
-            subsList.add(DEFAULT_SUBSCRIPTION_ID)
-        }
-
-        var removedCount = 0
-        subsList.forEach { subId ->
-            val serverList = decodeServerList(subId)
-            val (kept, removed) = serverList.partition { pinnedServers.contains(it) }
-            if (removed.isNotEmpty()) {
-                removed.forEach { guid ->
-                    com.miku.ray.MikuProfiles.impl?.remove(guid)
-                    if (getSelectServer() == guid) {
-                        mainStorage.remove(KEY_SELECTED_SERVER)
-                    }
-                }
-                removeProfilePayloads(removed)
-                removeFromOriginServerList(removed, subId)
-                removedCount += removed.size
-                encodeServerList(kept.toMutableList(), subId)
+        val removedGuids = mutableListOf<String>()
+        val removedCount = withProfileIndexLock {
+            val pinnedServers = decodePinnedServers()
+            val subsList = decodeSubsList().toMutableList()
+            if (!subsList.contains(DEFAULT_SUBSCRIPTION_ID)) {
+                subsList.add(DEFAULT_SUBSCRIPTION_ID)
             }
+
+            var count = 0
+            subsList.forEach { subId ->
+                val serverList = decodeServerList(subId)
+                val (kept, removed) = serverList.partition { pinnedServers.contains(it) }
+                if (removed.isNotEmpty()) {
+                    removed.forEach { guid ->
+                        removedGuids.add(guid)
+                        if (getSelectServer() == guid) {
+                            mainStorage.remove(KEY_SELECTED_SERVER)
+                        }
+                    }
+                    removeProfilePayloads(removed)
+                    removeFromOriginServerList(removed, subId)
+                    count += removed.size
+                    encodeServerList(kept.toMutableList(), subId)
+                }
+            }
+            count
+        }
+        removedGuids.forEach { guid ->
+            com.miku.ray.MikuProfiles.impl?.remove(guid)
         }
         return removedCount
     }
@@ -719,12 +792,14 @@ object MmkvManager {
         return serverRawStorage.decodeString(guid)
     }
 
-    internal fun removeOrphanedServerProfiles(): Int? = synchronized(mainStorage) {
-        mainStorage.lock()
-        try {
-            val indexedServersBySubscription = mainStorage.allKeys().orEmpty()
+    @androidx.annotation.VisibleForTesting
+    fun removeOrphanedServerProfiles(): Int? = withProfileIndexLock {
+        val indexedServersBySubscription = mainStorage.allKeys().orEmpty()
             .asSequence()
-            .filter { key -> key.startsWith(KEY_SUB_SERVER_PREFIX) }
+            .filter { key ->
+                key.startsWith(KEY_SUB_SERVER_PREFIX) &&
+                    !key.startsWith("${KEY_SUB_SERVER_PREFIX}ORIGIN_")
+            }
             .associate { key ->
                 val subscriptionId = key.removePrefix(KEY_SUB_SERVER_PREFIX)
                 val json = mainStorage.decodeString(key)
@@ -736,32 +811,31 @@ object MmkvManager {
                 subscriptionId to serverIds
             }
 
-            val profiles = profileFullStorage.allKeys().orEmpty().map { guid ->
-                StoredProfileReference(
-                    guid = guid,
-                    subscriptionId = decodeServerConfig(guid)?.subscriptionId,
-                )
-            }
-            val orphans = OrphanProfileCleaner.findOrphans(
-                profiles = profiles,
-                indexedServersBySubscription = indexedServersBySubscription,
-                selectedServer = getSelectServer(),
-            ) ?: return@synchronized null
-
-            if (orphans.isNotEmpty()) {
-                val keys = orphans.toTypedArray()
-                keys.forEach { guid ->
-                    val subId = getSubscriptionId(decodeServerConfig(guid)?.subscriptionId)
-                    foldTrafficIntoGroupResidual(guid, subId)
-                }
-                profileFullStorage.removeValuesForKeys(keys)
-                serverAffStorage.removeValuesForKeys(keys)
-                serverRawStorage.removeValuesForKeys(keys)
-            }
-            orphans.size
-        } finally {
-            mainStorage.unlock()
+        val profiles = profileFullStorage.allKeys().orEmpty().map { guid ->
+            StoredProfileReference(
+                guid = guid,
+                subscriptionId = decodeServerConfig(guid)?.subscriptionId,
+            )
         }
+        val orphans = OrphanProfileCleaner.findOrphans(
+            profiles = profiles,
+            indexedServersBySubscription = indexedServersBySubscription,
+            selectedServer = getSelectServer(),
+        ) ?: return@withProfileIndexLock null
+
+        if (orphans.isNotEmpty()) {
+            val keys = orphans.toTypedArray()
+            keys.forEach { guid ->
+                val subId = getSubscriptionId(decodeServerConfig(guid)?.subscriptionId)
+                foldTrafficIntoGroupResidual(guid, subId)
+            }
+            profileFullStorage.removeValuesForKeys(keys)
+            withServerAffLock {
+                serverAffStorage.removeValuesForKeys(keys)
+            }
+            serverRawStorage.removeValuesForKeys(keys)
+        }
+        orphans.size
     }
 
     private fun getSubscriptionId(subscriptionId: String?): String {
@@ -802,8 +876,10 @@ object MmkvManager {
         removeServerViaSubid(subid)
 
         val subId = getSubscriptionId(subid)
-        serverAffStorage.remove(groupTrafficUpKey(subId))
-        serverAffStorage.remove(groupTrafficDownKey(subId))
+        withServerAffLock {
+            serverAffStorage.remove(groupTrafficUpKey(subId))
+            serverAffStorage.remove(groupTrafficDownKey(subId))
+        }
     }
 
     fun encodeSubscription(guid: String, subItem: SubscriptionItem) {

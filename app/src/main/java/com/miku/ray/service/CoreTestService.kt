@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Process
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.core.app.NotificationCompat
 import com.miku.ray.AppConfig
 import com.miku.ray.R
@@ -40,6 +41,7 @@ class CoreTestService : Service() {
 
     private val terminalLock = Any()
     private var batchStarted = false
+    private var myGeneration = 0
 
     private val cancelAction by lazy {
         val intent = Intent(this, CoreTestService::class.java).putExtra(
@@ -61,6 +63,11 @@ class CoreTestService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        synchronized(processLock) {
+            clearPendingKillLocked()
+            myGeneration = instanceGeneration.incrementAndGet()
+            activeInstances.incrementAndGet()
+        }
         com.miku.ray.MikuDiagnostics.impl?.attach(this)
         CoreNativeManager.initCoreEnv(this)
     }
@@ -77,12 +84,39 @@ class CoreTestService : Service() {
         com.miku.ray.MikuDiagnostics.impl?.detach(this)
         super.onDestroy()
 
-        Handler(Looper.getMainLooper()).postDelayed({
-                disposeProcess()
-            }, FINISH_BROADCAST_GRACE_MS)
+        val destroyGeneration = myGeneration
+        val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
+        if (remainingActive == 0) {
+            val handler = Handler(Looper.getMainLooper())
+            val killRunnable = Runnable {
+                val shouldKill = synchronized(processLock) {
+                    if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
+                        pendingKillRunnable = null
+                        pendingKillHandler = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldKill) {
+                    Process.killProcess(Process.myPid())
+                }
+            }
+            synchronized(processLock) {
+                if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
+                    clearPendingKillLocked()
+                    pendingKillHandler = handler
+                    pendingKillRunnable = killRunnable
+                    handler.postDelayed(killRunnable, FINISH_BROADCAST_GRACE_MS)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        synchronized(processLock) {
+            clearPendingKillLocked()
+        }
         val message = intent?.serializable<TestServiceMessage>("content")
         val isTcping = message?.onlyTcp == true
         NotificationHelper.startForeground(
@@ -219,8 +253,10 @@ class CoreTestService : Service() {
     }
 
     private fun finishBatch(message: TestServiceMessage, event: RealPingEvent.Finish) {
-        val autoRemove = message.subscriptionId.isNotEmpty() &&
-        MmkvManager.decodeSettingsBool(AppConfig.PREF_AUTO_REMOVE_INVALID_AFTER_TEST, false)
+        // Avoid mutating MODE_PRIVATE SharedPreferences("mihomo_profiles") from the :probe_delay process.
+        val autoRemove = com.miku.ray.MikuProfiles.impl == null &&
+            message.subscriptionId.isNotEmpty() &&
+            MmkvManager.decodeSettingsBool(AppConfig.PREF_AUTO_REMOVE_INVALID_AFTER_TEST, false)
         val listBefore = if (autoRemove) {
             MmkvManager.decodeServerList(message.subscriptionId)
         } else {
@@ -258,5 +294,16 @@ class CoreTestService : Service() {
 
     private companion object {
         const val FINISH_BROADCAST_GRACE_MS = 500L
+        val processLock = Any()
+        val instanceGeneration = AtomicInteger(0)
+        val activeInstances = AtomicInteger(0)
+        var pendingKillHandler: Handler? = null
+        var pendingKillRunnable: Runnable? = null
+
+        fun clearPendingKillLocked() {
+            pendingKillRunnable?.let { pendingKillHandler?.removeCallbacks(it) }
+            pendingKillRunnable = null
+            pendingKillHandler = null
+        }
     }
 }

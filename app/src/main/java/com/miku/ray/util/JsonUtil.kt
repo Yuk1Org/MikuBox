@@ -38,10 +38,14 @@ object JsonUtil {
         .disableHtmlEscaping()
         .registerTypeAdapter(
             object : TypeToken<Double>() {}.type,
-            JsonSerializer { src: Double?, _: Type?, _: JsonSerializationContext? ->
-                JsonPrimitive(
-                    src?.toInt()
-                )
+            JsonSerializer { value: Double?, _: Type?, _: JsonSerializationContext? ->
+                when {
+                    value == null -> null
+                    value.isFinite() && value % 1.0 == 0.0 &&
+                        value >= Int.MIN_VALUE.toDouble() && value <= Int.MAX_VALUE.toDouble() ->
+                        JsonPrimitive(value.toInt())
+                    else -> JsonPrimitive(value)
+                }
             }
         )
         .create()

@@ -56,6 +56,8 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     private var pickJob: Job? = null
     private var probeJob: Job? = null
+    private var probeGeneration = 0L
+    private val singleProbeJobs = HashMap<String, Job>()
 
     /** This screen's own probe results, keyed by member name; empty when none ran. */
     private val probes = HashMap<String, Int>()
@@ -84,8 +86,16 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     override fun onDestroy() {
         pickJob?.cancel()
-        probeJob?.cancel()
+        cancelProbes()
         super.onDestroy()
+    }
+
+    private fun cancelProbes() {
+        probeGeneration++
+        probeJob?.cancel()
+        probeJob = null
+        singleProbeJobs.values.forEach { it.cancel() }
+        singleProbeJobs.clear()
     }
 
     /** Groups come from the core (JNI + a JSON walk) or the stored YAML: off the frame. */
@@ -129,7 +139,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
                 if (index == current) return
                 current = index
                 pickJob?.cancel()
-                probeJob?.cancel()
+                cancelProbes()
                 probes.clear()
                 renderMembers()
                 invalidateOptionsMenu()
@@ -297,23 +307,30 @@ class ProxyGroupsActivity : HelperBaseActivity() {
         val impl = impl ?: return
         if (probeJob?.isActive == true) return
         val groupName = group.name
+        val generation = probeGeneration
         val targets = group.members.map { it.name }
         targets.forEach { probes[it] = ProxyMemberAdapter.TESTING }
         renderMembers()
         probeJob = lifecycleScope.launch {
-            val gate = Semaphore(PROBE_CONCURRENCY)
-            coroutineScope {
-                targets.forEach { name ->
-                    launch {
-                        val delay = withContext(Dispatchers.IO) {
-                            gate.withPermit {
-                                runCatching { impl.delay(name) }.getOrDefault(-1)
+            try {
+                val gate = Semaphore(PROBE_CONCURRENCY)
+                coroutineScope {
+                    targets.forEach { name ->
+                        launch {
+                            val delay = withContext(Dispatchers.IO) {
+                                gate.withPermit {
+                                    runCatching { impl.delay(name) }.getOrDefault(-1)
+                                }
                             }
+                            if (generation != probeGeneration || groups.getOrNull(current)?.name != groupName) return@launch
+                            probes[name] = delay
+                            renderMembers()
                         }
-                        if (groups.getOrNull(current)?.name != groupName) return@launch
-                        probes[name] = delay
-                        renderMembers()
                     }
+                }
+            } finally {
+                if (generation == probeGeneration) {
+                    probeJob = null
                 }
             }
         }
@@ -325,14 +342,24 @@ class ProxyGroupsActivity : HelperBaseActivity() {
         val impl = impl ?: return
         if (name.isBlank()) return
         val groupName = groups.getOrNull(current)?.name ?: return
+        val generation = probeGeneration
+        singleProbeJobs.remove(name)?.cancel()
         probes[name] = ProxyMemberAdapter.TESTING
         renderMembers()
-        lifecycleScope.launch {
-            val delay = withContext(Dispatchers.IO) { runCatching { impl.delay(name) }.getOrDefault(-1) }
-            if (groups.getOrNull(current)?.name != groupName) return@launch
-            probes[name] = delay
-            renderMembers()
+        var job: Job? = null
+        job = lifecycleScope.launch {
+            try {
+                val delay = withContext(Dispatchers.IO) { runCatching { impl.delay(name) }.getOrDefault(-1) }
+                if (generation != probeGeneration || groups.getOrNull(current)?.name != groupName) return@launch
+                probes[name] = delay
+                renderMembers()
+            } finally {
+                if (job != null && singleProbeJobs[name] === job) {
+                    singleProbeJobs.remove(name)
+                }
+            }
         }
+        singleProbeJobs[name] = job
     }
 
     // endregion

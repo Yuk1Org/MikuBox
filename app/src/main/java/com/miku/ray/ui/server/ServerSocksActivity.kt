@@ -80,7 +80,7 @@ class ServerSocksActivity : BaseActivity() {
             snackbarError(getString(R.string.server_lab_address), title = getString(R.string.title_alerter_error))
             return false
         }
-        if (Utils.parseInt(addressPortFields.portText) <= 0) {
+        if (Utils.parseInt(addressPortFields.portText) !in 1..65535) {
             snackbarError(getString(R.string.server_lab_port), title = getString(R.string.title_alerter_error))
             return false
         }
@@ -109,10 +109,7 @@ class ServerSocksActivity : BaseActivity() {
     private fun saveCommon(config: ProfileItem) {
         addressPortFields.save(config)
         config.password = binding.etId.text.toString().trim()
-
-        if (!TextUtils.isEmpty(binding.etSecurity.text) || !TextUtils.isEmpty(binding.etId.text)) {
-            config.username = binding.etSecurity.text.toString().trim()
-        }
+        config.username = binding.etSecurity.text.toString().trim().ifEmpty { null }
     }
 
     private fun deleteServer(): Boolean {

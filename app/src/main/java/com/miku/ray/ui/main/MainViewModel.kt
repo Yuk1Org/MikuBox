@@ -19,7 +19,6 @@ import com.miku.ray.dto.SubscriptionUpdateResult
 import com.miku.ray.dto.TestProgressInfo
 import com.miku.ray.dto.TestServiceMessage
 import com.miku.ray.extension.isComplexType
-import com.miku.ray.extension.matchesPattern
 import com.miku.ray.core.LauncherManager
 import com.miku.ray.handler.AngConfigManager
 import com.miku.ray.handler.ExitIpSnapshot
@@ -44,26 +43,38 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.regex.PatternSyntaxException
+import java.util.concurrent.atomic.AtomicLong
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mainRepository = MainRepository(getApplication())
     private var mainServiceEventJob: Job? = null
-    private var serverList = mutableListOf<String>()
+    @Volatile
+    private var serverList: List<String> = emptyList()
+    @Volatile
     var subscriptionId: String = mainRepository.getSelectedSubscriptionId()
+    @Volatile
     var keywordFilter = ""
+    @Volatile
     private var activeTestId: String? = null
+    @Volatile
     private var activeCurrentTestId: String? = null
     private var lastCurrentTestId: String? = null
+    @Volatile
     private var activeCountryCodeTestId: String? = null
     private var activeTestCompleted = 0
     private var activeTestTotal = 0
+    @Volatile
     private var isRestarting = false
+    @Volatile
     private var pendingServerRestartGuid: String? = null
+    private var restartWatchdogJob: Job? = null
+    private val reloadGeneration = AtomicLong(0L)
     private var reloadJob: Job? = null
     @Volatile
     private var serverCacheLoaded = false
-    val serversCache = mutableListOf<ServersCache>()
+    @Volatile
+    var serversCache: List<ServersCache> = emptyList()
+        private set
 
     private val _serversState = MutableStateFlow<List<ServersCache>>(emptyList())
     val serversState: StateFlow<List<ServersCache>> = _serversState.asStateFlow()
@@ -180,6 +191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         reloadJob?.cancel()
+        restartWatchdogJob?.cancel()
         cancelIpJobs()
         activeCurrentTestId?.let { mainRepository.sendMsg2Service(AppConfig.MSG_MEASURE_DELAY_CANCEL, it) }
         activeCountryCodeTestId?.let {
@@ -194,46 +206,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @Synchronized
     fun reloadServerList(notify: Boolean = true) {
-        val subId = subscriptionId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
+        val generation = reloadGeneration.incrementAndGet()
+        reloadServerListForGeneration(subscriptionId, generation, notify)
+    }
+
+    @Synchronized
+    private fun reloadServerListForGeneration(
+        targetSubId: String,
+        generation: Long,
+        notify: Boolean,
+    ) {
+        if (reloadGeneration.get() != generation || subscriptionId != targetSubId) return
+        val subId = targetSubId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
         val order = MmkvManager.decodeSettingsInt("${AppConfig.PREF_SERVER_ORDER}_$subId", 0)
         if (order == 0) {
-            if (subscriptionId.isEmpty()) {
+            if (targetSubId.isEmpty()) {
                 MmkvManager.decodeSubsList().forEach { MmkvManager.restoreOriginServerList(it) }
             } else {
-                MmkvManager.restoreOriginServerList(subscriptionId)
+                MmkvManager.restoreOriginServerList(targetSubId)
             }
         }
 
-        serverList = if (subscriptionId.isEmpty()) {
+        if (reloadGeneration.get() != generation || subscriptionId != targetSubId) return
+        val rawServerList = if (targetSubId.isEmpty()) {
             MmkvManager.decodeAllServerList()
         } else {
-            MmkvManager.decodeServerList(subscriptionId)
+            MmkvManager.decodeServerList(targetSubId)
         }
+        val snapshot = buildServerCache(targetSubId)
+        if (reloadGeneration.get() != generation || subscriptionId != targetSubId) return
 
-        updateCache()
+        serverList = Collections.unmodifiableList(rawServerList.toList())
+        serversCache = snapshot
+        groupCache[targetSubId] = snapshot
+        groupStates.computeIfAbsent(targetSubId) { MutableStateFlow(emptyList()) }.value = snapshot
+        _serversState.value = snapshot
         refreshAllGroupCaches()
         serverCacheLoaded = true
         if (notify) notifyListChanged(-1)
     }
 
     fun refreshServerList(updateSubscription: Boolean = false): Job {
+        val generation = reloadGeneration.incrementAndGet()
         reloadJob?.cancel()
-        reloadJob = viewModelScope.launch(Dispatchers.IO) {
+        val job = viewModelScope.launch(Dispatchers.IO) {
             _isRefreshing.value = true
             try {
                 if (updateSubscription) {
                     updateConfigViaSubAll()
+                    if (reloadGeneration.get() != generation) return@launch
                     refreshAllGroupCaches()
                 }
-                reloadServerList(notify = false)
+                val targetSubId = subscriptionId
+                reloadServerListForGeneration(targetSubId, generation, notify = false)
+                if (reloadGeneration.get() != generation) return@launch
                 withContext(Dispatchers.Main) {
-                    notifyListChanged(-1)
+                    if (reloadGeneration.get() == generation) {
+                        notifyListChanged(-1)
+                    }
                 }
             } finally {
-                _isRefreshing.value = false
+                if (reloadGeneration.get() == generation) {
+                    _isRefreshing.value = false
+                }
             }
         }
-        return reloadJob!!
+        reloadJob = job
+        return job
     }
 
     private fun refreshAllGroupCaches() {
@@ -266,8 +305,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return MmkvManager.decodeAllServerList()
     }
 
+    @Synchronized
     fun removeServer(guid: String) {
-        serverList.remove(guid)
+        serverList = Collections.unmodifiableList(serverList.filterNot { it == guid })
         MmkvManager.removeServer(guid)
         updateCache()
         refreshAllGroupCaches()
@@ -277,6 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun swapServer(fromPosition: Int, toPosition: Int): Boolean =
         swapServer(subscriptionId, fromPosition, toPosition, serversCache.map { it.guid })
 
+    @Synchronized
     fun swapServer(
         groupId: String,
         fromPosition: Int,
@@ -302,9 +343,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         groupCache[groupId] = updated
         groupStates.computeIfAbsent(groupId) { MutableStateFlow(emptyList()) }.value = updated
         if (subscriptionId == groupId) {
-            serverList = rawGuids
-            serversCache.clear()
-            serversCache.addAll(updated)
+            serverList = Collections.unmodifiableList(rawGuids.toList())
+            serversCache = updated
             _serversState.value = updated
         }
         return true
@@ -314,16 +354,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateCache() {
         val groupId = subscriptionId
         val snapshot = buildServerCache(groupId)
-        serverList = if (groupId.isEmpty()) {
+        val rawServerList = if (groupId.isEmpty()) {
             MmkvManager.decodeAllServerList()
         } else {
             MmkvManager.decodeServerList(groupId)
         }
-        serversCache.clear()
-        serversCache.addAll(snapshot)
         groupCache[groupId] = snapshot
         groupStates.computeIfAbsent(groupId) { MutableStateFlow(emptyList()) }.value = snapshot
-        _serversState.value = snapshot
+        if (subscriptionId == groupId) {
+            serverList = Collections.unmodifiableList(rawServerList.toList())
+            serversCache = snapshot
+            _serversState.value = snapshot
+        }
     }
 
     fun serversForGroup(groupId: String): StateFlow<List<ServersCache>> {
@@ -343,18 +385,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             MmkvManager.decodeServerList(groupId)
         }
         val kw = keywordFilter.trim()
-        val searchRegex = try {
-            if (kw.isNotEmpty()) Regex(kw, setOf(RegexOption.IGNORE_CASE)) else null
-        } catch (_: PatternSyntaxException) {
-            null
-        }
         val result = guids.mapNotNull { guid ->
             val profile = MmkvManager.decodeServerConfig(guid) ?: return@mapNotNull null
             if (kw.isEmpty()) return@mapNotNull ServersCache(guid, profile)
-            val matches = profile.remarks.matchesPattern(searchRegex, kw)
-            || profile.description.orEmpty().matchesPattern(searchRegex, kw)
-            || profile.server.orEmpty().matchesPattern(searchRegex, kw)
-            || profile.configType.name.matchesPattern(searchRegex, kw)
+            val matches = profile.remarks.contains(kw, ignoreCase = true)
+                || profile.description.orEmpty().contains(kw, ignoreCase = true)
+                || profile.server.orEmpty().contains(kw, ignoreCase = true)
+                || profile.configType.name.contains(kw, ignoreCase = true)
             if (matches) ServersCache(guid, profile) else null
         }.toMutableList()
 
@@ -370,9 +407,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (pinnedServers.isNotEmpty()) {
             result.sortByDescending { pinnedServers.contains(it.guid) }
         }
-        return result
+        return Collections.unmodifiableList(result)
     }
 
+    @Synchronized
     fun togglePinServer(guid: String): Boolean {
         val nowPinned = MmkvManager.togglePinnedServer(guid)
         updateCache()
@@ -416,12 +454,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.Main) { quickActionTargetGuids() }
             } else targetGuids
             if (preparedGuids.isEmpty()) {
-                activeTestId = null
                 withContext(Dispatchers.Main) {
-                    _testProgress.value = null
+                    if (activeTestId == testId) {
+                        activeTestId = null
+                        _testProgress.value = null
+                    }
                 }
                 return@launch
             }
+            if (activeTestId != testId) return@launch
             mainRepository.sendMsg2TestService(
                 TestServiceMessage(
                     key = AppConfig.MSG_MEASURE_CONFIG_START,
@@ -634,20 +675,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun subscriptionIdChanged(id: String) {
+        val generation = reloadGeneration.incrementAndGet()
+        reloadJob?.cancel()
         if (subscriptionId != id) {
             subscriptionId = id
-            MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, subscriptionId)
+            MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
-        reloadServerList()
+        reloadServerListForGeneration(id, generation, notify = true)
     }
 
     fun subscriptionIdChangedAsync(id: String) {
+        val generation = reloadGeneration.incrementAndGet()
+        reloadJob?.cancel()
         if (subscriptionId != id) {
             subscriptionId = id
-            MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, subscriptionId)
+            MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            reloadServerList()
+        reloadJob = viewModelScope.launch(Dispatchers.IO) {
+            reloadServerListForGeneration(id, generation, notify = true)
         }
     }
 
@@ -802,6 +847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MmkvManager.setSelectServer(guid)
         pendingServerRestartGuid = guid
         isRestarting = true
+        startRestartWatchdog(guid)
         cancelIpJobs()
         ipRetryCount = 0
         // Clear the old node's IP immediately so the user never sees stale IP
@@ -814,9 +860,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onServerRestartRequestResult(guid: String, handled: Boolean) {
         if (handled || pendingServerRestartGuid != guid) return
 
+        clearRestartState()
+        setRunning(false, refreshList = false)
+    }
+
+    private fun startRestartWatchdog(expectedGuid: String? = pendingServerRestartGuid) {
+        restartWatchdogJob?.cancel()
+        restartWatchdogJob = viewModelScope.launch {
+            delay(RESTART_WATCHDOG_TIMEOUT_MS)
+            if (isRestarting && (expectedGuid == null || pendingServerRestartGuid == expectedGuid)) {
+                LogUtil.w(AppConfig.TAG, "Server restart timed out; resetting restart guard")
+                clearRestartState()
+                mainRepository.queryRunningState { running ->
+                    setRunning(running)
+                }
+            }
+        }
+    }
+
+    private fun clearRestartState() {
+        restartWatchdogJob?.cancel()
+        restartWatchdogJob = null
         pendingServerRestartGuid = null
         isRestarting = false
-        setRunning(false, refreshList = false)
     }
 
     private fun markConnectionStopped() {
@@ -942,6 +1008,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             MainServiceEvent.StateRestart -> {
                 markConnectionStopped()
                 isRestarting = true
+                startRestartWatchdog()
                 cancelIpJobs()
                 ipRetryCount = 0
                 _serviceRestartEvent.tryEmit(Unit)
@@ -949,8 +1016,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             is MainServiceEvent.StateStartSuccess -> {
                 val app = getApplication<AngApplication>()
-                pendingServerRestartGuid = null
-                isRestarting = false
+                clearRestartState()
                 cancelIpJobs()
                 ipRetryCount = 0
                 _alertEvent.tryEmit(
@@ -970,15 +1036,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     app.getString(R.string.toast_services_failure)
                 }
 
-                pendingServerRestartGuid = null
-                isRestarting = false
+                clearRestartState()
                 _alertEvent.tryEmit(false to msg)
                 setRunning(false)
             }
 
             MainServiceEvent.StateStopSuccess -> {
-                pendingServerRestartGuid = null
-                isRestarting = false
+                clearRestartState()
                 setRunning(false)
             }
 
@@ -1106,5 +1170,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val IP_RETRY_DELAY_MS = 3_000L
+        private const val RESTART_WATCHDOG_TIMEOUT_MS = 15_000L
     }
 }

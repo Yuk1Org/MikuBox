@@ -3,7 +3,10 @@ package com.miku.ray.service
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -43,12 +46,18 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class CountryCodeTestService : Service() {
 
-    private val cancelled = AtomicBoolean(false)
+    private class BatchState(
+        val requestId: String,
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+        val finishSent: AtomicBoolean = AtomicBoolean(false),
+    )
+
     private val workerScope = CoroutineScope(Dispatchers.IO)
     private var worker: Job? = null
     private val progressLock = Any()
     @Volatile
-    private var activeRequestId = ""
+    private var activeBatch: BatchState? = null
+    private var myGeneration: Int = 0
 
     private val cancelAction by lazy {
         val intent = Intent(this, CountryCodeTestService::class.java).putExtra(
@@ -70,48 +79,64 @@ class CountryCodeTestService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        synchronized(processLock) {
+            clearPendingKillLocked()
+            myGeneration = instanceGeneration.incrementAndGet()
+            activeInstances.incrementAndGet()
+        }
         com.miku.ray.MikuDiagnostics.impl?.attach(this)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        cancelled.set(true)
-        worker?.cancel()
-        worker = null
-        sendFinish(activeRequestId)
-        activeRequestId = ""
+        cancelActiveBatch()
         NotificationHelper.stopForeground(this)
         com.miku.ray.MikuDiagnostics.impl?.detach(this)
         super.onDestroy()
         if (com.miku.ray.MikuDiagnostics.impl != null) {
             // This service is declared in its own process, just like CoreTestService.
-            android.os.Handler(mainLooper).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 500)
+            val destroyGeneration = myGeneration
+            val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
+            if (remainingActive == 0) {
+                scheduleProcessKill(destroyGeneration)
+            }
+        } else {
+            activeInstances.updateAndGet { maxOf(0, it - 1) }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        synchronized(processLock) {
+            clearPendingKillLocked()
+        }
+        NotificationHelper.startForeground(
+            this,
+            NotificationChannelType.CORE_TEST,
+            AppNameHelper.getDisplayName(this),
+            getString(R.string.title_country_code_all_server),
+            cancelAction
+        )
         val message = intent?.serializable<CountryCodeTestMessage>("content")
         if (message == null) {
+            NotificationHelper.stopForeground(this)
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
         when (message.key) {
             AppConfig.MSG_COUNTRY_CODE_START -> handleStart(message, startId)
-            AppConfig.MSG_COUNTRY_CODE_CANCEL -> handleCancel(message.requestId)
-            else -> stopSelf(startId)
+            AppConfig.MSG_COUNTRY_CODE_CANCEL -> handleCancel(message.requestId, startId)
+            else -> {
+                NotificationHelper.stopForeground(this)
+                stopSelf(startId)
+            }
         }
         return START_NOT_STICKY
     }
 
     private fun handleStart(message: CountryCodeTestMessage, startId: Int) {
-        if (worker?.isActive == true) {
-            cancelled.set(true)
-            worker?.cancel()
-            sendFinish(activeRequestId)
-            activeRequestId = ""
-        }
+        cancelActiveBatch()
         val requestId = message.requestId
 
         val guids = when {
@@ -120,21 +145,19 @@ class CountryCodeTestService : Service() {
             else -> MmkvManager.decodeAllServerList()
         }
         if (guids.isEmpty()) {
-            sendFinish(requestId)
+            val emptyBatch = BatchState(requestId)
+            sendFinishOnce(emptyBatch)
+            NotificationHelper.stopForeground(this)
             stopSelf(startId)
             return
         }
 
-        cancelled.set(false)
-        activeRequestId = requestId
+        val batch = BatchState(requestId)
+        val batchCancelled = batch.cancelled
+        synchronized(progressLock) {
+            activeBatch = batch
+        }
         val targetGuids = guids.toList()
-        NotificationHelper.startForeground(
-            this,
-            NotificationChannelType.CORE_TEST,
-            AppNameHelper.getDisplayName(this),
-            getString(R.string.title_country_code_all_server),
-            cancelAction
-        )
 
         worker = workerScope.launch(
             Dispatchers.IO.limitedParallelism(SettingsManager.getRealPingConcurrency()),
@@ -147,19 +170,28 @@ class CountryCodeTestService : Service() {
                     targetGuids.map { guid ->
                         async {
                             currentCoroutineContext().ensureActive()
+                            if (batchCancelled.get()) return@async
                             val countryCode = try {
-                                lookupThroughProfile(guid)
+                                lookupThroughProfile(guid, batchCancelled)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (e: Exception) {
                                 LogUtil.e(AppConfig.TAG, "Country-code probe failed for $guid", e)
                                 null
                             }
-                            if (!cancelled.get() && activeRequestId == requestId) {
-                                MmkvManager.encodeServerCountryCode(guid, countryCode ?: AppConfig.COUNTRY_CODE_TEST_FAILED)
+                            val shouldWrite = synchronized(progressLock) {
+                                !batchCancelled.get() && activeBatch === batch
                             }
+                            if (!shouldWrite) return@async
+                            MmkvManager.encodeServerCountryCode(guid, countryCode ?: AppConfig.COUNTRY_CODE_TEST_FAILED)
                             synchronized(progressLock) {
-                                MessageUtil.sendMsg2UI(this@CountryCodeTestService, AppConfig.MSG_COUNTRY_CODE_SUCCESS, guid, requestId)
+                                if (batchCancelled.get() || activeBatch !== batch) return@synchronized
+                                MessageUtil.sendMsg2UI(
+                                    this@CountryCodeTestService,
+                                    AppConfig.MSG_COUNTRY_CODE_SUCCESS,
+                                    guid,
+                                    batch.requestId,
+                                )
                                 val current = completed.incrementAndGet()
                                 val progress = TestProgressInfo(guid, 0L, current, targetGuids.size)
                                 NotificationHelper.updateNotification(
@@ -168,14 +200,14 @@ class CountryCodeTestService : Service() {
                                     title = getString(R.string.title_country_code_all_server),
                                     content = getString(
                                         R.string.connection_runing_task_left,
-                                        "${current} / ${targetGuids.size}",
+                                        "$current / ${targetGuids.size}",
                                     ),
                                 )
                                 MessageUtil.sendMsg2UI(
                                     this@CountryCodeTestService,
                                     AppConfig.MSG_COUNTRY_CODE_NOTIFY,
                                     JsonUtil.toJson(progress),
-                                    requestId,
+                                    batch.requestId,
                                 )
                             }
                         }
@@ -186,14 +218,23 @@ class CountryCodeTestService : Service() {
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "CountryCodeTestService failed", e)
             } finally {
-                sendFinish(requestId)
-                if (activeRequestId == requestId) activeRequestId = ""
-                stopSelf(startId)
+                val stillCurrent = synchronized(progressLock) {
+                    val current = activeBatch === batch
+                    if (current) {
+                        activeBatch = null
+                    }
+                    current
+                }
+                sendFinishOnce(batch)
+                if (stillCurrent) {
+                    NotificationHelper.stopForeground(this@CountryCodeTestService)
+                    stopSelf(startId)
+                }
             }
         }
     }
 
-    private fun lookupThroughProfile(guid: String): String? {
+    private fun lookupThroughProfile(guid: String, batchCancelled: AtomicBoolean): String? {
         // This worker must never start/stop the application's single VPN core.
         com.miku.ray.MikuProfiles.impl?.let { profiles ->
             val raw = profiles.get(guid)?.config ?: return null
@@ -221,11 +262,11 @@ class CountryCodeTestService : Service() {
             // the loop is started without a descriptor and the proxy ports below
             // are what the test talks to.
             controller.startLoop(null, JsonUtil.toJson(config))
-            if (!waitForProxy(httpPort)) return null
+            if (!waitForProxy(httpPort, batchCancelled)) return null
 
             val timeoutMs = SettingsManager.getCountryCodeTestTimeout()
             val countryCode = SpeedtestManager.getCountryCodeThroughProxy(httpPort, timeoutMs)
-            if (countryCode != null || cancelled.get()) {
+            if (countryCode != null || batchCancelled.get()) {
                 countryCode
             } else {
                 Thread.sleep(120)
@@ -237,9 +278,9 @@ class CountryCodeTestService : Service() {
         }
     }
 
-    private fun waitForProxy(port: Int, timeoutMs: Int = 1800): Boolean {
+    private fun waitForProxy(port: Int, batchCancelled: AtomicBoolean, timeoutMs: Int = 1800): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
-        while (!cancelled.get() && System.currentTimeMillis() < deadline) {
+        while (!batchCancelled.get() && System.currentTimeMillis() < deadline) {
             try {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(AppConfig.LOOPBACK, port), 120)
@@ -275,18 +316,64 @@ class CountryCodeTestService : Service() {
         }
     }
 
-    private fun handleCancel(requestId: String) {
-        cancelled.set(true)
+    private fun handleCancel(requestId: String, startId: Int) {
+        cancelActiveBatch(overrideRequestId = requestId)
+        NotificationHelper.stopForeground(this)
+        stopSelf(startId)
+    }
+
+    private fun cancelActiveBatch(overrideRequestId: String = "") {
+        val previous = synchronized(progressLock) {
+            val batch = activeBatch
+            activeBatch = null
+            batch
+        }
+        if (previous != null) {
+            previous.cancelled.set(true)
+        }
         worker?.cancel()
         worker = null
-        sendFinish(requestId.ifEmpty { activeRequestId })
-        activeRequestId = ""
-        NotificationHelper.stopForeground(this)
-        stopSelf()
+        if (previous != null) {
+            sendFinishOnce(previous, overrideRequestId)
+        } else if (overrideRequestId.isNotEmpty()) {
+            sendFinish(overrideRequestId)
+        }
+    }
+
+    private fun sendFinishOnce(batch: BatchState, overrideRequestId: String = "") {
+        if (batch.finishSent.compareAndSet(false, true)) {
+            sendFinish(overrideRequestId.ifEmpty { batch.requestId })
+        }
     }
 
     private fun sendFinish(requestId: String) {
         MessageUtil.sendMsg2UI(this, AppConfig.MSG_COUNTRY_CODE_FINISH, "0", requestId)
+    }
+
+    private fun scheduleProcessKill(destroyGeneration: Int) {
+        val handler = Handler(Looper.getMainLooper())
+        val killRunnable = Runnable {
+            val shouldKill = synchronized(processLock) {
+                if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
+                    pendingKillRunnable = null
+                    pendingKillHandler = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldKill) {
+                Process.killProcess(Process.myPid())
+            }
+        }
+        synchronized(processLock) {
+            if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
+                clearPendingKillLocked()
+                pendingKillHandler = handler
+                pendingKillRunnable = killRunnable
+                handler.postDelayed(killRunnable, FINISH_BROADCAST_GRACE_MS)
+            }
+        }
     }
 
     private class CountryCallback : CoreCallbackHandler {
@@ -294,6 +381,21 @@ class CountryCodeTestService : Service() {
         override fun shutdown(): Long = 0L
         override fun onEmitStatus(l: Long, s: String?): Long {
             return 0L
+        }
+    }
+
+    private companion object {
+        const val FINISH_BROADCAST_GRACE_MS = 500L
+        val processLock = Any()
+        val instanceGeneration = AtomicInteger(0)
+        val activeInstances = AtomicInteger(0)
+        var pendingKillHandler: Handler? = null
+        var pendingKillRunnable: Runnable? = null
+
+        fun clearPendingKillLocked() {
+            pendingKillRunnable?.let { pendingKillHandler?.removeCallbacks(it) }
+            pendingKillRunnable = null
+            pendingKillHandler = null
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.mikubox.mihomo.service
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -43,7 +44,7 @@ object VpnController {
             return
         }
         if (isRunning) return
-        startNow(app, source)
+        startNow(app, source, activityContext = context as? Activity)
     }
 
     fun disconnect(context: Context) {
@@ -54,8 +55,10 @@ object VpnController {
 
     /** Forgets a connect that was waiting for the previous tunnel to drain. */
     fun cancelPendingConnect() {
-        pendingConnect?.let(handler::removeCallbacks)
-        pendingConnect = null
+        synchronized(connectLock) {
+            pendingConnect?.let(handler::removeCallbacks)
+            pendingConnect = null
+        }
     }
 
     /**
@@ -66,41 +69,54 @@ object VpnController {
      */
     private fun queueConnectAfterTeardown(context: Context, source: String) {
         LogUtil.i(message = "VPN connect queued until the previous tunnel finishes shutting down (source=$source)")
-        pendingConnect?.let(handler::removeCallbacks)
-        pendingConnect = null
         val queuedAt = SystemClock.elapsedRealtime()
-        val task = object : Runnable {
-            override fun run() {
-                if (pendingConnect !== this) return
+        lateinit var task: Runnable
+        task = Runnable {
+            val outcome = synchronized(connectLock) {
+                if (pendingConnect !== task) return@Runnable
                 when (ConnectionStatus.phase.value) {
                     ConnectionStatus.Phase.DISCONNECTING -> {
                         if (SystemClock.elapsedRealtime() - queuedAt >= CONNECT_TEARDOWN_TIMEOUT_MS) {
                             pendingConnect = null
-                            LogUtil.w(
-                                message = "VPN connect queued behind a teardown that did not finish; giving up (source=$source)",
-                            )
-                            startFailed(context)
+                            "fail"
                         } else {
-                            handler.postDelayed(this, CONNECT_POLL_MS)
+                            handler.postDelayed(task, CONNECT_POLL_MS)
+                            "poll"
                         }
                     }
 
                     ConnectionStatus.Phase.DISCONNECTED -> {
                         pendingConnect = null
-                        startNow(context, source)
+                        "start"
                     }
 
                     // Something else already brought it up (or is bringing it
                     // up): the request is satisfied, not lost.
-                    else -> pendingConnect = null
+                    else -> {
+                        pendingConnect = null
+                        "noop"
+                    }
                 }
             }
+            when (outcome) {
+                "fail" -> {
+                    LogUtil.w(
+                        message = "VPN connect queued behind a teardown that did not finish; giving up (source=$source)",
+                    )
+                    startFailed(context)
+                }
+
+                "start" -> startNow(context, source)
+            }
         }
-        pendingConnect = task
-        handler.postDelayed(task, CONNECT_POLL_MS)
+        synchronized(connectLock) {
+            pendingConnect?.let(handler::removeCallbacks)
+            pendingConnect = task
+            handler.postDelayed(task, CONNECT_POLL_MS)
+        }
     }
 
-    private fun startNow(context: Context, source: String) {
+    private fun startNow(context: Context, source: String, activityContext: Activity? = null) {
         // This is a connect the user asked for (UI, tile, Tasker, widget).
         ConnectionStatus.update(context, ConnectionStatus.Phase.CONNECTING)
         val prepare = try {
@@ -117,10 +133,12 @@ object VpnController {
         if (prepare != null) {
             // IllegalStateException covers ForegroundServiceStartNotAllowedException on API 31+.
             try {
-                context.startActivity(
-                    Intent(context, VpnRequestActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                val launcher = activityContext?.takeIf { !it.isFinishing && !it.isDestroyed } ?: context
+                val intent = Intent(launcher, VpnRequestActivity::class.java)
+                if (launcher !is Activity) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                launcher.startActivity(intent)
             } catch (error: ActivityNotFoundException) {
                 LogUtil.e(message = "VPN consent activity launch rejected (source=$source)", throwable = error)
                 startFailed(context)
@@ -286,10 +304,10 @@ object VpnController {
 
     private val handler = Handler(Looper.getMainLooper())
     private val restartLock = Any()
+    private val connectLock = Any()
     private var pendingRestart: Runnable? = null
 
     /** A connect waiting for the previous tunnel's teardown to finish. */
-    @Volatile
     private var pendingConnect: Runnable? = null
 
     @Volatile

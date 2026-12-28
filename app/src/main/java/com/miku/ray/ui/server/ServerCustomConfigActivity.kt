@@ -174,6 +174,10 @@ class ServerCustomConfigActivity : BaseActivity() {
 
     private fun deleteServer(): Boolean {
         if (editGuid.isNotEmpty()) {
+            if (editGuid == MmkvManager.getSelectServer()) {
+                snackbarError(getString(R.string.toast_action_not_allowed), title = getString(R.string.title_alerter_error))
+                return true
+            }
             if (MmkvManager.isServerPinned(editGuid)) {
                 snackbarError(getString(R.string.toast_pinned_server_delete_blocked), title = getString(R.string.title_alerter_error))
                 return true

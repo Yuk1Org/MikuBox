@@ -10,26 +10,38 @@ object ScriptLibrary {
     const val KEY = "script.library"
     const val NONE = "@none"
     internal const val MAX_SCRIPT_BYTES = 256 * 1024
+    internal const val MAX_SCRIPTS = 64
+    internal const val MAX_BINDINGS = 256
+    internal const val MAX_LIBRARY_JSON_BYTES = 2 * 1024 * 1024
     data class Script(val id: String, val name: String, val source: String)
     data class Library(val scripts: List<Script>, val bindings: Map<String, String>)
 
     fun decode(text: String): Library {
         if (text.isBlank()) return Library(emptyList(), emptyMap())
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_LIBRARY_JSON_BYTES) {
+            "Script library exceeds size limit ($MAX_LIBRARY_JSON_BYTES UTF-8 bytes)"
+        }
         val root = JSONObject(text)
         require(root.getInt("version") == 1) { "Unsupported script library version" }
         val array = root.getJSONArray("scripts")
+        require(array.length() <= MAX_SCRIPTS) { "Too many scripts (max $MAX_SCRIPTS)" }
+        val scriptIds = HashSet<String>(array.length())
+        val scriptNames = HashSet<String>(array.length())
         val scripts = (0 until array.length()).map { i ->
             val entry = array.getJSONObject(i)
             Script(entry.getString("id"), entry.getString("name"), entry.getString("source")).also {
                 require(it.id.isNotBlank() && it.id != NONE && it.id.length <= 128)
+                require(it.name == it.name.trim()) { "Script name must not have leading or trailing whitespace" }
                 validateContent(it.name, it.source)
+                require(scriptIds.add(it.id)) { "Duplicate script ID" }
+                require(scriptNames.add(it.name.trim())) { "Duplicate script name" }
             }
         }
-        require(scripts.map { it.id }.distinct().size == scripts.size) { "Duplicate script ID" }
-        require(scripts.map { it.name }.distinct().size == scripts.size) { "Duplicate script name" }
-        val bindings = root.getJSONObject("bindings").let { obj -> obj.keys().asSequence().associateWith { obj.getString(it) } }
+        val bindingsObj = root.getJSONObject("bindings")
+        require(bindingsObj.length() <= MAX_BINDINGS) { "Too many script bindings (max $MAX_BINDINGS)" }
+        val bindings = bindingsObj.keys().asSequence().associateWith { bindingsObj.getString(it) }
         require(bindings.keys.all(String::isNotBlank))
-        require(bindings.values.all { it == NONE || scripts.any { script -> script.id == it } }) { "Unknown bound script" }
+        require(bindings.values.all { it == NONE || it in scriptIds }) { "Unknown bound script" }
         return Library(scripts, bindings)
     }
     private fun validateContent(name: String, source: String) {

@@ -18,9 +18,12 @@ import com.miku.ray.util.MessageUtil
  */
 class VpnRequestActivity : AppCompatActivity() {
 
+    private var consentHandled = false
+
     private val consent = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        consentHandled = true
         if (result.resultCode == Activity.RESULT_OK) {
             startRequestedMode()
         } else {
@@ -80,18 +83,33 @@ class VpnRequestActivity : AppCompatActivity() {
             try {
                 consent.launch(prepare)
             } catch (error: ActivityNotFoundException) {
+                consentHandled = true
                 reportStartFailure("Failed to launch VPN consent dialog", error)
                 finish()
             } catch (error: SecurityException) {
+                consentHandled = true
                 reportStartFailure("Failed to launch VPN consent dialog", error)
                 finish()
             } catch (error: IllegalStateException) {
+                consentHandled = true
                 reportStartFailure("Failed to launch VPN consent dialog", error)
                 finish()
             }
         } else {
+            consentHandled = true
             startRequestedMode()
             finish()
         }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations &&
+            !consentHandled &&
+            !MikuVpnService.running &&
+            ConnectionStatus.phase.value == ConnectionStatus.Phase.CONNECTING
+        ) {
+            ConnectionStatus.update(this, ConnectionStatus.Phase.DISCONNECTED)
+        }
+        super.onDestroy()
     }
 }

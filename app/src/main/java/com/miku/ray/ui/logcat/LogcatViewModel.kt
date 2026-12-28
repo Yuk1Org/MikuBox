@@ -13,6 +13,9 @@ import com.miku.ray.util.InProcessLogBuffer
 import com.miku.ray.util.LogEntry
 import com.miku.ray.util.LogUtil
 import java.io.IOException
+import java.util.Calendar
+import java.util.Collections
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 class LogcatViewModel : ViewModel() {
@@ -27,19 +30,26 @@ class LogcatViewModel : ViewModel() {
          * reaches that buffer, so its lines are the ones worth reading here.
          */
         private const val CORE_TAG = "MikuBox"
+        private const val MAX_LOGCAT_LINES = 10_000
+        private const val MAX_LOGCAT_BYTES = 2 * 1024 * 1024
+        private val ONE_DAY_MS = TimeUnit.DAYS.toMillis(1)
+        private val TS_PATTERN = Regex("""^(\d{2})-(\d{2})\s(\d{2}):(\d{2}):(\d{2})\.(\d{3})$""")
     }
 
-    private val logsetsAll: MutableList<String> = mutableListOf()
+    @Volatile
+    private var logsetsAll: List<String> = emptyList()
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
+    @Volatile
     private var currentFilter: String = ""
 
+    @Volatile
     var usedFallback: Boolean = false
     private set
 
     fun getAll(): List<String> = _logs.value
 
-    fun getAllUnfiltered(): List<String> = logsetsAll.toList()
+    fun getAllUnfiltered(): List<String> = logsetsAll
 
     fun currentFilter(): String = currentFilter
 
@@ -60,15 +70,47 @@ class LogcatViewModel : ViewModel() {
 
         usedFallback = systemLines.isEmpty() && bufferLines.isNotEmpty()
 
-        logsetsAll.clear()
-        logsetsAll.addAll(mergeByTimestamp(bufferLines, systemLines))
+        logsetsAll = Collections.unmodifiableList(mergeByTimestamp(bufferLines, systemLines))
         applyFilter()
     }
 
-    private fun mergeByTimestamp(a: List<String>, b: List<String>): List<String> {
-        if (a.isEmpty()) return b
-        if (b.isEmpty()) return a
-        return (a + b).sortedByDescending { LogEntry.parse(it).timestamp }
+    @androidx.annotation.VisibleForTesting
+    fun mergeByTimestamp(
+        a: List<String>,
+        b: List<String>,
+        referenceTimeMillis: Long = System.currentTimeMillis(),
+    ): List<String> {
+        if (a.isEmpty() && b.isEmpty()) return emptyList()
+        val combined = if (a.isEmpty()) b else if (b.isEmpty()) a else a + b
+        return combined.sortedByDescending { parseTimestampMillis(LogEntry.parse(it).timestamp, referenceTimeMillis) }
+    }
+
+    private fun parseTimestampMillis(timestamp: String, referenceTimeMillis: Long): Long {
+        val match = TS_PATTERN.matchEntire(timestamp) ?: return Long.MIN_VALUE
+        val (mmStr, ddStr, hhStr, minStr, ssStr, msStr) = match.destructured
+        val month = mmStr.toInt() - 1
+        val day = ddStr.toInt()
+        val hour = hhStr.toInt()
+        val minute = minStr.toInt()
+        val second = ssStr.toInt()
+        val millis = msStr.toInt()
+
+        val utc = TimeZone.getTimeZone("UTC")
+        val refCal = Calendar.getInstance(utc).apply { timeInMillis = referenceTimeMillis }
+        val refYear = refCal.get(Calendar.YEAR)
+        val maxFutureMillis = referenceTimeMillis + ONE_DAY_MS
+
+        fun candidateMillis(year: Int): Long = Calendar.getInstance(utc).apply {
+            clear()
+            set(year, month, day, hour, minute, second)
+            set(Calendar.MILLISECOND, millis)
+        }.timeInMillis
+
+        val nextYear = candidateMillis(refYear + 1)
+        if (nextYear <= maxFutureMillis) return nextYear
+        val thisYear = candidateMillis(refYear)
+        if (thisYear <= maxFutureMillis) return thisYear
+        return candidateMillis(refYear - 1)
     }
 
     private fun tryLogcatProcessBuilder(): List<String>? {
@@ -110,10 +152,26 @@ class LogcatViewModel : ViewModel() {
      * write, the wait times out, and the whole dump is thrown away), which is
      * what a busy session's core log always does.
      */
-    private fun readLinesWithin(process: java.lang.Process): List<String>? {
-        val lines = java.util.Collections.synchronizedList(ArrayList<String>())
+    @androidx.annotation.VisibleForTesting
+    fun readLinesWithin(process: java.lang.Process): List<String>? {
+        val ring = ArrayDeque<String>()
+        var totalBytes = 0L
+        val lock = Any()
         val reader = Thread({
-            runCatching { process.inputStream.bufferedReader().forEachLine { lines.add(it) } }
+            runCatching {
+                process.inputStream.bufferedReader().forEachLine { line ->
+                    val cappedLine = if (line.length > MAX_LOGCAT_BYTES) line.take(MAX_LOGCAT_BYTES) else line
+                    val lineBytes = cappedLine.length.toLong() + 1L
+                    synchronized(lock) {
+                        ring.addLast(cappedLine)
+                        totalBytes += lineBytes
+                        while (ring.size > MAX_LOGCAT_LINES || (totalBytes > MAX_LOGCAT_BYTES && ring.size > 1)) {
+                            val dropped = ring.removeFirst()
+                            totalBytes -= dropped.length.toLong() + 1L
+                        }
+                    }
+                }
+            }
         }, "logcat-reader").apply { isDaemon = true; start() }
         reader.join(TimeUnit.SECONDS.toMillis(5))
         if (reader.isAlive) {
@@ -121,7 +179,7 @@ class LogcatViewModel : ViewModel() {
             return null
         }
         process.waitForCompat(1, TimeUnit.SECONDS)
-        return synchronized(lines) { lines.toList() }.takeIf { it.isNotEmpty() }?.reversed()
+        return synchronized(lock) { ring.toList() }.takeIf { it.isNotEmpty() }?.reversed()
     }
 
     fun clearLogcat() {
@@ -134,7 +192,7 @@ class LogcatViewModel : ViewModel() {
             LogUtil.w(AppConfig.TAG, "logcat clear failed: ${e.message}")
         }
         InProcessLogBuffer.clear()
-        logsetsAll.clear()
+        logsetsAll = emptyList()
         _logs.value = emptyList()
     }
 
@@ -144,10 +202,12 @@ class LogcatViewModel : ViewModel() {
     }
 
     private fun applyFilter() {
-        _logs.value = if (currentFilter.isEmpty()) {
-            logsetsAll.toList()
+        val snapshot = logsetsAll
+        val filter = currentFilter
+        _logs.value = if (filter.isEmpty()) {
+            snapshot
         } else {
-            logsetsAll.filter { it.contains(currentFilter, ignoreCase = true) }
+            Collections.unmodifiableList(snapshot.filter { it.contains(filter, ignoreCase = true) })
         }
     }
 }

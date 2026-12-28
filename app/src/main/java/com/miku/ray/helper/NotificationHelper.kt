@@ -12,6 +12,9 @@ import com.miku.ray.enums.NotificationChannelType
 
 object NotificationHelper {
 
+    private val lock = Any()
+
+    @Volatile
     private var cachedNotificationManager: NotificationManager? = null
     private val builderCache = mutableMapOf<Int, NotificationCompat.Builder>()
 
@@ -34,13 +37,16 @@ object NotificationHelper {
         content: String
     ) {
         val notificationManager = getNotificationManager(context)
-
-        val builder = builderCache.getOrPut(channelType.notificationId) {
-            buildNotificationBuilder(channelType, context, title, content)
+        val displayTitle = title.ifEmpty { com.miku.ray.util.AppNameHelper.getDisplayName(context) }
+        val notification = synchronized(lock) {
+            val builder = builderCache.getOrPut(channelType.notificationId) {
+                buildNotificationBuilder(channelType, context, displayTitle, content)
+            }
+            builder.setContentTitle(displayTitle)
+            builder.setContentText(content)
+            builder.build()
         }
-
-        builder.setContentText(content)
-        notificationManager.notify(channelType.notificationId, builder.build())
+        notificationManager.notify(channelType.notificationId, notification)
     }
 
     fun startForeground(
@@ -51,9 +57,12 @@ object NotificationHelper {
         action: NotificationCompat.Action? = null
     ) {
         ensureChannelCreated(channelType, service)
-        val builder = buildNotificationBuilder(channelType, service, title, content, action)
-        builderCache[channelType.notificationId] = builder
-        service.startForeground(channelType.notificationId, builder.build())
+        val notification = synchronized(lock) {
+            val builder = buildNotificationBuilder(channelType, service, title, content, action)
+            builderCache[channelType.notificationId] = builder
+            builder.build()
+        }
+        service.startForeground(channelType.notificationId, notification)
     }
 
     fun stopForeground(service: Service) {
@@ -65,14 +74,18 @@ object NotificationHelper {
         context: Context
     ) {
         getNotificationManager(context).cancel(channelType.notificationId)
-        builderCache.remove(channelType.notificationId)
+        synchronized(lock) {
+            builderCache.remove(channelType.notificationId)
+        }
     }
 
     private fun getNotificationManager(context: Context): NotificationManager {
-        if (cachedNotificationManager == null) {
-            cachedNotificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        cachedNotificationManager?.let { return it }
+        return synchronized(lock) {
+            cachedNotificationManager ?: (
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            ).also { cachedNotificationManager = it }
         }
-        return cachedNotificationManager!!
     }
 
     private fun ensureChannelCreated(channelType: NotificationChannelType, context: Context) {

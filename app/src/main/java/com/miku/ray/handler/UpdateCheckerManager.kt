@@ -14,6 +14,7 @@ import com.miku.ray.util.JsonUtil
 import com.miku.ray.util.LogUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.math.BigInteger
 
 object UpdateCheckerManager {
 
@@ -116,20 +117,61 @@ object UpdateCheckerManager {
         )
     }
 
-    /** Fallback for releases without version.json: compare the digit runs of
-     *  the tag and the installed version name ("v1.2.3" vs "1.2.3" works). */
-    private fun compareVersions(version1: String, version2: String): Int {
-        val runs = Regex("\\d+")
-        fun digits(version: String) = runs.findAll(version).map { it.value.toLong() }.toList()
-        val v1 = digits(version1)
-        val v2 = digits(version2)
-        for (i in 0 until maxOf(v1.size, v2.size)) {
-            val a = v1.getOrElse(i) { 0L }
-            val b = v2.getOrElse(i) { 0L }
-            if (a != b) return if (a < b) -1 else 1
+    /** Fallback for releases without version.json: compare versions per SemVer 2.0.0
+     *  (core numeric segments via BigInteger, ignoring +build metadata, with
+     *  pre-releases ranked below stable and compared dot-by-dot). */
+    @androidx.annotation.VisibleForTesting
+    fun compareVersions(version1: String, version2: String): Int {
+        val v1 = parseSemVer(version1)
+        val v2 = parseSemVer(version2)
+        for (i in 0 until maxOf(v1.core.size, v2.core.size)) {
+            val a = v1.core.getOrElse(i) { BigInteger.ZERO }
+            val b = v2.core.getOrElse(i) { BigInteger.ZERO }
+            val cmp = a.compareTo(b)
+            if (cmp != 0) return cmp
         }
-        return 0
+        if (v1.preRelease.isEmpty() && v2.preRelease.isEmpty()) return 0
+        if (v1.preRelease.isEmpty()) return 1
+        if (v2.preRelease.isEmpty()) return -1
+        for (i in 0 until minOf(v1.preRelease.size, v2.preRelease.size)) {
+            val id1 = v1.preRelease[i]
+            val id2 = v2.preRelease[i]
+            if (id1 == id2) continue
+            val num1 = id1.asciiDigitsToBigIntegerOrNull()
+            val num2 = id2.asciiDigitsToBigIntegerOrNull()
+            return when {
+                num1 != null && num2 != null -> num1.compareTo(num2)
+                num1 != null -> -1
+                num2 != null -> 1
+                else -> id1.compareTo(id2)
+            }
+        }
+        return v1.preRelease.size.compareTo(v2.preRelease.size)
     }
+
+    private data class ParsedVersion(
+        val core: List<BigInteger>,
+        val preRelease: List<String>,
+    )
+
+    private fun parseSemVer(raw: String): ParsedVersion {
+        val normalized = raw.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        val dashIdx = normalized.indexOf('-')
+        val coreRaw = if (dashIdx >= 0) normalized.substring(0, dashIdx) else normalized
+        val preRaw = if (dashIdx >= 0) normalized.substring(dashIdx + 1) else ""
+        val core = coreRaw.split('.').map { segment ->
+            segment.asciiDigitsToBigIntegerOrNull()
+                ?: ASCII_DIGITS.find(segment)?.value?.toBigIntegerOrNull()
+                ?: BigInteger.ZERO
+        }
+        val preRelease = if (preRaw.isEmpty()) emptyList() else preRaw.split('.').filter { it.isNotEmpty() }
+        return ParsedVersion(core = core, preRelease = preRelease)
+    }
+
+    private fun String.asciiDigitsToBigIntegerOrNull(): BigInteger? =
+        if (isNotEmpty() && all { it in '0'..'9' }) toBigIntegerOrNull() else null
+
+    private val ASCII_DIGITS = Regex("[0-9]+")
 
     private fun getDownloadUrl(release: GitHubRelease, abi: String): String {
         val fDroid = "fdroid"

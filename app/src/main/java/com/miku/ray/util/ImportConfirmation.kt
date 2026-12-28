@@ -4,6 +4,7 @@ import android.app.Activity
 import android.net.Uri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.miku.ray.R
+import java.util.Locale
 
 /**
  * The question asked before a link that another app handed us is imported.
@@ -14,8 +15,27 @@ import com.miku.ray.R
  */
 object ImportConfirmation {
 
-    private val WRAPPER_SCHEMES = setOf("clash", "sn", "v2rayng")
+    private val OPAQUE_SCHEMES = setOf("vmess", "ssr")
     private const val MAX_HOST_LENGTH = 64
+
+    fun isWrapperLink(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return (scheme == "clash" && host == "install-config") ||
+            (scheme == "sn" && host == "subscription") ||
+            (scheme == "v2rayng" && (host == "install-config" || host == "install-sub"))
+    }
+
+    private fun sanitizeHost(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            val isBidi = ch in '\u202A'..'\u202E' ||
+                ch in '\u2066'..'\u2069' ||
+                ch == '\u200E' || ch == '\u200F' || ch == '\u061C'
+            if (!Character.isISOControl(ch) && !isBidi) {
+                append(ch)
+            }
+        }
+    }
 
     /**
      * Names where [text] comes from without echoing anything secret: only the
@@ -31,17 +51,26 @@ object ImportConfirmation {
 
     private fun describeOne(link: String): String {
         val uri = runCatching { Uri.parse(link) }.getOrNull() ?: return "?"
-        val scheme = uri.scheme?.lowercase() ?: return "?"
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return "?"
         // clash://install-config?url=https://provider/sub names the provider, not
         // the wrapper.
-        val target = if (scheme in WRAPPER_SCHEMES) {
+        val target = if (isWrapperLink(uri)) {
             uri.getQueryParameter("url")
                 ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                ?.takeIf { it.scheme != null && it.host != null }
+                ?.takeIf { it.scheme != null && !it.host.isNullOrEmpty() }
                 ?: uri
         } else uri
-        val host = target.host?.takeIf { it.length <= MAX_HOST_LENGTH }
-        return "${target.scheme?.lowercase() ?: scheme}://${host ?: "…"}"
+        val targetScheme = target.scheme?.lowercase(Locale.ROOT) ?: scheme
+        val isOpaque = targetScheme in OPAQUE_SCHEMES ||
+            (targetScheme == "ss" && target.encodedAuthority?.contains('@') != true)
+        val host = if (isOpaque) {
+            null
+        } else {
+            target.host
+                ?.let(::sanitizeHost)
+                ?.takeIf { it.isNotEmpty() && it.length <= MAX_HOST_LENGTH }
+        }
+        return "$targetScheme://${host ?: "…"}"
     }
 
     /** Reports the decision once, whichever way the dialog is closed. */

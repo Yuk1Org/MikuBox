@@ -130,6 +130,9 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     private var lastTrafficSpeedText: String = ""
     private var lastTestResultText: String = ""
     private var fabTimerJob: Job? = null
+    private var setupGroupTabJob: Job? = null
+    private var setupGroupTabGeneration = 0L
+    private var pendingScrollRunnable: Runnable? = null
 
     private val urlTestProgressDialog: TestProgressDialogController by lazy {
         TestProgressDialogController(this, TestProgressDialogController.Mode.URL_TEST) { mainViewModel.cancelRealPingTest() }
@@ -1432,12 +1435,15 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     }
 
     private fun setupGroupTab() {
-        lifecycleScope.launch(Dispatchers.IO) {
+        val generation = ++setupGroupTabGeneration
+        setupGroupTabJob?.cancel()
+        setupGroupTabJob = lifecycleScope.launch(Dispatchers.IO) {
             // Reused group fragments need new contents as well as new tab metadata.
             mainViewModel.reloadServerList()
             val groups = mainViewModel.getSubscriptions(this@MainActivity)
+            if (!isActive || generation != setupGroupTabGeneration) return@launch
             withContext(Dispatchers.Main) {
-                if (isFinishing || isDestroyed) return@withContext
+                if (isFinishing || isDestroyed || !isActive || generation != setupGroupTabGeneration) return@withContext
 
                 val currentIds = (0 until binding.tabGroup.tabCount).map { binding.tabGroup.getTabAt(it)?.tag }
                 val structureUnchanged = currentIds == groups.map { it.id } &&
@@ -1967,10 +1973,26 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                     }
                 } catch (e: MikuRayFileCrypto.MikuRayCryptoException) {
                     LogUtil.e(AppConfig.TAG, "Failed to decrypt .mikubox/.mikuray file", e)
+                    val msg = e.message.orEmpty()
+                    val isMalformed = msg.contains("Not a valid", ignoreCase = true) ||
+                        msg.contains("Truncated", ignoreCase = true) ||
+                        msg.contains("Unsupported", ignoreCase = true) ||
+                        msg.contains("Invalid", ignoreCase = true) ||
+                        msg.contains("header", ignoreCase = true) ||
+                        msg.contains("version", ignoreCase = true) ||
+                        msg.contains("ciphertext", ignoreCase = true) ||
+                        msg.contains("malformed", ignoreCase = true) ||
+                        msg.contains("empty password", ignoreCase = true) ||
+                        msg.contains("blank password", ignoreCase = true)
+                    val errorRes = if (isMalformed) {
+                        R.string.title_import_mikuray_error
+                    } else {
+                        R.string.title_import_mikuray_wrong_password
+                    }
                     withContext(Dispatchers.Main) {
                         hideLoading()
                         snackbarError(
-                            getString(R.string.title_import_mikuray_wrong_password),
+                            getString(errorRes),
                             title = getString(R.string.title_alerter_error)
                         )
                     }
@@ -2177,15 +2199,30 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             return
         }
 
+        pendingScrollRunnable?.let { binding.viewPager.removeCallbacks(it) }
+        pendingScrollRunnable = null
+
         if (binding.viewPager.currentItem != targetGroupIndex) {
             binding.viewPager.setCurrentItem(targetGroupIndex, true)
-            binding.viewPager.postDelayed({ scrollToSelectedServer(targetGroupIndex) }, 1000)
+            val runnable = Runnable {
+                pendingScrollRunnable = null
+                if (isFinishing || isDestroyed) return@Runnable
+                scrollToSelectedServer(targetSubscriptionId)
+            }
+            pendingScrollRunnable = runnable
+            binding.viewPager.postDelayed(runnable, 1000)
         } else {
-            scrollToSelectedServer(targetGroupIndex)
+            scrollToSelectedServer(targetSubscriptionId)
         }
     }
 
-    private fun scrollToSelectedServer(groupIndex: Int) {
+    private fun scrollToSelectedServer(targetSubscriptionId: String) {
+        if (isFinishing || isDestroyed) return
+        val groupIndex = groupPagerAdapter.groups.indexOfFirst { it.id == targetSubscriptionId }
+        if (groupIndex !in groupPagerAdapter.groups.indices) {
+            snackbarDefault(getString(R.string.toast_server_not_found_in_group), title = getString(R.string.title_alerter_info))
+            return
+        }
         val itemId = groupPagerAdapter.getItemId(groupIndex)
         val fragment = supportFragmentManager.findFragmentByTag("f$itemId") as? GroupServerFragment
 
@@ -2256,6 +2293,10 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     }
 
     override fun onDestroy() {
+        pendingScrollRunnable?.let { binding.viewPager.removeCallbacks(it) }
+        pendingScrollRunnable = null
+        setupGroupTabJob?.cancel()
+        setupGroupTabJob = null
         hideLoading()
         urlTestProgressDialog.dismiss()
         countryCodeProgressDialog.dismiss()

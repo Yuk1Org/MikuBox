@@ -74,7 +74,7 @@ FastScrollRecyclerView.SectionedAdapter {
     private var selectedBannerController: SelectedProfileBannerController? = null
 
     @SuppressLint("NotifyDataSetChanged")
-    fun setData(newData: MutableList<ServersCache>?, position: Int = -1) {
+    fun setData(newData: List<ServersCache>?, position: Int = -1) {
         data = newData?.toMutableList() ?: mutableListOf()
 
         if (position >= 0 && position in data.indices) {

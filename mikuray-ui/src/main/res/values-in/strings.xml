@@ -544,6 +544,9 @@ Nama Paket — cuma bisa kalo kamu pake Xray TUN, routeOnly aktif, dan Android 1
     <string name="title_webdav_user">Username</string>
     <string name="title_webdav_pass">Password</string>
     <string name="title_webdav_remote_path">Folder remote (opsional)</string>
+    <string name="webdav_insecure_http_title">WebDAV HTTP gak aman</string>
+    <string name="webdav_insecure_http_message">URL WebDAV ini pake HTTP. Akun login sama data backup yang gak dienkripsi bakal dikirim sebagai teks biasa. Pake HTTPS ya kalau bisa. Tetap simpan?</string>
+    <string name="webdav_invalid_url">Masukin URL WebDAV http:// atau https:// dan path folder yang valid ya.</string>
 
     <string name="status">Status</string>
     <string name="import_configuration">Masukin Konfig Baru</string>

@@ -5,7 +5,6 @@ import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.extension.idnHost
 import com.miku.ray.extension.nullIfBlank
-import com.miku.ray.extension.removeWhiteSpace
 import com.miku.ray.util.Utils
 import java.net.URI
 
@@ -102,14 +101,14 @@ object WireguardFmt : FmtBase() {
 
         dicQuery["publickey"] = config.publicKey.orEmpty()
         if (config.reserved != null) {
-            dicQuery["reserved"] = config.reserved.removeWhiteSpace().orEmpty()
+            dicQuery["reserved"] = config.reserved?.filterNot(Char::isWhitespace).orEmpty()
         }
-        dicQuery["address"] = config.localAddress.removeWhiteSpace().orEmpty()
+        dicQuery["address"] = config.localAddress?.filterNot(Char::isWhitespace).orEmpty()
         if (config.mtu != null) {
             dicQuery["mtu"] = config.mtu.toString()
         }
         if (config.preSharedKey != null) {
-            dicQuery["presharedkey"] = config.preSharedKey.removeWhiteSpace().orEmpty()
+            dicQuery["presharedkey"] = config.preSharedKey?.filterNot(Char::isWhitespace).orEmpty()
         }
 
         return toUri(config, config.secretKey, dicQuery)

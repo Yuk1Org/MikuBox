@@ -23,15 +23,25 @@ import java.util.concurrent.TimeUnit
 
 object HttpUtil {
 
+    const val DEFAULT_MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
+    private const val DEFAULT_MAX_REDIRECTS = 5
+
     fun toIdnUrl(str: String): String {
         val url = URL(str)
         val host = url.host
-        val asciiHost = IDN.toASCII(url.host, IDN.ALLOW_UNASSIGNED)
-        if (host != asciiHost) {
-            return str.replace(host, asciiHost)
-        } else {
-            return str
-        }
+        if (host.isNullOrEmpty()) return str
+        val asciiHost = IDN.toASCII(host, IDN.ALLOW_UNASSIGNED)
+        if (host == asciiHost) return str
+        val schemeEnd = str.indexOf("://")
+        if (schemeEnd < 0) return str
+        val authorityStart = schemeEnd + 3
+        val authorityEnd = str.indexOfAny(charArrayOf('/', '?', '#'), startIndex = authorityStart)
+            .let { if (it < 0) str.length else it }
+        val authority = str.substring(authorityStart, authorityEnd)
+        val hostStartInAuthority = authority.lastIndexOf('@') + 1
+        val replacedAuthority = authority.substring(0, hostStartInAuthority) +
+            authority.substring(hostStartInAuthority).replaceFirst(host, asciiHost)
+        return str.substring(0, authorityStart) + replacedAuthority + str.substring(authorityEnd)
     }
 
     fun toIdnDomain(domain: String): String {
@@ -79,18 +89,22 @@ object HttpUtil {
     @androidx.annotation.VisibleForTesting
     fun getUrlContent(request: UrlContentRequest, clientBase: OkHttpClient): String? {
         val url = request.url ?: return null
-        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true, clientBase = clientBase)
-        val requestBuilder = Request.Builder()
-        .url(url)
-        .get()
-        .header("Connection", "close")
+        val client = buildOkHttpClient(
+            request.timeout,
+            request.httpPort,
+            request.proxyUsername,
+            request.proxyPassword,
+            followRedirects = false,
+            followSslRedirects = false,
+            clientBase = clientBase,
+        )
         try {
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            return executeWithSafeRedirects(client, url) { response ->
                 if (!response.isSuccessful) {
                     LogUtil.w(AppConfig.TAG, "Failed to get URL content, code=${response.code}")
-                    return null
+                    return@executeWithSafeRedirects null
                 }
-                return readBodyUtf8Bounded(response.body)
+                readBodyUtf8Bounded(response.body)
             }
         } catch (e: Exception) {
             // A probe that cannot reach its endpoint is the expected outcome on
@@ -99,7 +113,7 @@ object HttpUtil {
             // crash and buried whatever the round was actually doing.
             if (request.quiet) {
                 LogUtil.w(
-                    message = "Failed to get URL content: ${url} (${e.javaClass.simpleName}: ${e.message})",
+                    message = "Failed to get URL content: ${redactUrl(url)} (${e.javaClass.simpleName}: ${e.message})",
                 )
             } else {
                 LogUtil.e(AppConfig.TAG, "Failed to get URL content", e)
@@ -123,13 +137,30 @@ object HttpUtil {
         request: UrlContentRequest,
         clientBase: OkHttpClient,
     ): UrlContentResponse {
-        var currentUrl = request.url
-        var redirects = 0
+        var currentUrl = request.url ?: throw IOException("Request URL is null")
+        val initialOrigin = try {
+            URL(currentUrl)
+        } catch (e: MalformedURLException) {
+            throw IOException("Invalid request URL", e)
+        }
         val maxRedirects = 3
 
-        while (redirects++ < maxRedirects) {
-            if (currentUrl == null) continue
-            val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false, clientBase = clientBase)
+        repeat(maxRedirects + 1) {
+            val currentParsed = try {
+                URL(currentUrl)
+            } catch (e: MalformedURLException) {
+                throw IOException("Invalid request URL", e)
+            }
+            val isSameOrigin = sameOrigin(initialOrigin, currentParsed)
+            val client = buildOkHttpClient(
+                request.timeout,
+                request.httpPort,
+                request.proxyUsername,
+                request.proxyPassword,
+                followRedirects = false,
+                followSslRedirects = false,
+                clientBase = clientBase,
+            )
             val finalUserAgent = if (request.userAgent.isNullOrBlank()) {
                 "v2rayNG/${BuildConfig.VERSION_NAME}"
             } else {
@@ -141,18 +172,20 @@ object HttpUtil {
             .header("User-agent", finalUserAgent)
             .header("Connection", "close")
 
-            if (!request.hwid.isNullOrBlank()) {
+            if (isSameOrigin && !request.hwid.isNullOrBlank()) {
                 requestBuilder.header("X-HWID", request.hwid)
             }
 
             applyEmbeddedBasicAuthHeader(currentUrl, requestBuilder)
 
-            val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
-            for ((key, value) in headersMap) {
-                LogUtil.d(AppConfig.TAG, "Adding custom header: $key = $value")
-                try {
-                    requestBuilder.header(key, value)
-                } catch (_: IllegalArgumentException) {
+            if (isSameOrigin) {
+                val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
+                for ((key, value) in headersMap) {
+                    LogUtil.d(AppConfig.TAG, "Adding custom header: $key")
+                    try {
+                        requestBuilder.header(key, value)
+                    } catch (_: IllegalArgumentException) {
+                    }
                 }
             }
 
@@ -169,7 +202,7 @@ object HttpUtil {
                         }
                         validateRedirectTarget(currentUrl, nextUrl)
                         currentUrl = nextUrl
-                        continue
+                        return@repeat
                     }
 
                     response.isSuccessful -> {
@@ -218,13 +251,14 @@ object HttpUtil {
         proxyUsername: String?,
         proxyPassword: String?,
         followRedirects: Boolean,
+        followSslRedirects: Boolean = false,
         clientBase: OkHttpClient = baseClient,
     ): OkHttpClient {
         val builder = clientBase.newBuilder()
         .connectTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
         .followRedirects(followRedirects)
-        .followSslRedirects(followRedirects)
+        .followSslRedirects(followRedirects && followSslRedirects)
 
         var basicAuth: String? = null
         if (httpPort != 0) {
@@ -309,41 +343,107 @@ object HttpUtil {
         }
     }
 
+    private fun sameOrigin(a: URL, b: URL): Boolean {
+        val portA = if (a.port != -1) a.port else a.defaultPort
+        val portB = if (b.port != -1) b.port else b.defaultPort
+        return a.protocol.equals(b.protocol, ignoreCase = true) &&
+            a.host.equals(b.host, ignoreCase = true) &&
+            portA == portB
+    }
+
+    private fun redactUrl(rawUrl: String): String = try {
+        val parsed = URL(rawUrl)
+        val port = if (parsed.port != -1) ":${parsed.port}" else ""
+        "${parsed.protocol}://${parsed.host}$port${parsed.path.orEmpty()}"
+    } catch (_: Exception) {
+        "<invalid-url>"
+    }
+
+    private fun <T> executeWithSafeRedirects(
+        client: OkHttpClient,
+        initialUrl: String,
+        maxRedirects: Int = DEFAULT_MAX_REDIRECTS,
+        onResponse: (okhttp3.Response) -> T,
+    ): T {
+        var currentUrl = initialUrl
+        repeat(maxRedirects + 1) {
+            val req = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .header("Connection", "close")
+                .build()
+            client.newCall(req).execute().use { response ->
+                if (response.isRedirect) {
+                    val location = response.header("Location")
+                        ?: throw IOException("Redirect location not found")
+                    val nextUrl = resolveLocation(currentUrl, location)
+                        ?: throw IOException("Failed to resolve redirect location")
+                    validateRedirectTarget(currentUrl, nextUrl)
+                    currentUrl = nextUrl
+                    return@repeat
+                }
+                return onResponse(response)
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+
     fun downloadToFile(
         request: UrlContentRequest,
-        targetFile: File
-    ): Boolean = downloadToFile(request, targetFile, baseClient)
+        targetFile: File,
+    ): Boolean = downloadToFile(request, targetFile, baseClient, DEFAULT_MAX_DOWNLOAD_BYTES)
 
     @androidx.annotation.VisibleForTesting
     fun downloadToFile(
         request: UrlContentRequest,
         targetFile: File,
         clientBase: OkHttpClient,
+        maxBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
     ): Boolean {
-        val url = request.url ?: return false
-        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true, clientBase = clientBase)
-        val requestBuilder = Request.Builder()
-        .url(url)
-        .get()
-        .header("Connection", "close")
-
+        val initialUrl = request.url ?: return false
+        val client = buildOkHttpClient(
+            request.timeout,
+            request.httpPort,
+            request.proxyUsername,
+            request.proxyPassword,
+            followRedirects = false,
+            followSslRedirects = false,
+            clientBase = clientBase,
+        )
+        var tempFile: File? = null
         return try {
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            executeWithSafeRedirects(client, initialUrl) { response ->
                 if (!response.isSuccessful) {
-                    LogUtil.w(AppConfig.TAG, "Failed to download file, code=${response.code}, url=$url")
-                    return false
+                    LogUtil.w(AppConfig.TAG, "Failed to download file, code=${response.code}, url=${redactUrl(initialUrl)}")
+                    return@executeWithSafeRedirects false
                 }
-                val body = response.body ?: return false
+                val body = response.body ?: return@executeWithSafeRedirects false
+                if (body.contentLength() > maxBytes) {
+                    throw IOException("Download exceeds size limit (${maxBytes / (1024 * 1024)} MiB)")
+                }
+                val parentDir = targetFile.absoluteFile.parentFile
+                    ?: throw IOException("Target file has no parent directory")
+                if (!parentDir.exists() && !parentDir.mkdirs()) {
+                    throw IOException("Failed to create parent directory")
+                }
+                val staged = File.createTempFile(".download_", ".tmp", parentDir)
+                tempFile = staged
                 body.byteStream().use { input ->
-                    targetFile.outputStream().use { output ->
-                        input.copyTo(output)
+                    staged.outputStream().use { output ->
+                        ManagedAssetFiles.copyBounded(input, output, maxBytes, "Download")
                     }
                 }
+                if (!staged.renameTo(targetFile)) {
+                    throw IOException("Failed to move downloaded file into place")
+                }
+                tempFile = null
                 true
             }
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to download file: $url", e)
+            LogUtil.e(AppConfig.TAG, "Failed to download file: ${redactUrl(initialUrl)}", e)
             false
+        } finally {
+            tempFile?.delete()
         }
     }
 }

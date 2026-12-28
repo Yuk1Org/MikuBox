@@ -83,7 +83,7 @@ class UserAssetUrlActivity : BaseActivity() {
             )
             return false
         }
-        if (existingItem?.locked == true || (existingItem == null && UserAssetViewModel.isBuiltInGeoAssetName(safeRemarks))) {
+        if (existingItem?.locked == true || UserAssetViewModel.isBuiltInGeoAssetName(safeRemarks)) {
             snackbarError(
                 getString(R.string.toast_action_not_allowed),
                 title = getString(R.string.title_alerter_error)

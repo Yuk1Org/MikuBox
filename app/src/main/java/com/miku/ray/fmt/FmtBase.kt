@@ -16,12 +16,14 @@ open class FmtBase {
             transform = { it.first + "=" + Utils.encodeURIComponent(it.second) })
         else ""
 
-        val url = String.format(
-            "%s@%s:%s",
-            Utils.encodeURIComponent(userInfo ?: ""),
-            Utils.getIpv6Address(HttpUtil.toIdnDomain(config.server.orEmpty())),
-            config.serverPort
-        )
+        val host = Utils.getIpv6Address(HttpUtil.toIdnDomain(config.server.orEmpty()))
+        val port = config.serverPort?.trim().orEmpty()
+        val encodedUser = Utils.encodeURIComponent(userInfo ?: "")
+        val url = if (port.isNotEmpty()) {
+            "$encodedUser@$host:$port"
+        } else {
+            "$encodedUser@$host"
+        }
 
         return "${url}${query}#${Utils.encodeURIComponent(config.remarks)}"
     }
@@ -129,8 +131,14 @@ open class FmtBase {
                 config.xhttpExtra?.nullIfBlank()?.let { dicQuery["extra"] = it }
             }
 
-            NetworkType.HTTP, NetworkType.H2 -> {
+            NetworkType.HTTP -> {
                 dicQuery["type"] = "http"
+                config.host?.nullIfBlank()?.let { dicQuery["host"] = it }
+                config.path?.nullIfBlank()?.let { dicQuery["path"] = it }
+            }
+
+            NetworkType.H2 -> {
+                dicQuery["type"] = "h2"
                 config.host?.nullIfBlank()?.let { dicQuery["host"] = it }
                 config.path?.nullIfBlank()?.let { dicQuery["path"] = it }
             }

@@ -19,6 +19,12 @@ object MihomoProfileImporter {
         updateWhenConnectedOnly: Boolean = false,
         groupId: String = com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID,
     ): MihomoProfileStore.Profile {
+        val parsedUrl = try {
+            java.net.URL(url)
+        } catch (e: java.net.MalformedURLException) {
+            throw IllegalArgumentException("Invalid subscription URL", e)
+        }
+        MihomoSubscriptionUpdater.validateSubscriptionScheme(parsedUrl)
         val profile = MihomoProfileStore.createSubscription(context, name, url, intervalMinutes, updateWhenConnectedOnly, groupId = groupId)
         // First fetch is an import operation, independent of the periodic schedule.
         // A failed fetch deliberately keeps the shell subscription: the user can
@@ -31,10 +37,10 @@ object MihomoProfileImporter {
     }
 
     fun importUri(context: Context, uri: Uri, groupId: String = com.miku.ray.AppConfig.DEFAULT_SUBSCRIPTION_ID): MihomoProfileStore.Profile {
-        val subscriptionUrl = when {
-            uri.scheme.equals("clash", true) && uri.host == "install-config" -> uri.getQueryParameter("url")
-            uri.scheme.equals("sn", true) && uri.host == "subscription" -> uri.getQueryParameter("url")
-            else -> null
+        val subscriptionUrl = if (com.miku.ray.util.ImportConfirmation.isWrapperLink(uri)) {
+            uri.getQueryParameter("url")
+        } else {
+            null
         }
         if (!subscriptionUrl.isNullOrBlank()) {
             return importSubscription(

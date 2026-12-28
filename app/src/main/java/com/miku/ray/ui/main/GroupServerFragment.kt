@@ -221,6 +221,9 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
         scrollButtonVisible = false
         bottomStatusCard?.removeOnLayoutChangeListener(bottomStatusLayoutListener)
         bottomStatusCard = null
+        itemTouchHelper?.attachToRecyclerView(null)
+        itemTouchHelper = null
+        binding.recyclerView.adapter = null
         super.onDestroyView()
     }
 

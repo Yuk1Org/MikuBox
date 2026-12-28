@@ -244,7 +244,31 @@ class PerAppProxyActivity : BaseActivity() {
 
     private fun importProxyApp(): Boolean {
         val content = Utils.getClipboard(applicationContext)
-        val applied = !content.isNullOrEmpty() && selectProxyApp(content, false)
+        val applied = if (!content.isNullOrEmpty()) {
+            val lines = content.lineSequence().toList()
+            val header = lines.firstOrNull()?.trim()?.lowercase()
+            val importedBypassMode = when (header) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            }
+            val body = if (importedBypassMode != null) {
+                lines.drop(1).joinToString(System.lineSeparator())
+            } else {
+                content
+            }
+            if (importedBypassMode != null && body.isBlank()) {
+                false
+            } else {
+                val ok = selectProxyApp(body, force = false, bypassModeOverride = importedBypassMode)
+                if (ok && importedBypassMode != null && binding.chipBypassApps.isChecked != importedBypassMode) {
+                    binding.chipBypassApps.isChecked = importedBypassMode
+                }
+                ok
+            }
+        } else {
+            false
+        }
         if (applied) {
             snackbarSuccess(
                 getString(R.string.menu_item_import_proxy_app),
@@ -276,13 +300,17 @@ class PerAppProxyActivity : BaseActivity() {
         SettingsChangeManager.makeRestartService()
     }
 
-    private fun selectProxyApp(content: String, force: Boolean): Boolean {
+    private fun selectProxyApp(
+        content: String,
+        force: Boolean,
+        bypassModeOverride: Boolean? = null,
+    ): Boolean {
         try {
             val apps = appsAll ?: return false
             val proxyApps = content.ifEmpty { Utils.readTextFromAssets(v2RayApplication, "proxy_package_name") }
             if (proxyApps.isEmpty()) return false
 
-            val isBypassMode = binding.chipBypassApps.isChecked
+            val isBypassMode = bypassModeOverride ?: binding.chipBypassApps.isChecked
             val matchedPackages = apps.mapNotNull { app ->
                 val inList = inProxyApps(proxyApps, app.packageName, force)
                 val shouldSelect = if (isBypassMode) !inList else inList

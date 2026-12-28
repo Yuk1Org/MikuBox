@@ -97,20 +97,21 @@ object VmessFmt : FmtBase() {
         vmessQRCode.type = config.headerType.orEmpty()
         when (NetworkType.fromString(config.network)) {
             NetworkType.KCP -> {
-                vmessQRCode.path = config.seed.orEmpty()
+                vmessQRCode.path = config.seed?.nullIfBlank() ?: config.path.orEmpty()
+                config.host?.nullIfBlank()?.let { vmessQRCode.host = it }
             }
 
             NetworkType.GRPC -> {
                 vmessQRCode.type = config.mode.orEmpty()
-                vmessQRCode.path = config.serviceName.orEmpty()
-                vmessQRCode.host = config.authority.orEmpty()
+                vmessQRCode.path = config.serviceName?.nullIfBlank() ?: config.path.orEmpty()
+                vmessQRCode.host = config.authority?.nullIfBlank() ?: config.host.orEmpty()
             }
 
-            else -> {}
+            else -> {
+                config.host?.nullIfBlank()?.let { vmessQRCode.host = it }
+                config.path?.nullIfBlank()?.let { vmessQRCode.path = it }
+            }
         }
-
-        config.host?.nullIfBlank()?.let { vmessQRCode.host = it }
-        config.path?.nullIfBlank()?.let { vmessQRCode.path = it }
 
         vmessQRCode.tls = config.security.orEmpty()
         vmessQRCode.sni = config.sni.orEmpty()

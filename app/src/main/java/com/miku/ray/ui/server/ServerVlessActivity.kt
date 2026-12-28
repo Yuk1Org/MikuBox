@@ -101,7 +101,7 @@ class ServerVlessActivity : BaseActivity() {
             snackbarError(getString(R.string.server_lab_address), title = getString(R.string.title_alerter_error))
             return false
         }
-        if (Utils.parseInt(addressPortFields.portText) <= 0) {
+        if (Utils.parseInt(addressPortFields.portText) !in 1..65535) {
             snackbarError(getString(R.string.server_lab_port), title = getString(R.string.title_alerter_error))
             return false
         }

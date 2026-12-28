@@ -247,9 +247,16 @@ class BackupActivity : HelperBaseActivity() {
 
     private fun backupViaWebDav() {
         val saved = MmkvManager.decodeWebDavConfig()
-        if (saved == null || saved.baseUrl.isEmpty()) {
+        if (saved == null || saved.baseUrl.isBlank()) {
             snackbarError(
                 getString(R.string.title_webdav_config_setting_unknown),
+                title = getString(R.string.title_alerter_error)
+            )
+            return
+        }
+        if (!WebDavManager.isValidConfig(saved)) {
+            snackbarError(
+                getString(R.string.webdav_invalid_url),
                 title = getString(R.string.title_alerter_error)
             )
             return
@@ -310,9 +317,16 @@ class BackupActivity : HelperBaseActivity() {
 
     private fun restoreViaWebDav() {
         val saved = MmkvManager.decodeWebDavConfig()
-        if (saved == null || saved.baseUrl.isEmpty()) {
+        if (saved == null || saved.baseUrl.isBlank()) {
             snackbarError(
                 getString(R.string.title_webdav_config_setting_unknown),
+                title = getString(R.string.title_alerter_error)
+            )
+            return
+        }
+        if (!WebDavManager.isValidConfig(saved)) {
+            snackbarError(
+                getString(R.string.webdav_invalid_url),
                 title = getString(R.string.title_alerter_error)
             )
             return
@@ -417,12 +431,30 @@ class BackupActivity : HelperBaseActivity() {
                     password = pass,
                     remoteBasePath = remotePath
                 )
-                MmkvManager.encodeWebDavConfig(cfg)
-
-                snackbarSuccess(
-                    getString(R.string.title_webdav_config_setting),
-                    title = getString(R.string.title_alerter_success)
-                )
+                if (!WebDavManager.isValidConfig(cfg)) {
+                    snackbarError(
+                        getString(R.string.webdav_invalid_url),
+                        title = getString(R.string.title_alerter_error)
+                    )
+                    return@setPositiveButton
+                }
+                val saveConfig = {
+                    MmkvManager.encodeWebDavConfig(cfg)
+                    snackbarSuccess(
+                        getString(R.string.title_webdav_config_setting),
+                        title = getString(R.string.title_alerter_success)
+                    )
+                }
+                if (url.startsWith("http://", ignoreCase = true)) {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.webdav_insecure_http_title)
+                        .setMessage(R.string.webdav_insecure_http_message)
+                        .setPositiveButton(R.string.menu_item_save_config) { _, _ -> saveConfig() }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .showBlur()
+                } else {
+                    saveConfig()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .showBlur()

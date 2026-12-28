@@ -48,6 +48,7 @@ object CustomFontManager {
         }
     }
 
+    @Synchronized
     fun saveFontFile(context: Context, uri: Uri, displayName: String?): File? {
         val ext = displayName?.substringAfterLast('.', "")?.lowercase()
             ?.takeIf { it in SUPPORTED_EXTENSIONS } ?: "ttf"
@@ -129,6 +130,7 @@ object CustomFontManager {
         }
     }
 
+    @Synchronized
     fun restoreFontFile(context: Context, srcFile: File, displayName: String?): File? {
         if (!srcFile.isFile || srcFile.length() > ManagedAssetFiles.MAX_FONT_BYTES) return null
         val ext = srcFile.extension.lowercase()
@@ -143,7 +145,7 @@ object CustomFontManager {
             srcFile.copyTo(staged, overwrite = true)
 
             val typeface = try {
-                Typeface.createFromFile(staged)
+                if (!isValidFontFile(staged)) null else Typeface.createFromFile(staged)
             } catch (_: Exception) {
                 null
             }
@@ -153,7 +155,7 @@ object CustomFontManager {
             }
 
             dir.listFiles()
-                ?.filter { it.isFile && it != staged && !it.name.startsWith(".font_restore_") }
+                ?.filter { it.isFile && it != staged && !it.name.startsWith(".") }
                 ?.forEachIndexed { index, old ->
                     val backup = File(dir, ".font_backup_${System.nanoTime()}_$index")
                     check(old.renameTo(backup)) { "Unable to move existing font" }
@@ -183,12 +185,14 @@ object CustomFontManager {
         }
     }
 
+    @Synchronized
     fun getFontFile(context: Context): File? {
         val dir = File(context.filesDir, FONT_DIR)
         val file = dir.listFiles()?.firstOrNull { it.isFile && !it.name.startsWith(".") }
         return file?.takeIf { it.exists() }
     }
 
+    @Synchronized
     fun clearFont(context: Context) {
         File(context.filesDir, FONT_DIR).listFiles()?.forEach { it.delete() }
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_CUSTOM_NAME, "")
@@ -200,6 +204,7 @@ object CustomFontManager {
     fun getFontDisplayName(): String? =
     MmkvManager.decodeSettingsString(AppConfig.PREF_APP_FONT_CUSTOM_NAME)?.takeIf { it.isNotEmpty() }
 
+    @Synchronized
     fun getTypeface(context: Context): Typeface? {
         val file = getFontFile(context) ?: return null
 

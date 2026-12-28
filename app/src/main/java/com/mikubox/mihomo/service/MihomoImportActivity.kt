@@ -30,16 +30,21 @@ class MihomoImportActivity : Activity() {
         // Plain Activity has no lifecycleScope; a raw thread keeps the read
         // and parse off the main thread, and finish() only fires once the
         // import settles so the transient URI grant outlives the work.
+        val appContext = applicationContext
+        val activityRef = java.lang.ref.WeakReference(this)
         Thread {
             val result = runCatching {
-                try { MihomoProfileImporter.importUri(this, data) }
+                try { MihomoProfileImporter.importUri(appContext, data) }
                 finally { com.mikubox.mihomo.core.MikuRayProfiles.sync() }
             }
-            runOnUiThread {
-                android.widget.Toast.makeText(this, result.exceptionOrNull()?.message
-                    ?: getString(com.miku.ray.R.string.toast_success), android.widget.Toast.LENGTH_LONG).show()
+            val message = result.exceptionOrNull()?.message
+                ?: appContext.getString(com.miku.ray.R.string.toast_success)
+            val activity = activityRef.get() ?: return@Thread
+            activity.runOnUiThread {
+                if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
+                android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+                activity.finish()
             }
-            runOnUiThread { finish() }
         }.start()
     }
 }

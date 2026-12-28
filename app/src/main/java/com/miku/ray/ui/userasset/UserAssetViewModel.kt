@@ -50,11 +50,18 @@ class UserAssetViewModel : ViewModel() {
             if (raw.isNullOrBlank()) return null
             val trimmed = raw.trim()
             if (
+                trimmed.startsWith('.') ||
                 trimmed.indexOf('\u0000') >= 0 ||
                 trimmed.indexOf('/') >= 0 ||
                 trimmed.indexOf('\\') >= 0 ||
                 trimmed == "." ||
-                trimmed == ".."
+                trimmed == ".." ||
+                trimmed.any { ch ->
+                    Character.isISOControl(ch) ||
+                        ch in '\u202A'..'\u202E' ||
+                        ch in '\u2066'..'\u2069' ||
+                        ch == '\u200E' || ch == '\u200F' || ch == '\u061C'
+                }
             ) {
                 return null
             }
@@ -63,6 +70,16 @@ class UserAssetViewModel : ViewModel() {
                 return null
             }
             return trimmed
+        }
+
+        @androidx.annotation.VisibleForTesting
+        fun isValidDownloadedAsset(file: File): Boolean {
+            if (!file.isFile || file.length() == 0L) return false
+            val prefix = ByteArray(128)
+            val read = runCatching { file.inputStream().use { it.read(prefix) } }.getOrDefault(0)
+            if (read <= 0) return false
+            val head = String(prefix, 0, read, Charsets.ISO_8859_1).trimStart().lowercase(java.util.Locale.ROOT)
+            return !head.startsWith("<")
         }
     }
 
@@ -148,7 +165,13 @@ class UserAssetViewModel : ViewModel() {
             val item = cache.assetUrl
             if (item.url.isBlank() || item.url == "file") return@forEach
             val portsToTry = if (httpPort == 0) listOf(0) else listOf(httpPort, 0)
-            if (portsToTry.any { tryDownload(item, extDir, it, proxyUsername, proxyPassword) }) {
+            val downloaded = portsToTry.any { port ->
+                if (port == 0 && httpPort != 0) {
+                    LogUtil.w(AppConfig.TAG, "Proxy download failed for ${item.remarks}; falling back to direct connection")
+                }
+                tryDownload(item, extDir, port, proxyUsername, proxyPassword)
+            }
+            if (downloaded) {
                 successCount++
             } else {
                 failures.add(item.remarks)
@@ -200,6 +223,10 @@ class UserAssetViewModel : ViewModel() {
                     targetTemp
                 )
             ) {
+                if (!isValidDownloadedAsset(targetTemp)) {
+                    LogUtil.w(AppConfig.TAG, "Rejected empty or HTML geo asset payload: $safeName")
+                    return false
+                }
                 moved = targetTemp.renameTo(target)
                 return moved
             }

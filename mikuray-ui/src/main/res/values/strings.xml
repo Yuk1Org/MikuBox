@@ -587,6 +587,9 @@ Package Name — only supported when using Xray TUN, routeOnly enabled, and Andr
     <string name="title_webdav_user">Username</string>
     <string name="title_webdav_pass">Password</string>
     <string name="title_webdav_remote_path">Remote directory (optional)</string>
+    <string name="webdav_insecure_http_title">Insecure HTTP WebDAV</string>
+    <string name="webdav_insecure_http_message">This WebDAV URL uses HTTP. Your credentials and unencrypted backup data will be sent in plaintext. Use HTTPS whenever possible. Save anyway?</string>
+    <string name="webdav_invalid_url">Please enter a valid http:// or https:// WebDAV URL and directory path.</string>
 
     <string name="status">Status</string>
     <string name="import_configuration">Import Configuration</string>

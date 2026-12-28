@@ -548,6 +548,9 @@
     <string name="title_webdav_user">用户名</string>
     <string name="title_webdav_pass">密码</string>
     <string name="title_webdav_remote_path">远程文件夹名（可选）</string>
+    <string name="webdav_insecure_http_title">不安全的 HTTP WebDAV</string>
+    <string name="webdav_insecure_http_message">此 WebDAV 地址使用 HTTP，用户名、密码及未加密的备份数据将以明文传输。建议尽可能使用 HTTPS，确定仍要保存吗？</string>
+    <string name="webdav_invalid_url">请输入有效的 http:// 或 https:// WebDAV 地址和目录路径。</string>
 
     <string name="import_configuration">导入配置</string>
     <string name="add_server_manually">手动添加服务器</string>

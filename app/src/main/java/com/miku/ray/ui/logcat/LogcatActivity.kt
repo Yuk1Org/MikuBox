@@ -31,6 +31,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class LogcatActivity : BaseActivity(), SwipeRefreshLayout.OnRefreshListener {
+    private companion object {
+        const val SHARED_LOG_RETENTION_MS = 3_600_000L
+    }
+
     private val binding by lazy { ActivityLogcatBinding.inflate(layoutInflater) }
     private val viewModel: LogcatViewModel by viewModels()
     private lateinit var adapter: LogcatRecyclerAdapter
@@ -94,7 +98,12 @@ class LogcatActivity : BaseActivity(), SwipeRefreshLayout.OnRefreshListener {
                     mkdirs()
                 }
 
-                shareDir.listFiles()?.forEach { it.delete() }
+                val cutoff = now.time - SHARED_LOG_RETENTION_MS
+                shareDir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.lastModified() < cutoff) {
+                        file.delete()
+                    }
+                }
 
                 val logFile = File(shareDir, DiagnosticLogExport.logcatFileName(now))
                 logFile.writeText(logText, Charsets.UTF_8)

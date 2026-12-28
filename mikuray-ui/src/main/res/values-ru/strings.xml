@@ -544,6 +544,9 @@
     <string name="title_webdav_user">Имя пользователя</string>
     <string name="title_webdav_pass">Пароль</string>
     <string name="title_webdav_remote_path">Удалённый каталог (необязательно)</string>
+    <string name="webdav_insecure_http_title">Небезопасный HTTP WebDAV</string>
+    <string name="webdav_insecure_http_message">Этот адрес WebDAV использует HTTP. Учётные данные и незашифрованные резервные копии будут передаваться в открытом виде. По возможности используйте HTTPS. Всё равно сохранить?</string>
+    <string name="webdav_invalid_url">Введите корректный URL WebDAV (http:// или https://) и путь к каталогу.</string>
 
     <string name="status">Статус</string>
     <string name="import_configuration">Импортировать конфигурацию</string>

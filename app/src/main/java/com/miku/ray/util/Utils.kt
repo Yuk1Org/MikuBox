@@ -31,8 +31,8 @@ import java.util.UUID
 
 object Utils {
 
-    private val IPV4_REGEX =
-    Regex("^([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\\.([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\\.([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\\.([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])$")
+    private const val IPV4_OCTET = "(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])"
+    private val IPV4_REGEX = Regex("^$IPV4_OCTET\\.$IPV4_OCTET\\.$IPV4_OCTET\\.$IPV4_OCTET$")
     private val HEX_GROUP_REGEX = Regex("^[0-9A-Fa-f]{1,4}$")
 
     fun getEditable(text: String?): Editable {
@@ -112,31 +112,42 @@ object Utils {
         if (value.isNullOrEmpty()) return false
 
         try {
-            var addr = value.trim()
-            if (addr.isEmpty()) return false
+            val trimmed = value.trim()
+            if (trimmed.isEmpty()) return false
 
-            if (addr.contains("/")) {
-                val arr = addr.split("/")
-                if (arr.size == 2 && arr[1].toIntOrNull() != null && arr[1].toInt() > -1) {
-                    addr = arr[0]
+            if ('/' in trimmed) {
+                val arr = trimmed.split('/')
+                if (arr.size != 2) return false
+                val base = arr[0]
+                val prefixText = arr[1]
+                if (!isCanonicalDecimal(prefixText)) return false
+                val prefix = prefixText.toIntOrNull() ?: return false
+                return when {
+                    isIpv4Address(base) -> prefix in 0..32
+                    isIpv6Address(base) -> prefix in 0..128
+                    else -> false
                 }
             }
 
-            if (addr.startsWith("::ffff:") && '.' in addr) {
-                addr = addr.drop(7)
-            } else if (addr.startsWith("[::ffff:") && '.' in addr) {
-                addr = addr.drop(8).replace("]", "")
+            if (trimmed.startsWith("[")) {
+                val close = trimmed.indexOf(']')
+                if (close <= 1) return false
+                val host = trimmed.substring(1, close)
+                if (!isIpv6Address(host) || host.startsWith("[")) return false
+                val rest = trimmed.substring(close + 1)
+                return rest.isEmpty() || (rest.startsWith(":") && isValidPort(rest.substring(1)))
             }
 
-            val octets = addr.split('.')
-            if (octets.size == 4) {
-                if (octets[3].contains(":")) {
-                    addr = addr.substring(0, addr.indexOf(":"))
-                }
-                return isIpv4Address(addr)
+            if ('.' in trimmed && ':' in trimmed) {
+                if (isIpv4MappedIpv6(trimmed)) return true
+                val colon = trimmed.indexOf(':')
+                if (trimmed.indexOf(':', colon + 1) >= 0) return false
+                val host = trimmed.substring(0, colon)
+                val port = trimmed.substring(colon + 1)
+                return isIpv4Address(host) && isValidPort(port)
             }
 
-            return isIpv6Address(addr)
+            return isIpv4Address(trimmed) || isIpv6Address(trimmed)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to validate IP address", e)
             return false
@@ -153,18 +164,44 @@ object Utils {
         return !isPureIpAddress(input) && isValidUrl(input)
     }
 
+    private fun isCanonicalDecimal(part: String): Boolean {
+        if (part.isEmpty() || !part.all { it in '0'..'9' }) return false
+        return part.length == 1 || !part.startsWith('0')
+    }
+
+    private fun isValidPort(part: String): Boolean {
+        if (part.isEmpty() || !part.all { it in '0'..'9' }) return false
+        return part.toIntOrNull()?.let { it in 1..65535 } == true
+    }
+
+    private fun unwrapBrackets(value: String): String? {
+        return if (value.startsWith("[") || value.endsWith("]")) {
+            if (value.startsWith("[") && value.endsWith("]") && value.length > 2) {
+                value.substring(1, value.length - 1)
+            } else {
+                null
+            }
+        } else {
+            value
+        }
+    }
+
+    private fun isIpv4MappedIpv6(value: String): Boolean {
+        val addr = unwrapBrackets(value) ?: return false
+        if (!addr.startsWith("::ffff:", ignoreCase = true)) return false
+        return isIpv4Address(addr.substring(7))
+    }
+
     private fun isIpv4Address(value: String): Boolean {
         return IPV4_REGEX.matches(value)
     }
 
     private fun isIpv6Address(value: String): Boolean {
-        var addr = value
-        if (addr.startsWith("[")) {
-            val closingBracket = addr.lastIndexOf(']')
-            if (closingBracket <= 1 || closingBracket != addr.lastIndex) return false
-            addr = addr.substring(1, closingBracket)
-        }
+        val addr = unwrapBrackets(value) ?: return false
         if (addr.isEmpty() || addr.contains(":::")) return false
+        if (addr.startsWith("::ffff:", ignoreCase = true)) {
+            return isIpv4Address(addr.substring(7))
+        }
         val compressed = addr.split("::")
         return when (compressed.size) {
             1 -> {
@@ -402,7 +439,7 @@ object Utils {
     }
 
     fun countryCodeToFlag(countryCode: String?): String {
-        if (countryCode.isNullOrBlank() || countryCode.length < 2) return ""
+        if (countryCode.isNullOrBlank() || countryCode.length != 2) return ""
         val upper = countryCode.uppercase(Locale.ROOT)
         if (!upper.all { it in 'A'..'Z' }) return ""
         val firstChar = Character.toChars(upper[0].code - 'A'.code + 0x1F1E6)

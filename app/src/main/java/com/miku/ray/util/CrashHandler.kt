@@ -21,6 +21,7 @@ import java.util.Date
  * immediately from the crash itself.
  */
 object CrashHandler : Thread.UncaughtExceptionHandler {
+    private const val SHARED_LOG_RETENTION_MS = 3_600_000L
 
     fun install() {
         Thread.setDefaultUncaughtExceptionHandler(this)
@@ -65,7 +66,12 @@ object CrashHandler : Thread.UncaughtExceptionHandler {
         )
 
         val shareDir = File(app.cacheDir, "shared_logs").apply { mkdirs() }
-        shareDir.listFiles()?.forEach { it.delete() }
+        val cutoff = now.time - SHARED_LOG_RETENTION_MS
+        shareDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < cutoff) {
+                file.delete()
+            }
+        }
 
         val logFile = File(shareDir, DiagnosticLogExport.crashFileName(now))
         logFile.writeText(report, Charsets.UTF_8)

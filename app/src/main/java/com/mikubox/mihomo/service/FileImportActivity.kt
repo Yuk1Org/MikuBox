@@ -1,9 +1,11 @@
 package com.mikubox.mihomo.service
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
 import com.miku.ray.ui.main.MainActivity
+import java.util.Locale
 
 /**
  * Exported relay for [Intent.ACTION_VIEW] imports of `.mikubackup` and
@@ -19,7 +21,8 @@ class FileImportActivity : Activity() {
         val uri = incoming
             ?.takeIf { it.action == Intent.ACTION_VIEW }
             ?.data
-        if (uri == null) {
+        val scheme = uri?.scheme?.lowercase(Locale.ROOT)
+        if (uri == null || scheme !in ALLOWED_SCHEMES) {
             finish()
             return
         }
@@ -31,9 +34,17 @@ class FileImportActivity : Activity() {
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP,
             )
-            incoming.clipData?.let { clipData = it }
+            // Forward only the validated URI (never arbitrary caller clipData items)
+            // when a content:// grant needs propagation to MainActivity.
+            if (scheme == "content" && incoming.clipData != null) {
+                clipData = ClipData.newRawUri(null, uri)
+            }
         }
         startActivity(forward)
         finish()
+    }
+
+    private companion object {
+        val ALLOWED_SCHEMES = setOf("content", "file")
     }
 }

@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 
 object SettingsChangeManager {
     private val _restartService = MutableStateFlow(false)
@@ -14,31 +16,19 @@ object SettingsChangeManager {
         _restartService.value = true
     }
 
-    fun consumeRestartService(): Boolean {
-        val v = _restartService.value
-        _restartService.value = false
-        return v
-    }
+    fun consumeRestartService(): Boolean = _restartService.getAndUpdate { false }
 
     fun makeSetupGroupTab() {
         _setupGroupTab.value = true
     }
 
-    fun consumeSetupGroupTab(): Boolean {
-        val v = _setupGroupTab.value
-        _setupGroupTab.value = false
-        return v
-    }
+    fun consumeSetupGroupTab(): Boolean = _setupGroupTab.getAndUpdate { false }
 
     fun makeRefreshDisplayPrefs() {
         _refreshDisplayPrefs.value = true
     }
 
-    fun consumeRefreshDisplayPrefs(): Boolean {
-        val v = _refreshDisplayPrefs.value
-        _refreshDisplayPrefs.value = false
-        return v
-    }
+    fun consumeRefreshDisplayPrefs(): Boolean = _refreshDisplayPrefs.getAndUpdate { false }
 
     private val _uiCustomizationChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val uiCustomizationChanged: SharedFlow<Unit> = _uiCustomizationChanged
@@ -51,6 +41,6 @@ object SettingsChangeManager {
     val recreateVersion: StateFlow<Long> = _recreateVersion
 
     fun requestRecreate() {
-        _recreateVersion.value += 1
+        _recreateVersion.update { it + 1 }
     }
 }

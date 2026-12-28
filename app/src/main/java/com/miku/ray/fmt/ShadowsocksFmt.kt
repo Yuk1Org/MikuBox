@@ -95,8 +95,16 @@ object ShadowsocksFmt : FmtBase() {
     }
 
     fun toUri(config: ProfileItem): String {
-        val pw = "${config.method}:${config.password}"
+        val pw = "${config.method.orEmpty()}:${config.password.orEmpty()}"
+        val dicQuery = if (config.headerType.equals("http", ignoreCase = true)) {
+            val pluginParts = mutableListOf("obfs-local", "obfs=http")
+            config.host?.trim()?.takeIf { it.isNotEmpty() }?.let { pluginParts += "obfs-host=$it" }
+            config.path?.trim()?.takeIf { it.isNotEmpty() }?.let { pluginParts += "path=$it" }
+            hashMapOf("plugin" to pluginParts.joinToString(";"))
+        } else {
+            null
+        }
 
-        return toUri(config, Utils.encode(pw, true), null)
+        return toUri(config, Utils.encode(pw, true), dicQuery)
     }
 }

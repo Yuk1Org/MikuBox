@@ -18,6 +18,7 @@ object MikuRayFileCrypto {
     private const val IV_LENGTH = 12
     private const val MAX_HEADER_FIELD_LENGTH = 64
     private const val GCM_TAG_BITS = 128
+    private const val GCM_TAG_BYTES = GCM_TAG_BITS / 8
     private const val PBKDF2_ITERATIONS = 120_000
     private const val KEY_LENGTH_BITS = 256
 
@@ -32,6 +33,9 @@ object MikuRayFileCrypto {
     }
 
     fun encrypt(plainText: String, password: String): ByteArray {
+        if (password.isEmpty()) {
+            throw MikuRayCryptoException("Password must not be empty")
+        }
         try {
             val salt = ByteArray(SALT_LENGTH).also { SecureRandom().nextBytes(it) }
             val iv = ByteArray(IV_LENGTH).also { SecureRandom().nextBytes(it) }
@@ -57,6 +61,9 @@ object MikuRayFileCrypto {
     }
 
     fun decrypt(fileBytes: ByteArray, password: String): String {
+        if (password.isEmpty()) {
+            throw MikuRayCryptoException("Password must not be empty")
+        }
         try {
             if (!isMikuRayFile(fileBytes)) {
                 throw MikuRayCryptoException("Not a valid .mikubox/.mikuray file")
@@ -84,6 +91,9 @@ object MikuRayFileCrypto {
                 throw MikuRayCryptoException("Invalid .mikubox/.mikuray IV length in header: $ivLength")
             }
             val iv = ByteArray(ivLength).also { buffer.get(it) }
+            if (buffer.remaining() < GCM_TAG_BYTES) {
+                throw MikuRayCryptoException("Invalid .mikubox/.mikuray ciphertext length in header")
+            }
 
             val cipherText = ByteArray(buffer.remaining()).also { buffer.get(it) }
 
@@ -102,8 +112,16 @@ object MikuRayFileCrypto {
 
     private fun deriveKey(password: String, salt: ByteArray): SecretKeySpec {
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
-        val keyBytes = factory.generateSecret(spec).encoded
-        return SecretKeySpec(keyBytes, "AES")
+        val chars = password.toCharArray()
+        val spec = PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
+        var keyBytes: ByteArray? = null
+        return try {
+            keyBytes = factory.generateSecret(spec).encoded
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            spec.clearPassword()
+            chars.fill('\u0000')
+            keyBytes?.fill(0)
+        }
     }
 }

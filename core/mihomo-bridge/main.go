@@ -432,6 +432,30 @@ func resetAndClearResolvers() {
 	proxyResolver := resolver.ProxyServerHostResolver
 	directResolver := resolver.DirectHostResolver
 
+	type shutdownable interface{ Shutdown() }
+	var composite *dns.Resolvers
+	if rs, ok := defaultResolver.(dns.Resolvers); ok {
+		composite = &rs
+	}
+	shutdown := func(r resolver.Resolver) {
+		if s, ok := r.(shutdownable); ok {
+			s.Shutdown()
+		}
+	}
+	// Cancel and drain background DNS fetches before clearing global resolver
+	// references so in-flight batchExchange/dialer lookups cannot race on nil writes.
+	if !isNilInterfaceValue(defaultResolver) {
+		shutdown(defaultResolver)
+	}
+	if !isNilInterfaceValue(proxyResolver) && proxyResolver != defaultResolver &&
+		(composite == nil || (proxyResolver != composite.ProxyResolver && proxyResolver != composite.Resolver)) {
+		shutdown(proxyResolver)
+	}
+	if !isNilInterfaceValue(directResolver) && directResolver != defaultResolver && directResolver != proxyResolver &&
+		(composite == nil || (directResolver != composite.DirectResolver && directResolver != composite.Resolver)) {
+		shutdown(directResolver)
+	}
+
 	resolver.DefaultResolver = nil
 	resolver.DefaultHostMapper = nil
 	resolver.DefaultService = nil
@@ -441,15 +465,14 @@ func resetAndClearResolvers() {
 	if !isNilInterfaceValue(defaultResolver) {
 		defaultResolver.ResetConnection()
 		defaultResolver.ClearCache()
-		if _, isComposite := defaultResolver.(dns.Resolvers); isComposite {
-			return
-		}
 	}
-	if !isNilInterfaceValue(proxyResolver) && proxyResolver != defaultResolver {
+	if !isNilInterfaceValue(proxyResolver) && proxyResolver != defaultResolver &&
+		(composite == nil || (proxyResolver != composite.ProxyResolver && proxyResolver != composite.Resolver)) {
 		proxyResolver.ResetConnection()
 		proxyResolver.ClearCache()
 	}
-	if !isNilInterfaceValue(directResolver) && directResolver != defaultResolver && directResolver != proxyResolver {
+	if !isNilInterfaceValue(directResolver) && directResolver != defaultResolver && directResolver != proxyResolver &&
+		(composite == nil || (directResolver != composite.DirectResolver && directResolver != composite.Resolver)) {
 		directResolver.ResetConnection()
 		directResolver.ClearCache()
 	}
@@ -947,6 +970,7 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 	// fake-ip range, resolvers, filters) without rewriting the profile.
 	var android4, android6 []netip.Prefix
 	appendSystemDNS := false
+	var tlsVerify *bool
 	if len(overrides) > 0 {
 		log.Debugln("[Overrides] applying %d setting keys", len(overrides))
 		for key, value := range overrides {
@@ -968,13 +992,17 @@ func start(configText, homeDir string, tunFD int, dnsOverride, overridesJson str
 				}
 			case "miku-tls-verify":
 				if verify, ok := value.(bool); ok {
-					applyTLSVerification(raw, verify)
+					v := verify
+					tlsVerify = &v
 				}
 			case "tun", "dns", "sniffer", "geox-url":
 				mergeSection(raw, key, value)
 			default:
 				raw[key] = value
 			}
+		}
+		if tlsVerify != nil {
+			applyTLSVerification(raw, *tlsVerify)
 		}
 	}
 

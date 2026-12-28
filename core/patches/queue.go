@@ -7,6 +7,7 @@ import (
 // Queue is a simple concurrent safe queue
 type Queue[T any] struct {
 	items []T
+	head  int
 	lock  sync.RWMutex
 }
 
@@ -24,9 +25,22 @@ func (q *Queue[T]) Put(items ...T) {
 // Pop returns the head of items.
 func (q *Queue[T]) Pop() (head T) {
 	q.lock.Lock()
-	if len(q.items) > 0 {
-		head = q.items[0]
-		q.items = q.items[1:]
+	if q.head < len(q.items) {
+		var zero T
+		head = q.items[q.head]
+		q.items[q.head] = zero
+		q.head++
+		if q.head == len(q.items) {
+			q.items = q.items[:0]
+			q.head = 0
+		} else if q.head >= 64 && q.head*2 >= len(q.items) {
+			n := copy(q.items, q.items[q.head:])
+			for i := n; i < len(q.items); i++ {
+				q.items[i] = zero
+			}
+			q.items = q.items[:n]
+			q.head = 0
+		}
 	}
 	q.lock.Unlock()
 	return head
@@ -35,7 +49,7 @@ func (q *Queue[T]) Pop() (head T) {
 // Last returns the last of item.
 func (q *Queue[T]) Last() (last T) {
 	q.lock.RLock()
-	if len(q.items) > 0 {
+	if q.head < len(q.items) {
 		last = q.items[len(q.items)-1]
 	}
 	q.lock.RUnlock()
@@ -45,7 +59,7 @@ func (q *Queue[T]) Last() (last T) {
 // Copy get the copy of queue.
 func (q *Queue[T]) Copy() (items []T) {
 	q.lock.RLock()
-	items = append(items, q.items...)
+	items = append(items, q.items[q.head:]...)
 	q.lock.RUnlock()
 	return items
 }
@@ -55,7 +69,7 @@ func (q *Queue[T]) Len() int64 {
 	q.lock.RLock()
 	defer q.lock.RUnlock()
 
-	return int64(len(q.items))
+	return int64(len(q.items) - q.head)
 }
 
 // New is a constructor for a new concurrent safe queue.

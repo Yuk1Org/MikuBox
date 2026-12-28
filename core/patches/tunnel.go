@@ -132,13 +132,93 @@ func (t tunnel) RuleUpdateCallback() *utils.Callback[P.RuleProvider] {
 	return ruleUpdateCallback
 }
 
+type sessionState struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu     sync.Mutex
+	count  int64
+	sealed bool
+	closed bool
+	done   chan struct{}
+}
+
+func newSessionState() *sessionState {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &sessionState{
+		ctx:    ctx,
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+}
+
+func (s *sessionState) addTask() {
+	s.mu.Lock()
+	s.count++
+	s.mu.Unlock()
+}
+
+func (s *sessionState) doneTask() {
+	s.mu.Lock()
+	s.count--
+	if s.count == 0 && s.sealed && !s.closed {
+		s.closed = true
+		close(s.done)
+	}
+	s.mu.Unlock()
+}
+
+func (s *sessionState) seal() {
+	s.mu.Lock()
+	s.sealed = true
+	if s.count == 0 && !s.closed {
+		s.closed = true
+		close(s.done)
+	}
+	s.mu.Unlock()
+}
+
+func (s *sessionState) isDone() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
+}
+
+var (
+	sessionMu        sync.Mutex
+	activeSession    *sessionState
+	drainingSessions []*sessionState
+)
+
+func detachActiveSessionLocked() {
+	if activeSession != nil {
+		s := activeSession
+		activeSession = nil
+		s.cancel()
+		s.seal()
+		drainingSessions = append(drainingSessions, s)
+	}
+	// Prune already-completed draining sessions to avoid unbounded growth across restarts.
+	n := 0
+	for _, s := range drainingSessions {
+		if !s.isDone() {
+			drainingSessions[n] = s
+			n++
+		}
+	}
+	for i := n; i < len(drainingSessions); i++ {
+		drainingSessions[i] = nil
+	}
+	drainingSessions = drainingSessions[:n]
+}
+
 func OnSuspend() {
 	sessionMu.Lock()
 	status.Store(Suspend)
-	if sessionCancel != nil {
-		sessionCancel()
-		sessionCancel = nil
-	}
+	detachActiveSessionLocked()
 	sessionMu.Unlock()
 	closeActiveSenders()
 }
@@ -146,29 +226,18 @@ func OnSuspend() {
 func OnInnerLoading() {
 	sessionMu.Lock()
 	status.Store(Inner)
-	if sessionCancel != nil {
-		sessionCancel()
-	}
-	sessionCtx, sessionCancel = context.WithCancel(context.Background())
+	detachActiveSessionLocked()
+	activeSession = newSessionState()
 	sessionMu.Unlock()
 }
 
 func OnRunning() {
 	sessionMu.Lock()
 	status.Store(Running)
-	if sessionCancel != nil {
-		sessionCancel()
-	}
-	sessionCtx, sessionCancel = context.WithCancel(context.Background())
+	detachActiveSessionLocked()
+	activeSession = newSessionState()
 	sessionMu.Unlock()
 }
-
-var (
-	sessionMu     sync.Mutex
-	sessionCtx    context.Context = context.Background()
-	sessionCancel context.CancelFunc
-	dialWg        sync.WaitGroup
-)
 
 // currentSessionContext returns the cancellable root context for the active
 // running tunnel session. OnSuspend/OnInnerLoading cancel it immediately so
@@ -176,45 +245,79 @@ var (
 func currentSessionContext() context.Context {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
-	return sessionCtx
+	if activeSession == nil {
+		return context.Background()
+	}
+	return activeSession.ctx
 }
 
-func beginDialSession(metadataType C.Type) (context.Context, bool) {
+func beginDialSession(metadataType C.Type) (*sessionState, bool) {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
 	st := status.Load()
 	if st != Running && !(st == Inner && metadataType == C.INNER) {
 		return nil, false
 	}
-	ctx := sessionCtx
-	if ctx == nil {
-		ctx = context.Background()
+	if activeSession == nil {
+		activeSession = newSessionState()
 	}
-	dialWg.Add(1)
-	return ctx, true
+	s := activeSession
+	s.addTask()
+	return s, true
 }
 
-// DrainSessions waits for in-flight TCP/UDP session dial handlers to finish.
+// DrainSessions waits for detached TCP/UDP session dial handlers to finish.
 func DrainSessions(timeout time.Duration) bool {
-	return drainSessionWaitGroup(timeout)
+	return drainSessions(timeout)
 }
 
 func (t tunnel) DrainSessions(timeout time.Duration) bool {
-	return drainSessionWaitGroup(timeout)
+	return drainSessions(timeout)
 }
 
-func drainSessionWaitGroup(timeout time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		dialWg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
+func drainSessions(timeout time.Duration) bool {
+	sessionMu.Lock()
+	sessions := append([]*sessionState(nil), drainingSessions...)
+	sessionMu.Unlock()
+	if len(sessions) == 0 {
 		return true
-	case <-time.After(timeout):
-		return false
 	}
+
+	var timer *time.Timer
+	var timeoutCh <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
+	for _, s := range sessions {
+		if timeout <= 0 {
+			if !s.isDone() {
+				return false
+			}
+			continue
+		}
+		select {
+		case <-s.done:
+		case <-timeoutCh:
+			return false
+		}
+	}
+
+	sessionMu.Lock()
+	n := 0
+	for _, s := range drainingSessions {
+		if !s.isDone() {
+			drainingSessions[n] = s
+			n++
+		}
+	}
+	for i := n; i < len(drainingSessions); i++ {
+		drainingSessions[i] = nil
+	}
+	drainingSessions = drainingSessions[:n]
+	sessionMu.Unlock()
+	return true
 }
 
 var activeSenders sync.Map // map[string]C.PacketSender
@@ -432,6 +535,16 @@ func preHandleMetadata(metadata *C.Metadata) error {
 }
 
 func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
+	return resolveMetadataWithContext(context.Background(), metadata)
+}
+
+func resolveMetadataWithContext(sessionCtx context.Context, metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
+	if sessionCtx == nil {
+		sessionCtx = context.Background()
+	}
+	if err = sessionCtx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if metadata.SpecialProxy != "" {
 		var exist bool
 		proxy, exist = Proxies()[metadata.SpecialProxy]
@@ -453,7 +566,11 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 	helper := C.RuleMatchHelper{
 		ResolveIP: func() {
 			if !resolved && metadata.Host != "" && !metadata.Resolved() {
-				ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
+				if sessionCtx.Err() != nil {
+					resolved = true
+					return
+				}
+				ctx, cancel := context.WithTimeout(sessionCtx, resolver.DefaultDNSTimeout)
 				defer cancel()
 				ip, err := resolver.ResolveIP(ctx, metadata.Host)
 				if err != nil {
@@ -522,7 +639,7 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 		proxy = Proxies()["GLOBAL"]
 	// Rule
 	default:
-		proxy, rule, err = match(metadata, helper)
+		proxy, rule, err = matchWithContext(sessionCtx, metadata, helper)
 	}
 	return
 }
@@ -555,11 +672,12 @@ func handleUDPConn(packet C.PacketAdapter) {
 	}
 
 	key := packet.Key()
-	dialCtx, inSession := beginDialSession(packet.Metadata().Type)
+	sess, inSession := beginDialSession(packet.Metadata().Type)
 	if !inSession {
 		packet.Drop()
 		return
 	}
+	dialCtx := sess.ctx
 	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
 		created := newPacketSender()
 		if sd := currentSniffer(); sd != nil {
@@ -580,8 +698,13 @@ func handleUDPConn(packet C.PacketAdapter) {
 
 			_ = preHandleMetadata(metadata) // error was pre-checked
 
-			proxy, rule, err := resolveMetadata(metadata)
+			proxy, rule, err := resolveMetadataWithContext(dialCtx, metadata)
 			if err != nil {
+				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
+				return nil, nil, err
+			}
+			if proxy == nil {
+				err = errors.New("no matching proxy available")
 				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
 				return nil, nil, err
 			}
@@ -609,16 +732,16 @@ func handleUDPConn(packet C.PacketAdapter) {
 			oAddrPort := dialMetadata.AddrPort()
 			writeBackProxy := nat.NewWriteBackProxy(packet)
 
-			dialWg.Add(1)
+			sess.addTask()
 			go func() {
-				defer dialWg.Done()
+				defer sess.doneTask()
 				handleSessionUDPToLocal(dialCtx, writeBackProxy, pc, sender, key, oAddrPort)
 			}()
 			return pc, writeBackProxy, nil
 		}
 
 		go func() {
-			defer dialWg.Done()
+			defer sess.doneTask()
 			pc, wb, err := dial()
 			if err != nil {
 				activeSenders.CompareAndDelete(key, sender)
@@ -626,19 +749,28 @@ func handleUDPConn(packet C.PacketAdapter) {
 				natTable.Delete(key)
 				return
 			}
-			// Process only touches the local packet channel and pc; it never reads
-			// global resolver variables and exits as soon as sender.Close() fires.
+			if dialCtx.Err() != nil {
+				activeSenders.CompareAndDelete(key, sender)
+				_ = pc.Close()
+				sender.Close()
+				natTable.Delete(key)
+				return
+			}
+			// Track sender.Process in the session so DrainSessions waits for any
+			// in-flight Direct.ResolveUDP / DNS lookup before resolver globals clear.
+			sess.addTask()
 			go func() {
 				defer func() {
 					activeSenders.CompareAndDelete(key, sender)
 					_ = pc.Close()
 					sender.Close()
+					sess.doneTask()
 				}()
 				sender.Process(pc, wb)
 			}()
 		}()
 	} else {
-		dialWg.Done()
+		sess.doneTask()
 	}
 	sender.Send(packet) // nonblocking
 }
@@ -659,12 +791,13 @@ func handleSessionUDPToLocal(ctx context.Context, writeBack C.WriteBackProxy, pc
 }
 
 func handleTCPConn(connCtx C.ConnContext) {
-	sessionContext, ok := beginDialSession(connCtx.Metadata().Type)
+	sess, ok := beginDialSession(connCtx.Metadata().Type)
 	if !ok {
 		_ = connCtx.Conn().Close()
 		return
 	}
-	defer dialWg.Done()
+	defer sess.doneTask()
+	sessionContext := sess.ctx
 
 	defer func(conn net.Conn) {
 		_ = conn.Close()
@@ -712,9 +845,13 @@ func handleTCPConn(connCtx C.ConnContext) {
 		}()
 	}
 
-	proxy, rule, err := resolveMetadata(metadata)
+	proxy, rule, err := resolveMetadataWithContext(sessionContext, metadata)
 	if err != nil {
 		log.Warnln("[Metadata] parse failed: %s", err.Error())
+		return
+	}
+	if proxy == nil {
+		log.Warnln("[Metadata] parse failed: no matching proxy available")
 		return
 	}
 
@@ -813,17 +950,40 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
 }
 
 func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, error) {
+	return matchWithContext(context.Background(), metadata, helper)
+}
+
+func matchWithContext(sessionCtx context.Context, metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, error) {
+	// Snapshot immutable rule/proxy table references under RLock so blocking
+	// helpers (ResolveIP, FindProcess, rematchProxy.DialContext) never stall
+	// UpdateProxies/UpdateRules during shutdown.
 	configMux.RLock()
-	defer configMux.RUnlock()
+	curRules := rules
+	curSubRules := subRules
+	curProxies := proxies
+	configMux.RUnlock()
 
 	var rematchChain []string
 	for {
+		if err := sessionCtx.Err(); err != nil {
+			return nil, nil, err
+		}
 		var rematchProxy C.Proxy
 		var rematchRule C.Rule
+		ruleList := curRules
+		if sr, ok := curSubRules[metadata.SpecialRules]; ok {
+			log.Debugln("[Rule] use %s rules", metadata.SpecialRules)
+			ruleList = sr
+		} else {
+			log.Debugln("[Rule] use default rules")
+		}
 	GetRules:
-		for _, rule := range getRules(metadata) {
+		for _, rule := range ruleList {
+			if err := sessionCtx.Err(); err != nil {
+				return nil, nil, err
+			}
 			if matched, ada := rule.Match(metadata, helper); matched {
-				adapter, ok := proxies[ada]
+				adapter, ok := curProxies[ada]
 				if !ok {
 					continue
 				}
@@ -856,7 +1016,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 				return rematchProxy, rematchRule, nil
 			}
 			rematchChain = append(rematchChain, rematchProxy.Name())
-			conn, err := rematchProxy.DialContext(context.Background(), metadata) // not a real connection, just for metadata update
+			conn, err := rematchProxy.DialContext(sessionCtx, metadata) // not a real connection, just for metadata update
 			if conn != nil {
 				_ = conn.Close()
 			}
@@ -867,7 +1027,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 			log.Debugln("[Rule] rematch proxy %s update metadata to rematch-name=%q sub-rule=%q", rematchProxy.Name(), metadata.InName, metadata.SpecialRules)
 			continue
 		}
-		return proxies["DIRECT"], nil, nil
+		return curProxies["DIRECT"], nil, nil
 	}
 }
 

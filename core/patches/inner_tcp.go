@@ -31,9 +31,6 @@ func HandleTcp(tunnel C.Tunnel, address string, proxy string) (conn net.Conn, er
 	if tunnel == nil {
 		return nil, errors.New("tunnel uninitialized")
 	}
-	// executor Parsed
-	conn1, conn2 := N.Pipe()
-
 	metadata := &C.Metadata{}
 	metadata.NetWork = C.TCP
 	metadata.Type = C.INNER
@@ -46,6 +43,8 @@ func HandleTcp(tunnel C.Tunnel, address string, proxy string) (conn net.Conn, er
 		return nil, err
 	}
 
+	// executor Parsed
+	conn1, conn2 := N.Pipe()
 	go tunnel.HandleTCPConn(conn2, metadata)
 	return conn1, nil
 }

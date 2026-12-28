@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/component/ca"
@@ -49,8 +50,11 @@ type dnsOverHTTPS struct {
 	// The Client's Transport typically has internal state (cached TCP
 	// connections), so Clients should be reused instead of created as
 	// needed. Clients are safe for concurrent use by multiple goroutines.
-	client   *http.Client
-	clientMu sync.Mutex
+	client       *http.Client
+	clientEpoch  uint64
+	clientMu     sync.Mutex
+	resetEpoch   atomic.Uint64
+	resetPending atomic.Bool
 
 	// quicConfig is the QUIC configuration that is used if HTTP/3 is enabled
 	// for this upstream.
@@ -167,18 +171,29 @@ func (doh *dnsOverHTTPS) Close() (err error) {
 	if doh.client == nil {
 		return nil
 	}
+	client := doh.client
+	doh.client = nil
 
-	return doh.closeClient(doh.client)
+	return doh.closeClient(client)
 }
 
 func (doh *dnsOverHTTPS) ResetConnection() {
+	doh.resetEpoch.Add(1)
 	if !doh.clientMu.TryLock() {
 		// Do not stall callers (such as attachTun) behind an in-flight
-		// H3/TLS transport probe holding clientMu.
+		// H3/TLS transport probe holding clientMu; coalesce concurrent resets
+		// and guard against wiping a newer client created after the reset.
+		if !doh.resetPending.CompareAndSwap(false, true) {
+			return
+		}
 		go func() {
 			doh.clientMu.Lock()
-			client := doh.client
-			doh.client = nil
+			doh.resetPending.Store(false)
+			var client *http.Client
+			if doh.client != nil && doh.clientEpoch < doh.resetEpoch.Load() {
+				client = doh.client
+				doh.client = nil
+			}
 			doh.clientMu.Unlock()
 			if client != nil {
 				_ = doh.closeClient(client)
@@ -317,6 +332,7 @@ func (doh *dnsOverHTTPS) resetClient(ctx context.Context, resetErr error) (clien
 	}
 
 	oldClient := doh.client
+	doh.client = nil
 	if oldClient != nil {
 		closeErr := doh.closeClient(oldClient)
 		if closeErr != nil {
@@ -324,10 +340,20 @@ func (doh *dnsOverHTTPS) resetClient(ctx context.Context, resetErr error) (clien
 		}
 	}
 
+	epoch := doh.resetEpoch.Load()
 	log.Debugln("re-creating the http client due to %v", resetErr)
-	doh.client, err = doh.createClient(ctx)
+	newClient, err := doh.createClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if doh.resetEpoch.Load() != epoch {
+		_ = doh.closeClient(newClient)
+		return nil, context.Canceled
+	}
+	doh.client = newClient
+	doh.clientEpoch = epoch
 
-	return doh.client, err
+	return doh.client, nil
 }
 
 // getQUICConfig returns the QUIC config in a thread-safe manner.  Note, that
@@ -367,10 +393,20 @@ func (doh *dnsOverHTTPS) getClient(ctx context.Context) (c *http.Client, isCache
 		return nil, false, fmt.Errorf("timeout exceeded: %s", elapsed)
 	}
 
+	epoch := doh.resetEpoch.Load()
 	log.Debugln("creating a new http client")
-	doh.client, err = doh.createClient(ctx)
+	newClient, err := doh.createClient(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if doh.resetEpoch.Load() != epoch {
+		_ = doh.closeClient(newClient)
+		return nil, false, context.Canceled
+	}
+	doh.client = newClient
+	doh.clientEpoch = epoch
 
-	return doh.client, false, err
+	return doh.client, false, nil
 }
 
 // createClient creates a new *http.Client instance.  The HTTP protocol version
@@ -383,15 +419,11 @@ func (doh *dnsOverHTTPS) createClient(ctx context.Context) (*http.Client, error)
 		return nil, fmt.Errorf("[%s] initializing http transport: %w", doh.url.String(), err)
 	}
 
-	client := &http.Client{
+	return &http.Client{
 		Transport: transport,
 		Timeout:   DefaultTimeout,
 		Jar:       nil,
-	}
-
-	doh.client = client
-
-	return doh.client, nil
+	}, nil
 }
 
 // createTransport initializes an HTTP transport that will be used specifically

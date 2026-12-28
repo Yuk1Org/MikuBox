@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sirupsen/logrus"
 )
@@ -38,16 +41,23 @@ type rotatingCoreLog struct {
 
 var coreLog rotatingCoreLog
 
+func openLogFileNoFollow(path string) (*os.File, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+}
+
 func (l *rotatingCoreLog) open(path string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
 		return fmt.Errorf("log path %q is a directory", path)
 	}
 	// Open and verify the replacement file before closing or rotating the active
 	// log so a bad path or permission error never destroys the current session log.
 	tmpPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".new")
-	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	file, err := openLogFileNoFollow(tmpPath)
 	if err != nil {
 		return err
 	}
@@ -56,7 +66,7 @@ func (l *rotatingCoreLog) open(path string) error {
 		l.file = nil
 		l.size = 0
 	}
-	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
+	if info, err := os.Lstat(path); err == nil && !info.IsDir() && info.Size() > 0 {
 		_ = os.Rename(path, path+coreLogBackupSuffix)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -76,10 +86,24 @@ func (l *rotatingCoreLog) write(p []byte) {
 	if l.file == nil || len(p) == 0 {
 		return
 	}
+	if int64(len(p)) > coreLogMaxBytes {
+		const suffix = "... (truncated)\n"
+		keep := coreLogMaxBytes - len(suffix)
+		if keep < 0 {
+			keep = 0
+		}
+		for keep > 0 && !utf8.RuneStart(p[keep]) {
+			keep--
+		}
+		truncated := make([]byte, 0, keep+len(suffix))
+		truncated = append(truncated, p[:keep]...)
+		truncated = append(truncated, suffix...)
+		p = truncated
+	}
 	if l.size+int64(len(p)) > coreLogMaxBytes && l.size > 0 {
 		_ = l.file.Close()
 		_ = os.Rename(l.path, l.path+coreLogBackupSuffix)
-		file, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		file, err := openLogFileNoFollow(l.path)
 		if err != nil {
 			l.file = nil
 			l.size = 0
@@ -162,13 +186,27 @@ func coreLogLocation() *time.Location {
 	return time.Local
 }
 
+const maxTimezoneOffsetSeconds = 18 * 3600
+
+func clampTimezoneOffset(offsetSeconds int) int {
+	if offsetSeconds > maxTimezoneOffsetSeconds {
+		return maxTimezoneOffsetSeconds
+	}
+	if offsetSeconds < -maxTimezoneOffsetSeconds {
+		return -maxTimezoneOffsetSeconds
+	}
+	return offsetSeconds
+}
+
 // setCoreLogTimezoneOffset configures the UTC offset (in seconds east of UTC)
 // used when formatting persisted core.log timestamps.
 func setCoreLogTimezoneOffset(offsetSeconds int) {
+	offsetSeconds = clampTimezoneOffset(offsetSeconds)
 	coreLogLoc.Store(time.FixedZone(formatTimezoneOffsetName(offsetSeconds), offsetSeconds))
 }
 
 func formatTimezoneOffsetName(offsetSeconds int) string {
+	offsetSeconds = clampTimezoneOffset(offsetSeconds)
 	if offsetSeconds == 0 {
 		return "UTC"
 	}

@@ -10,21 +10,21 @@ sing-tun constructs its device, this adapter duplicates that descriptor. The
 listener owns only that duplicate and closes it during failure cleanup or stop.
 Errors before constructing the listener do not acquire a duplicate.
 
-The pinned sing-tun v0.4.21 Android/Linux constructor with FileDescriptor > 0
+The pinned sing-tun v0.4.27 Android/Linux constructor with FileDescriptor > 0
 adopts the supplied descriptor without an error path; keep this ownership
 contract under review when upgrading the dependency. Non-Android builds retain
 the original constructor behavior.
 
 ## gVisor detach
 
-`stack_gvisor_filter.go` replaces sing-tun v0.4.21's packet filter in a generated
-copy under `app/build/patched`, selected by a separate Go modfile. Its upstream
-`Attach(nil)` wraps the nil dispatcher, hiding the detach signal from gVisor's
-FD endpoint. The endpoint consequently never stops and joins its packet readers.
-After closing the Android descriptor, an idle `ppoll` can retain the TUN file
-until the next packet, leaving VPN routes active without a working core.
+`stack_gvisor_filter.go` replaces sing-tun v0.4.27's packet filter in a generated
+copy under `app/build/patched`, selected by a separate Go modfile. Historically,
+upstream `Attach(nil)` wrapped the nil dispatcher, hiding the detach signal from
+gVisor's FD endpoint so an idle `ppoll` retained the closed TUN file until the
+next packet. The pinned sing-tun v0.4.27 already includes the `if dispatcher == nil`
+guard; this overlay is retained with a regression test to prevent regressions on
+future upgrades.
 
-Preserve nil when detaching; keep the existing filter for a live dispatcher.
 The module cache is never edited. `./gradlew :app:testMihomoBridge` and every ABI
 build consume the same generated module and overlay, and the regression test checks that
 the underlying endpoint receives a real nil dispatcher.
@@ -38,19 +38,29 @@ the underlying endpoint receives a real nil dispatcher.
   & `log.go` (`log/log.go`): protects `Proxies()`, `Rules()`, `Providers()`,
   `Listeners()`, `mode`, `snifferDispatcher`/`sniffingEnable`, `inner.tunnel`,
   and `log.level` against concurrent shutdown/read data races and nil-sniffer
-  dereferences. `tunnel.go` also binds TCP/UDP session dials and NAT senders to
-  a cancellable per-session context and exposes `DrainSessions(timeout)` so
-  `shutdownCore` aborts and drains in-flight dials before clearing resolver
-  globals (eliminating cross-session data races on `ProxyServerHostResolver`
-  and stale NAT entries across restarts).
+  dereferences. `tunnel.go` replaces the global `WaitGroup` with per-session
+  `sessionState` tracking (covering TCP/UDP dials and `sender.Process`), passes
+  session context into `resolveMetadata`/`match` (`ResolveIP` and rematch
+  dials), snapshots rules/proxies before blocking helpers so `configMux.RLock()`
+  is not held across DNS lookups, guards nil proxy results, and exposes
+  `DrainSessions(timeout)`. `inner_tcp.go` validates `SetRemoteAddress` before
+  allocating `N.Pipe()`.
+- `dns_resolver.go` (`dns/resolver.go`): binds background singleflight fetches,
+  stale-cache refreshes, retries, and async AAAA lookups to a per-resolver
+  context and exposes `Shutdown()` so `shutdownCore()` cancels and drains them
+  before clearing resolver globals.
 - `doh.go` (`dns/doh.go`) and `doq.go` (`dns/doq.go`): avoid blocking
   `ResetConnection()` behind an in-flight H3/TLS probe (`clientMu`), active
   HTTP/3 requests (`http3Transport.mu` via `closeClient`), or a DoQ handshake
-  (`connMu`), by detaching the client/connection under a non-blocking lock and
-  closing the detached transport asynchronously.
+  (`connMu`), coalesce concurrent deferred resets via `resetPending`, track
+  `resetEpoch`/`clientEpoch`/`connEpoch` so delayed resets never wipe newer
+  connections, and nil out the closed client/connection in `Close()`.
 - `stack_system.go` (`sing-tun/stack_system.go`): replaces the flat 1 s sleep on
   retryable `EADDRNOTAVAIL` listen errors with short capped backoff
   (`20ms -> 50ms -> 100ms -> 200ms`).
 - `queue.go` (`common/queue/queue.go`): moves `len(q.items)` checks inside the
-  lock in `Pop()` and `Last()` so health-check `Put()` cannot race with
-  `URLTest`/`Proxy.LastDelayForTestUrl()` readers under `-race`.
+  lock in `Pop()` and `Last()`, zeroes popped slots and compacts the backing
+  slice so drained entries are released to GC.
+- `mixed.go` (`listener/mixed/mixed.go`): makes `Listener.closed` an
+  `atomic.Bool` to eliminate the data race between `Close()` and the accept
+  goroutine.

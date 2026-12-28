@@ -57,11 +57,15 @@ type dnsOverQUIC struct {
 
 	// conn is the current active QUIC connection.  It can be closed and
 	// re-opened when needed.
-	conn   *quic.Conn
-	connMu sync.RWMutex
+	conn      *quic.Conn
+	connEpoch uint64
+	connMu    sync.RWMutex
 	// resetEpoch records ResetConnection calls that raced with openConnection
-	// while connMu was held, so a just-dialed conn is never published.
+	// while connMu was held, so a just-dialed conn is never published and a
+	// delayed closer never wipes a newer connection.
 	resetEpoch atomic.Uint64
+	// resetPending coalesces concurrent deferred resets while connMu is held.
+	resetPending atomic.Bool
 
 	addr           string
 	dialer         *dnsDialer
@@ -149,6 +153,7 @@ func (doq *dnsOverQUIC) Close() (err error) {
 
 	if doq.conn != nil {
 		err = doq.conn.CloseWithError(QUICCodeNoError, "")
+		doq.conn = nil
 	}
 
 	return err
@@ -157,9 +162,25 @@ func (doq *dnsOverQUIC) Close() (err error) {
 func (doq *dnsOverQUIC) ResetConnection() {
 	doq.resetEpoch.Add(1)
 	if !doq.connMu.TryLock() {
-		// Do not stall callers (such as attachTun or shutdownCore) behind
-		// an in-flight DoQ handshake holding connMu.
-		go doq.closeConnWithError(nil)
+		// Coalesce concurrent resets so at most one deferred closer waits on connMu.
+		if !doq.resetPending.CompareAndSwap(false, true) {
+			return
+		}
+		go func() {
+			doq.connMu.Lock()
+			doq.resetPending.Store(false)
+			var conn *quic.Conn
+			if doq.conn != nil && doq.connEpoch < doq.resetEpoch.Load() {
+				conn = doq.conn
+				doq.conn = nil
+			}
+			doq.connMu.Unlock()
+			if conn != nil {
+				if err := conn.CloseWithError(QUICCodeNoError, ""); err != nil {
+					log.Errorln("failed to close the conn: %v", err)
+				}
+			}
+		}()
 		return
 	}
 	conn := doq.conn
@@ -287,6 +308,7 @@ func (doq *dnsOverQUIC) getConnection(ctx context.Context, useCached bool) (*qui
 		return nil, context.Canceled
 	}
 	doq.conn = conn
+	doq.connEpoch = epoch
 
 	return conn, nil
 }

@@ -226,9 +226,11 @@ val prepareMihomoOverlay by tasks.registering {
             mihomoSourceDir.resolve("dns/patch_android.go") to rootProject.file("core/patches/patch_android.go"),
             mihomoSourceDir.resolve("dns/doh.go") to rootProject.file("core/patches/doh.go"),
             mihomoSourceDir.resolve("dns/doq.go") to rootProject.file("core/patches/doq.go"),
+            mihomoSourceDir.resolve("dns/resolver.go") to rootProject.file("core/patches/dns_resolver.go"),
             mihomoSourceDir.resolve("hub/route/server.go") to rootProject.file("core/patches/route_server.go"),
             mihomoSourceDir.resolve("tunnel/tunnel.go") to rootProject.file("core/patches/tunnel.go"),
             mihomoSourceDir.resolve("listener/inner/tcp.go") to rootProject.file("core/patches/inner_tcp.go"),
+            mihomoSourceDir.resolve("listener/mixed/mixed.go") to rootProject.file("core/patches/mixed.go"),
             mihomoSourceDir.resolve("log/log.go") to rootProject.file("core/patches/log.go"),
             mihomoSourceDir.resolve("common/queue/queue.go") to rootProject.file("core/patches/queue.go"),
         )

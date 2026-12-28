@@ -65,7 +65,7 @@ func setStderrFile(path string) {
 	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
 		_ = os.Rename(path, path+coreLogBackupSuffix)
 	}
-	fd, err := unix.Open(path, unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC, 0o644)
+	fd, err := unix.Open(path, unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return
 	}

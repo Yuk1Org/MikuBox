@@ -143,9 +143,11 @@ static std::vector<jchar> utf8ToUtf16(const char* utf8) {
 }
 
 // Exception-safe Java String -> standard UTF-8 conversion. Returns false when
-// GetStringChars fails (with OutOfMemoryError pending on env); callers must
-// return immediately without issuing any further JNI calls.
-static bool jstringToUtf8(JNIEnv* env, jstring str, std::string& out) {
+// GetStringChars fails (with OutOfMemoryError pending on env) or when the
+// string contains an embedded NUL (throwing IllegalArgumentException when
+// throw_on_nul is true, since CGO passes C strings to Go). Callers must return
+// immediately when this returns false without issuing further JNI calls.
+static bool jstringToUtf8(JNIEnv* env, jstring str, std::string& out, bool throw_on_nul = true) {
     if (str == nullptr) {
         out.clear();
         return true;
@@ -158,6 +160,20 @@ static bool jstringToUtf8(JNIEnv* env, jstring str, std::string& out) {
     const jchar* chars = env->GetStringChars(str, nullptr);
     if (chars == nullptr) {
         return false;
+    }
+    for (jsize i = 0; i < len; ++i) {
+        if (chars[i] == 0) {
+            env->ReleaseStringChars(str, chars);
+            out.clear();
+            if (throw_on_nul) {
+                jclass iae = env->FindClass("java/lang/IllegalArgumentException");
+                if (iae != nullptr) {
+                    env->ThrowNew(iae, "string contains embedded NUL character");
+                    env->DeleteLocalRef(iae);
+                }
+            }
+            return false;
+        }
     }
     out = utf16ToUtf8(chars, len);
     env->ReleaseStringChars(str, chars);
@@ -183,6 +199,9 @@ static char* resolvePackage(int protocol, const char* src, int sp, const char* d
         if (java_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
         attached = true;
     }
+    if (!attached && env->ExceptionCheck()) {
+        return nullptr;
+    }
     char* result = nullptr;
     if (env->PushLocalFrame(8) == JNI_OK) {
         auto source = utf8ToJstring(env, src);
@@ -192,7 +211,7 @@ static char* resolvePackage(int protocol, const char* src, int sp, const char* d
                 protocol, source, sp, destination, dp, uid));
             if (!env->ExceptionCheck() && value) {
                 std::string resolved;
-                if (jstringToUtf8(env, value, resolved)) {
+                if (jstringToUtf8(env, value, resolved, false)) {
                     result = strdup(resolved.c_str());
                 }
             }
@@ -213,6 +232,9 @@ static int protectSocket(int fd) {
         if (java_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return 0;
         attached = true;
     }
+    if (!attached && env->ExceptionCheck()) {
+        return 0;
+    }
     bool result = env->CallStaticBooleanMethod(network_class, protect_method, fd);
     if (env->ExceptionCheck()) { env->ExceptionClear(); result = false; }
     if (attached) java_vm->DetachCurrentThread();
@@ -224,18 +246,35 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
     auto local = env->FindClass("com/mikubox/mihomo/core/AndroidProcessResolver");
     if (!local) return JNI_ERR;
-    resolver_class = static_cast<jclass>(env->NewGlobalRef(local));
+    jclass res_cls = static_cast<jclass>(env->NewGlobalRef(local));
     env->DeleteLocalRef(local);
-    if (!resolver_class) return JNI_ERR;
-    resolve_method = env->GetStaticMethodID(resolver_class, "resolve", "(ILjava/lang/String;ILjava/lang/String;II)Ljava/lang/String;");
-    if (!resolve_method) return JNI_ERR;
+    if (!res_cls) return JNI_ERR;
+    jmethodID res_method = env->GetStaticMethodID(res_cls, "resolve", "(ILjava/lang/String;ILjava/lang/String;II)Ljava/lang/String;");
+    if (!res_method) {
+        env->DeleteGlobalRef(res_cls);
+        return JNI_ERR;
+    }
     auto network_local = env->FindClass("com/mikubox/mihomo/core/AndroidNetworkBridge");
-    if (!network_local) return JNI_ERR;
-    network_class = static_cast<jclass>(env->NewGlobalRef(network_local));
+    if (!network_local) {
+        env->DeleteGlobalRef(res_cls);
+        return JNI_ERR;
+    }
+    jclass net_cls = static_cast<jclass>(env->NewGlobalRef(network_local));
     env->DeleteLocalRef(network_local);
-    if (!network_class) return JNI_ERR;
-    protect_method = env->GetStaticMethodID(network_class, "protect", "(I)Z");
-    if (!protect_method) return JNI_ERR;
+    if (!net_cls) {
+        env->DeleteGlobalRef(res_cls);
+        return JNI_ERR;
+    }
+    jmethodID prot_method = env->GetStaticMethodID(net_cls, "protect", "(I)Z");
+    if (!prot_method) {
+        env->DeleteGlobalRef(net_cls);
+        env->DeleteGlobalRef(res_cls);
+        return JNI_ERR;
+    }
+    resolver_class = res_cls;
+    resolve_method = res_method;
+    network_class = net_cls;
+    protect_method = prot_method;
     java_vm = vm;
     MihomoSetSocketProtector(reinterpret_cast<void*>(protectSocket));
     MihomoSetProcessResolver(reinterpret_cast<void*>(resolvePackage));

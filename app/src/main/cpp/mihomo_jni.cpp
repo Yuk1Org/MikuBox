@@ -26,6 +26,7 @@ char* MihomoTrafficByProxy();
 char* MihomoConnections();
 int MihomoCloseConnections();
 int MihomoCloseConnection(char* id);
+void MihomoSetTimezoneOffset(int offset_seconds);
 }
 
 static JavaVM* java_vm = nullptr;
@@ -311,4 +312,10 @@ Java_com_mikubox_mihomo_core_MihomoCore_nativeProxyEndpoint(
     jstring result = env->NewStringUTF(value ? value : "{}");
     std::free(value);
     return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_mikubox_mihomo_core_MihomoCore_nativeSetTimezoneOffset(
+        JNIEnv* /* env */, jobject /* thiz */, jint offset_seconds) {
+    MihomoSetTimezoneOffset(offset_seconds);
 }

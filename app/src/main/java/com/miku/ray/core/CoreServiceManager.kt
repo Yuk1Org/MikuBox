@@ -361,24 +361,32 @@ object CoreServiceManager {
             val sequence = ipSequence.incrementAndGet()
             activeIpJob?.cancel()
             val launched = probeScope.launch {
-                val ip = try {
-                    SpeedtestManager.getRemoteIPInfo()
+                val outcome = try {
+                    SpeedtestManager.getRemoteIPInfoOutcome()
                 } catch (_: CancellationException) {
                     // The round was cancelled (superseded or tunnel stopped):
                     // this is not a measurement that came back empty, so it
                     // must not be logged as one.
                     return@launch
                 } catch (_: Exception) {
-                    null
+                    com.miku.ray.handler.ExitIpSnapshot.Outcome.Failed
                 }
                 val stillCurrent = isRunning() && epoch == connectionEpoch.get() && sequence == ipSequence.get()
                 if (!stillCurrent) return@launch
-                if (ip.isNullOrBlank()) {
-                    // The probe has its own failure logs; this marks the request
-                    // that died with it, so a blank readout is attributable.
-                    LogUtil.w(message = "Exit-IP measurement returned nothing (requestId=$requestId)")
-                } else {
-                    MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_IP_SUCCESS, ip, requestId)
+                when (outcome) {
+                    is com.miku.ray.handler.ExitIpSnapshot.Outcome.Value -> {
+                        if (outcome.text.isNotBlank()) {
+                            MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_IP_SUCCESS, outcome.text, requestId)
+                        }
+                    }
+
+                    com.miku.ray.handler.ExitIpSnapshot.Outcome.SuppressedByBackoff -> Unit
+
+                    com.miku.ray.handler.ExitIpSnapshot.Outcome.Failed -> {
+                        // The probe has its own failure logs; this marks the request
+                        // that died with it, so a blank readout is attributable.
+                        LogUtil.w(message = "Exit-IP measurement returned nothing (requestId=$requestId)")
+                    }
                 }
             }
             activeIpJob = launched

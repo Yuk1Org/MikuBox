@@ -108,6 +108,10 @@ object MihomoCore {
                 "dnsOverrideBytes=${dnsOverride.toByteArray(Charsets.UTF_8).size} " +
                 "overridesBytes=${overridesJson.toByteArray(Charsets.UTF_8).size} geodataCopied=$copied",
         )
+        runCatching {
+            val offsetSeconds = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+            nativeSetTimezoneOffset(offsetSeconds)
+        }
         if (nativeStart(config, home.absolutePath, tunFd, dnsOverride, overridesJson) != 0) {
             val detail = nativeLastError().ifBlank { context.getString(R.string.mihomo_start_failed) }
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
@@ -359,6 +363,7 @@ object MihomoCore {
     private external fun nativeConnections(): String
     private external fun nativeCloseConnections(): Int
     private external fun nativeCloseConnection(id: String): Int
+    private external fun nativeSetTimezoneOffset(offsetSeconds: Int)
 
     /** Name of the built-in all-proxies selector described by [globalGroup]. */
     const val GLOBAL_GROUP = "GLOBAL"

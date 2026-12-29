@@ -37,8 +37,15 @@ object WindowBlurUtils {
 
         @Volatile
         var active = false
+
+        // Distinguishes a session registered before show() (pending its first attach)
+        // from one whose dialog was attached and has since detached, so native-blur
+        // takeover does not discard pending attach listeners.
+        @Volatile
+        var everAttached = false
         var blurRadius = 0f
         var clearedDimFlag = false
+        var clearedBlurFlag = false
     }
 
     private class OverlayState(
@@ -78,6 +85,7 @@ object WindowBlurUtils {
             if (existing != null && existing.hostDecorRef.get() === hostDecor) {
                 existing.blurRadius = blurRadius
                 if (dialogDecor.isAttachedToWindow) {
+                    existing.everAttached = true
                     activateSession(existing)
                 }
                 return
@@ -94,6 +102,7 @@ object WindowBlurUtils {
                     // The fallback overlay is added only here, once the dialog window is
                     // actually attached, so an unshown or prematurely dismissed dialog never
                     // leaves a stranded overlay on the host decor.
+                    session.everAttached = true
                     activateSession(session)
                 }
 
@@ -109,6 +118,7 @@ object WindowBlurUtils {
             if (dialogDecor.isAttachedToWindow) {
                 // Callers such as BaseActivity.onStart, BaseBottomSheetFragment and
                 // ThemeColorDialog apply blur after the dialog is already attached.
+                session.everAttached = true
                 activateSession(session)
             }
         } catch (e: Exception) {
@@ -133,12 +143,17 @@ object WindowBlurUtils {
             // The fallback BlurView carries its own scrim. Material dialog themes set
             // backgroundDimEnabled=true, so leaving FLAG_DIM_BEHIND set double-scrims the
             // modal; only clear it once the overlay is actually shown, and remember whether
-            // this window owned the flag so removal can put it back.
+            // this window owned the flag so removal can put it back. Likewise drop
+            // FLAG_BLUR_BEHIND when returning from system blur to fallback, remembering
+            // whether this window had it so removal can restore it.
             session.dialogWindowRef.get()?.let { sessionWindow ->
-                val hadDimFlag = (sessionWindow.attributes?.flags ?: 0) and
-                    WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0
-                session.clearedDimFlag = hadDimFlag
+                val flags = sessionWindow.attributes?.flags ?: 0
+                session.clearedDimFlag =
+                    flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0
                 sessionWindow.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                session.clearedBlurFlag =
+                    flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0
+                sessionWindow.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -148,7 +163,7 @@ object WindowBlurUtils {
     private fun deactivateSession(session: BlurSession) {
         if (!session.active) return
         session.active = false
-        restoreDimFlag(session)
+        restoreWindowFlags(session)
         val hostDecor = session.hostDecorRef.get() ?: return
         val state = synchronized(overlays) { overlays[hostDecor] } ?: return
         val shouldRemove: Boolean
@@ -164,10 +179,16 @@ object WindowBlurUtils {
         }
     }
 
-    private fun restoreDimFlag(session: BlurSession) {
-        if (!session.clearedDimFlag) return
-        session.clearedDimFlag = false
-        session.dialogWindowRef.get()?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    private fun restoreWindowFlags(session: BlurSession) {
+        val sessionWindow = session.dialogWindowRef.get() ?: return
+        if (session.clearedDimFlag) {
+            session.clearedDimFlag = false
+            sessionWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+        if (session.clearedBlurFlag) {
+            session.clearedBlurFlag = false
+            sessionWindow.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        }
     }
 
     private fun detachSession(session: BlurSession) {
@@ -306,13 +327,18 @@ object WindowBlurUtils {
                     }
                     if (host !== decorView) continue
                     val attached = dialogDecor.isAttachedToWindow
+                    if (attached && !session.everAttached) {
+                        // The attach listener has not fired yet (the dialog is being
+                        // attached right now); do not discard its pending registration.
+                        continue
+                    }
                     if (session.active) {
                         session.active = false
-                        // Restore the dim flag the fallback overlay had cleared, then try
+                        // Restore the flags the fallback overlay had cleared, then try
                         // to migrate the still-attached dialog to system blur so it is not
                         // left blur-less after the shared overlay disappears. If native
                         // blur cannot be applied, reactivate the fallback overlay instead.
-                        restoreDimFlag(session)
+                        restoreWindowFlags(session)
                         val sessionWindow = session.dialogWindowRef.get()
                         if (attached) {
                             if (sessionWindow == null ||
@@ -322,7 +348,10 @@ object WindowBlurUtils {
                             }
                         }
                     }
-                    if (!attached) {
+                    if (!attached && session.everAttached) {
+                        // Only purge sessions that have already detached; sessions that
+                        // called applyWindowBlur() before show() are still pending their
+                        // first attach and must keep their listener and registration.
                         dialogDecor.removeOnAttachStateChangeListener(session.listener)
                         iterator.remove()
                     }

@@ -1004,6 +1004,69 @@ class Round5UiLifecycleTest {
                 "Re-applying on an attached dialog must restore the fallback overlay",
                 hostDecor.findViewById<View>(overlayId),
             )
+            assertTrue(
+                "Restoring fallback blur must clear FLAG_BLUR_BEHIND left by system blur",
+                dialogA.window!!.attributes.flags and blurBehindFlag == 0,
+            )
+
+            dialogB.dismiss()
+            dialogA.dismiss()
+            mainLooper.idle()
+            assertNull(hostDecor.findViewById<View>(overlayId))
+        } finally {
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+            controller.pause().stop().destroy()
+        }
+    }
+
+    // A pre-show fallback session must survive native-blur takeover of another window and
+    // still receive blur when its own dialog finally shows.
+    @Test
+    @Config(sdk = [31])
+    fun windowBlurUtilsPreShowPendingSessionSurvivesNativeBlurTakeover() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+        Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+            val blurBehindFlag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+
+            // A registers its fallback session before show(), while still awaiting its
+            // first attach. No overlay may be attached yet.
+            val dialogA = MaterialAlertDialogBuilder(activity).setTitle("PendingA").create()
+            WindowBlurUtils.applyWindowBlur(dialogA.window)
+            mainLooper.idle()
+            assertFalse(dialogA.window!!.decorView.isAttachedToWindow)
+            assertNull(hostDecor.findViewById<View>(overlayId))
+
+            // Another window on the same activity switches to native blur, tearing down
+            // the shared fallback overlay and migrating attached sessions.
+            MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, true)
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = true
+            val dialogB = MaterialAlertDialogBuilder(activity).setTitle("NativeB").create()
+            WindowBlurUtils.applyWindowBlur(dialogB.window)
+            dialogB.show()
+            mainLooper.idle()
+            assertTrue(
+                "Dialog B must use native window blur",
+                dialogB.window!!.attributes.flags and blurBehindFlag != 0,
+            )
+
+            dialogA.show()
+            mainLooper.idle()
+            val hasFallbackOverlay = hostDecor.findViewById<View>(overlayId) != null
+            val hasNativeBlur = dialogA.window!!.attributes.flags and blurBehindFlag != 0
+            assertTrue(
+                "Pending dialog A must receive blur after native-blur takeover " +
+                    "(fallbackOverlay=$hasFallbackOverlay, nativeBlur=$hasNativeBlur)",
+                hasFallbackOverlay || hasNativeBlur,
+            )
 
             dialogB.dismiss()
             dialogA.dismiss()

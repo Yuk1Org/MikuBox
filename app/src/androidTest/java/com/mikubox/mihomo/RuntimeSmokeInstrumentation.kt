@@ -125,12 +125,39 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
             val deadline = System.nanoTime() + 30_000_000_000L
             while (!VpnController.isRunning && System.nanoTime() < deadline) Thread.sleep(100)
             check(VpnController.isRunning) { "VPN did not connect" }
-            fun probeNetwork() {
+            var previousProbeKeys = emptySet<String>()
+            fun probeNetwork(round: String) {
+                previousProbeKeys.forEach(output::remove)
+                val probeDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(75)
+                fun remainingNanos() = maxOf(0L, probeDeadline - System.nanoTime())
+                val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+                val published = java.util.concurrent.CountDownLatch(1)
+                val vpnNetwork = java.util.concurrent.atomic.AtomicReference<android.net.Network?>()
+                val vpnCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) {
+                        if (vpnNetwork.compareAndSet(null, network)) published.countDown()
+                    }
+                }
+                val request = android.net.NetworkRequest.Builder()
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                    .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+                cm.registerNetworkCallback(request, vpnCallback)
+                val vpn = try {
+                    check(published.await(remainingNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)) { "$round: Current VPN was not published" }
+                    checkNotNull(vpnNetwork.get()).toString()
+                } finally { cm.unregisterNetworkCallback(vpnCallback) }
+                val probeId = java.util.UUID.randomUUID().toString()
                 val completed = java.util.concurrent.CountDownLatch(1)
+                val current = java.util.concurrent.atomic.AtomicReference<Bundle?>()
                 val receiver = object : android.content.BroadcastReceiver() {
                     override fun onReceive(ctx: android.content.Context, intent: android.content.Intent) {
-                        intent.extras?.let(output::putAll)
-                        completed.countDown()
+                        val extras = intent.extras ?: return
+                        // An earlier Activity may finish after a later round starts.
+                        if (extras.getString("probe_id") != probeId) {
+                            android.util.Log.i("MikuNetworkResult", "Ignoring stale result for $round: ${extras.getString("probe_id")}")
+                            return
+                        }
+                        if (current.compareAndSet(null, Bundle(extras))) completed.countDown()
                     }
                 }
                 androidx.core.content.ContextCompat.registerReceiver(context, receiver,
@@ -139,13 +166,34 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
                     runOnMainSync {
                         context.startActivity(android.content.Intent().setClassName("com.mikubox.mihomo.test", "com.mikubox.mihomo.NetworkProbeActivity")
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            .putExtra("probe_id", probeId)
+                            .putExtra("expected_vpn", vpn)
                             .putExtra("remote", arguments.getString("remote", "false") == "true"))
                     }
-                    check(completed.await(75, java.util.concurrent.TimeUnit.SECONDS)) { "External UID probe timed out" }
-                    check(!output.containsKey("failure")) { "probe failed: ${output.getString("failure")} | legs: ${output.keySet().filter { it.startsWith("port_") || it.startsWith("direct_") }.joinToString { "$it=${output.getString(it)}" }}" }
+                    check(completed.await(remainingNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)) { "$round: External UID probe timed out (probe_id=$probeId)" }
+                    val result = checkNotNull(current.get()) { "$round: Missing current probe result" }
+                    // Keep the existing top-level protocol, but never fill a gap
+                    // in this round with a value from a preceding broadcast.
+                    previousProbeKeys = result.keySet().toSet()
+                    output.putAll(result)
+                    output.putString("network_$round", result.toString())
+                    android.util.Log.i("MikuNetworkResult", "$round: $result")
+                    val failures = mutableListOf<String>()
+                    if (result.containsKey("failure")) failures += "probe failed: ${result.getString("failure") ?: "MISSING DETAIL"}"
+                    if (result.getString("probe_uid") != this@RuntimeSmokeInstrumentation.context.applicationInfo.uid.toString()) {
+                        failures += "probe_uid=${result.getString("probe_uid") ?: "MISSING"}"
+                    }
+                    if ((result.getString("probe_pid")?.toIntOrNull() ?: 0) <= 0) failures += "probe_pid=MISSING or invalid"
+                    for (size in listOf(4096, 65536, 393216)) {
+                        val key = "direct_$size"
+                        if (result.getString(key) != "PASS") failures += "$key=${result.getString(key) ?: "MISSING"}"
+                    }
+                    val relay = result.getString("port_18082")
+                    if (relay != "PASS 393216 bytes each direction") failures += "port_18082=${relay ?: "MISSING"}"
+                    check(failures.isEmpty()) { "$round: ${failures.joinToString(" | ")} | current result: $result" }
                 } finally { context.unregisterReceiver(receiver) }
             }
-            probeNetwork()
+            probeNetwork("initial")
             if (libraryTest) {
                 fun waitPhase(phase: com.mikubox.mihomo.service.ConnectionStatus.Phase) {
                     val end = System.nanoTime() + 30_000_000_000L
@@ -176,7 +224,7 @@ class RuntimeSmokeInstrumentation : Instrumentation() {
                     waitPhase(com.mikubox.mihomo.service.ConnectionStatus.Phase.DISCONNECTED)
                     runOnMainSync { VpnController.connect(context) }
                     waitPhase(com.mikubox.mihomo.service.ConnectionStatus.Phase.CONNECTED)
-                    probeNetwork()
+                    probeNetwork("reconnect_${it + 1}")
                 }
                 output.putString("reconnect", "three stop/start cycles with independent UID DIRECT and relay traffic PASS")
                 output.putString("profile_switch", "bound script -> disabled script -> bound script PASS")

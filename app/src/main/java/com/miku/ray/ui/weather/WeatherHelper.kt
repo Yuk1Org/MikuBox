@@ -84,21 +84,21 @@ object WeatherHelper {
     }
 
     data class WeatherCacheEntry(
-        val latitude: Double,
-        val longitude: Double,
-        val fetchedAtEpochMs: Long,
-        val temperatureCelsius: Double,
-        val apparentTemperatureCelsius: Double,
-        val relativeHumidity: Int,
-        val dewPointCelsius: Double,
-        val weatherCode: Int,
-        val windSpeedKmh: Double,
-        val windDirectionDeg: Int,
-        val pressureMsl: Double,
-        val visibilityMeters: Double,
-        val cloudCoverPercent: Int,
-        val windGustsKmh: Double,
-        val isDay: Boolean,
+        val latitude: Double = 0.0,
+        val longitude: Double = 0.0,
+        val fetchedAtEpochMs: Long = 0L,
+        val temperatureCelsius: Double = 0.0,
+        val apparentTemperatureCelsius: Double = 0.0,
+        val relativeHumidity: Int = 0,
+        val dewPointCelsius: Double = 0.0,
+        val weatherCode: Int = 0,
+        val windSpeedKmh: Double = 0.0,
+        val windDirectionDeg: Int = 0,
+        val pressureMsl: Double = 0.0,
+        val visibilityMeters: Double = 0.0,
+        val cloudCoverPercent: Int = 0,
+        val windGustsKmh: Double = 0.0,
+        val isDay: Boolean = false,
         val hourlyTimeIso: List<String> = emptyList(),
         val hourlyTemperatureCelsius: List<Double> = emptyList(),
         val hourlyWeatherCode: List<Int> = emptyList(),
@@ -118,13 +118,18 @@ object WeatherHelper {
         val dailyDaylightDurationSeconds: List<Double> = emptyList(),
         val dailySunshineDurationSeconds: List<Double> = emptyList(),
         val airQualityIndex: Int? = null,
-        val timezoneId: String? = null
+        val timezoneId: String? = null,
+        val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     ) {
         fun toWeatherResult(): WeatherResult = WeatherResult(
             emoji = weatherConditionForCode(weatherCode).emoji(isDay),
             iconRes = weatherConditionForCode(weatherCode).iconRes(isDay),
             tempCelsius = Math.round(temperatureCelsius).toInt()
         )
+
+        companion object {
+            const val CURRENT_SCHEMA_VERSION = 1
+        }
     }
 
     enum class WeatherCondition(@StringRes val labelRes: Int) {
@@ -355,36 +360,12 @@ object WeatherHelper {
         return true
     }
 
-    internal fun hasAllCacheLists(entry: WeatherCacheEntry): Boolean {
-        return listOf<Any?>(
-            entry.hourlyTimeIso,
-            entry.hourlyTemperatureCelsius,
-            entry.hourlyWeatherCode,
-            entry.hourlyPrecipitationProbability,
-            entry.hourlyIsDay,
-            entry.dailyDateIso,
-            entry.dailyWeatherCode,
-            entry.dailyTemperatureMaxCelsius,
-            entry.dailyTemperatureMinCelsius,
-            entry.dailyPrecipitationProbabilityMax,
-            entry.dailyApparentTemperatureMaxCelsius,
-            entry.dailyApparentTemperatureMinCelsius,
-            entry.dailyPrecipitationSumMm,
-            entry.dailyUvIndexMax,
-            entry.dailySunriseIso,
-            entry.dailySunsetIso,
-            entry.dailyDaylightDurationSeconds,
-            entry.dailySunshineDurationSeconds,
-        ).none { it == null }
-    }
-
     private fun readCacheEntry(): WeatherCacheEntry? {
         val json = MmkvManager.decodeSettingsString(AppConfig.PREF_WEATHER_CACHE_ENTRY, "")
         if (json.isNullOrBlank()) return null
         return try {
-            val entry = JsonUtil.fromJsonSafe(json, WeatherCacheEntry::class.java) ?: return null
-            if (!hasAllCacheLists(entry)) return null
-            entry
+            val wire = JsonUtil.fromJsonSafe(json, WeatherCacheEntryWire::class.java) ?: return null
+            wire.toCacheEntry()
         } catch (e: Exception) {
             null
         }
@@ -647,7 +628,8 @@ object WeatherHelper {
 
     private const val WEATHER_RESPONSE_MAX_BYTES = 2L * 1024L * 1024L
 
-    private fun getBody(url: String): String? {
+    @androidx.annotation.VisibleForTesting
+    fun getBody(url: String): String? {
         if (!url.startsWith("https://", ignoreCase = true)) return null
         return getBody(url, buildClient())
     }

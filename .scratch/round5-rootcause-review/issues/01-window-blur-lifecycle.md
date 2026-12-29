@@ -1,7 +1,7 @@
 # Ticket 01: WindowBlurUtils attach-driven lifecycle
 
 Type: bug
-Status: ready-for-agent
+Status: claimed
 Spec: `.scratch/round5-rootcause-review/spec.md`
 Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-01, R-01, W-01
 

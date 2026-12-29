@@ -3,7 +3,9 @@ package com.mikubox.mihomo
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -453,59 +455,320 @@ class Round5UiLifecycleTest {
         override fun render(canvas: Canvas, bitmap: Bitmap) = Unit
     }
 
-    // O-09: WindowBlurUtils removes blur overlay when dialog is dismissed before attach,
-    // chains caller OnDismissListener, and cleans up via the returned lambda on show() failure.
+    // F-01/R-01/W-01: blur overlay lifecycle is driven by the dialog window's attach state.
     @Test
-    fun windowBlurUtilsRemovesOverlayWhenDismissedBeforeAttach() {
+    fun windowBlurUtilsAttachesOverlayOnlyWhileDialogWindowIsAttached() {
         MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
         MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
 
         val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
         val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
         try {
             val activity = controller.get()
             activity.setTheme(R.style.AppThemeBase)
-            val decorView = activity.window.decorView as ViewGroup
+            val hostDecor = activity.window.decorView as ViewGroup
 
-            // 1. Dialog dismissed before show()/attach must not leave a stranded overlay.
-            val unattachedDialog = MaterialAlertDialogBuilder(activity)
-                .setTitle("BeforeAttach")
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle("AttachDriven")
                 .create()
-            WindowBlurUtils.applyWindowBlur(unattachedDialog.window)
-            assertNotNull("Expected blur overlay to be attached", decorView.findViewById<View>(overlayId))
-            assertFalse(unattachedDialog.window!!.decorView.isAttachedToWindow)
-            unattachedDialog.dismiss()
-            shadowOf(Looper.getMainLooper()).idle()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+            assertFalse(dialog.window!!.decorView.isAttachedToWindow)
             assertNull(
-                "Overlay must be removed when dialog is dismissed before window attach",
-                decorView.findViewById<View>(overlayId),
+                "Overlay must not be attached before the dialog window is attached",
+                hostDecor.findViewById<View>(overlayId),
             )
 
-            // 2. showBlur() chains any builder-supplied OnDismissListener and removes overlay.
-            val callerDismissed = AtomicBoolean(false)
-            val shownDialog = MaterialAlertDialogBuilder(activity)
-                .setTitle("Chained")
-                .setOnDismissListener { callerDismissed.set(true) }
-                .showBlur()
-            assertNotNull("Expected blur overlay while dialog is showing", decorView.findViewById<View>(overlayId))
-            shownDialog.dismiss()
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue("Builder OnDismissListener must remain invoked", callerDismissed.get())
-            assertNull(
-                "Overlay must be removed after showBlur dialog dismisses",
-                decorView.findViewById<View>(overlayId),
+            dialog.show()
+            mainLooper.idle()
+            assertTrue(
+                "Dialog window decor must be attached after show()",
+                dialog.window!!.decorView.isAttachedToWindow,
+            )
+            assertNotNull(
+                "Overlay must be attached once the dialog window attaches",
+                hostDecor.findViewById<View>(overlayId),
             )
 
-            // 3. Explicit cleanup lambda removes overlay synchronously (simulating show() throwing).
-            val failingDialog = MaterialAlertDialogBuilder(activity)
-                .setTitle("ShowFailure")
-                .create()
-            val removeOverlay = WindowBlurUtils.applyWindowBlurWithCleanup(failingDialog.window, failingDialog)
-            assertNotNull(decorView.findViewById<View>(overlayId))
-            removeOverlay()
-            assertNull("Cleanup lambda must remove overlay synchronously", decorView.findViewById<View>(overlayId))
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(
+                "Overlay must be removed when the dialog window detaches",
+                hostDecor.findViewById<View>(overlayId),
+            )
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test
+    fun windowBlurUtilsPreservesCallerOnDismissListener() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val callerDismissed = AtomicBoolean(false)
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle("CallerListener")
+                .create()
+            dialog.setOnDismissListener { callerDismissed.set(true) }
+
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            dialog.show()
+            mainLooper.idle()
+            assertNotNull(hostDecor.findViewById<View>(overlayId))
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertTrue("Caller OnDismissListener must survive applyWindowBlur", callerDismissed.get())
+            assertNull(
+                "Overlay must be removed on dismissal without relying on caller OnDismissListener",
+                hostDecor.findViewById<View>(overlayId),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsPreservesCallerSetDismissMessage() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dismissMessages = AtomicInteger(0)
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle("CallerDismissMessage")
+                .create()
+            val handler = Handler(Looper.getMainLooper()) { msg ->
+                if (msg.what == 4242) dismissMessages.incrementAndGet()
+                true
+            }
+            dialog.setDismissMessage(Message.obtain(handler, 4242))
+
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            dialog.show()
+            mainLooper.idle()
+            assertNotNull(hostDecor.findViewById<View>(overlayId))
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertEquals(
+                "Caller setDismissMessage target must survive applyWindowBlur",
+                1,
+                dismissMessages.get(),
+            )
+            assertNull(
+                "Overlay must be removed even when caller installed a dismiss Message",
+                hostDecor.findViewById<View>(overlayId),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsDismissBeforeShowNeverAddsOverlay() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle("DismissBeforeShow")
+                .create()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(
+                "Dismissing before show() must never leave an overlay attached",
+                hostDecor.findViewById<View>(overlayId),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsDelayedShowAfterLooperTurnsStillAttachesOverlay() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle("DelayedShow")
+                .create()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            repeat(3) { mainLooper.idle() }
+            assertNull(
+                "Overlay must stay absent while the delayed dialog is not shown",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
+            dialog.show()
+            mainLooper.idle()
+            assertNotNull(
+                "Delayed show() must still attach the blur overlay",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(hostDecor.findViewById<View>(overlayId))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsStackedDialogsKeepOverlayUntilLastDialogDetaches() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val lower = MaterialAlertDialogBuilder(activity).setTitle("Lower").create()
+            WindowBlurUtils.applyWindowBlur(lower.window)
+            lower.show()
+            mainLooper.idle()
+            assertNotNull("Lower dialog must attach the overlay", hostDecor.findViewById<View>(overlayId))
+
+            val upper = MaterialAlertDialogBuilder(activity).setTitle("Upper").create()
+            WindowBlurUtils.applyWindowBlur(upper.window)
+            upper.show()
+            mainLooper.idle()
+            assertNotNull("Stacked dialog must share the overlay", hostDecor.findViewById<View>(overlayId))
+
+            upper.dismiss()
+            mainLooper.idle()
+            assertNotNull(
+                "Dismissing the top dialog must not remove the overlay while the lower dialog is attached",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
+            lower.dismiss()
+            mainLooper.idle()
+            assertNull(
+                "Overlay must be removed once the last dialog detaches",
+                hostDecor.findViewById<View>(overlayId),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsRepeatedApplyDoesNotStackOrClobberOverlay() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dialog = MaterialAlertDialogBuilder(activity).setTitle("RepeatApply").create()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            dialog.show()
+            mainLooper.idle()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+
+            val overlays = hostDecor.findViewsWithId(overlayId)
+            assertEquals("Repeated applyWindowBlur calls must keep a single overlay", 1, overlays.size)
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(
+                "Overlay must be removed after dismissal even when applyWindowBlur was repeated",
+                hostDecor.findViewById<View>(overlayId),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsShowBlurKeepsCallerListenerAndAttachLifecycle() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val callerDismissed = AtomicBoolean(false)
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle("ShowBlur")
+                .setOnDismissListener { callerDismissed.set(true) }
+                .showBlur()
+            mainLooper.idle()
+            assertNotNull("showBlur() must attach overlay while dialog is showing", hostDecor.findViewById<View>(overlayId))
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertTrue("showBlur() must preserve builder OnDismissListener", callerDismissed.get())
+            assertNull(
+                "showBlur() must remove overlay once dialog detaches",
+                hostDecor.findViewById<View>(overlayId),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun ViewGroup.findViewsWithId(id: Int): List<View> {
+        val result = mutableListOf<View>()
+        fun visit(group: ViewGroup) {
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                if (child.id == id) result.add(child)
+                if (child is ViewGroup) visit(child)
+            }
+        }
+        visit(this)
+        return result
     }
 }

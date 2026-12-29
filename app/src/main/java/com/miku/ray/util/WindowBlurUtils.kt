@@ -1,13 +1,10 @@
 package com.miku.ray.util
 
 import android.app.Activity
-import android.app.Dialog
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.DialogInterface
 import android.graphics.Color
 import android.os.Build
-import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -17,44 +14,150 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.qmdeve.blurview.widget.BlurView
 import com.miku.ray.AppConfig
 import com.miku.ray.handler.MmkvManager
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.WeakHashMap
 
 object WindowBlurUtils {
 
     private const val BLUR_OVERLAY_ID = 2100000000
     const val SYSTEM_BLUR_DIM_AMOUNT = 0.24f
 
-    fun applyWindowBlur(window: Window?) {
-        applyWindowBlurWithCleanup(window, unwrapDialog(window?.callback))
+    private class BlurSession(
+        val dialogDecor: View,
+        val hostDecor: ViewGroup,
+        val listener: View.OnAttachStateChangeListener,
+    ) {
+        var active = false
     }
 
-    fun applyWindowBlurWithCleanup(window: Window?, dialog: Dialog? = null): () -> Unit {
-        if (window == null) return {}
+    private class OverlayState(
+        val blurView: BlurView,
+    ) {
+        val tokens = mutableSetOf<Any>()
+    }
+
+    private val sessions = WeakHashMap<View, BlurSession>()
+    private val overlays = WeakHashMap<ViewGroup, OverlayState>()
+
+    fun applyWindowBlur(window: Window?) {
+        if (window == null) return
 
         val isBlurEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_ENABLE_BLUR, false)
         if (!isBlurEnabled) {
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window.attributes?.dimAmount = 0.6f
-            return {}
+            return
         }
 
-        return try {
-            val context = window.context
+        try {
             val blurRadius = MmkvManager.decodeSettingsInt(
                 AppConfig.PREF_BLUR_RADIUS,
                 AppConfig.DEFAULT_BLUR_RADIUS
             ).toFloat()
             if (shouldUseSystemBlur() && tryApplyNativeWindowBlur(window, blurRadius)) {
                 removeFallbackBlurOverlay(window)
-                return {}
+                return
             }
 
-            val activity = context.getActivity() ?: return {}
-            val decorView = activity.window?.decorView as? ViewGroup ?: return {}
+            val activity = window.context.getActivity() ?: return
+            val hostDecor = activity.window?.decorView as? ViewGroup ?: return
+            val dialogDecor = window.decorView
 
-            decorView.findViewById<View>(BLUR_OVERLAY_ID)?.let {
-                decorView.removeView(it)
+            val existing = synchronized(sessions) { sessions[dialogDecor] }
+            if (existing != null && existing.hostDecor === hostDecor) {
+                if (dialogDecor.isAttachedToWindow) {
+                    activateSession(existing, blurRadius)
+                }
+                return
             }
+
+            if (existing != null) {
+                deactivateSession(existing)
+                dialogDecor.removeOnAttachStateChangeListener(existing.listener)
+            }
+
+            lateinit var session: BlurSession
+            val listener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    activateSession(session, blurRadius)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    detachSession(session)
+                }
+            }
+            session = BlurSession(dialogDecor, hostDecor, listener)
+            synchronized(sessions) { sessions[dialogDecor] = session }
+            dialogDecor.addOnAttachStateChangeListener(listener)
+
+            if (dialogDecor.isAttachedToWindow) {
+                activateSession(session, blurRadius)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.attributes?.dimAmount = 0.6f
+        }
+    }
+
+    private fun activateSession(session: BlurSession, blurRadius: Float) {
+        if (session.active) return
+        try {
+            val hostDecor = session.hostDecor
+            val state = obtainOverlayState(hostDecor, session.dialogDecor.context, blurRadius)
+            synchronized(state) {
+                if (!session.active) {
+                    state.tokens.add(session)
+                    session.active = true
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun deactivateSession(session: BlurSession) {
+        if (!session.active) return
+        session.active = false
+        val hostDecor = session.hostDecor
+        val state = synchronized(overlays) { overlays[hostDecor] } ?: return
+        val shouldRemove: Boolean
+        synchronized(state) {
+            state.tokens.remove(session)
+            shouldRemove = state.tokens.isEmpty()
+        }
+        if (shouldRemove) {
+            synchronized(overlays) {
+                if (overlays[hostDecor] === state) overlays.remove(hostDecor)
+            }
+            hostDecor.removeView(state.blurView)
+        }
+    }
+
+    private fun detachSession(session: BlurSession) {
+        deactivateSession(session)
+        session.dialogDecor.removeOnAttachStateChangeListener(session.listener)
+        synchronized(sessions) {
+            if (sessions[session.dialogDecor] === session) {
+                sessions.remove(session.dialogDecor)
+            }
+        }
+    }
+
+    private fun obtainOverlayState(
+        hostDecor: ViewGroup,
+        context: Context,
+        blurRadius: Float,
+    ): OverlayState {
+        synchronized(overlays) {
+            val existing = overlays[hostDecor]
+            if (existing != null) {
+                existing.blurView.setBlurRadius(blurRadius)
+                existing.blurView.setBlurRounds(
+                    MmkvManager.decodeSettingsInt(AppConfig.PREF_BLUR_ROUNDS, AppConfig.DEFAULT_BLUR_ROUNDS)
+                )
+                return existing
+            }
+            hostDecor.findViewById<View>(BLUR_OVERLAY_ID)?.let(hostDecor::removeView)
 
             val blurView = BlurView(context, null).apply {
                 id = BLUR_OVERLAY_ID
@@ -73,86 +176,10 @@ object WindowBlurUtils {
                 elevation = 0f
                 outlineProvider = null
             }
-
-            decorView.addView(blurView)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-
-            val dialogDecor = window.decorView
-            var attachListener: View.OnAttachStateChangeListener? = null
-            val removed = AtomicBoolean(false)
-            val removeOverlay: () -> Unit = {
-                if (removed.compareAndSet(false, true)) {
-                    decorView.removeView(blurView)
-                    attachListener?.let { listener ->
-                        dialogDecor.removeOnAttachStateChangeListener(listener)
-                        attachListener = null
-                    }
-                }
-            }
-
-            attachListener = object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) {}
-                override fun onViewDetachedFromWindow(v: View) {
-                    removeOverlay()
-                }
-            }
-            dialogDecor.addOnAttachStateChangeListener(attachListener)
-
-            val targetDialog = dialog ?: unwrapDialog(window.callback)
-            if (targetDialog != null) {
-                attachDismissCleanup(targetDialog, removeOverlay)
-                decorView.post {
-                    if (!targetDialog.isShowing) {
-                        removeOverlay()
-                    }
-                }
-            } else {
-                decorView.post {
-                    if (!dialogDecor.isAttachedToWindow) {
-                        removeOverlay()
-                    }
-                }
-            }
-            removeOverlay
-        } catch (e: Exception) {
-            e.printStackTrace()
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            window.attributes?.dimAmount = 0.6f
-            {}
-        }
-    }
-
-    private fun unwrapDialog(callback: Window.Callback?): Dialog? {
-        var current: Any? = callback
-        var hops = 0
-        while (current != null && hops++ < 8) {
-            if (current is Dialog) return current
-            val next = runCatching {
-                current.javaClass.getMethod("getWrapped").invoke(current)
-            }.getOrNull()
-            if (next == null || next === current) break
-            current = next
-        }
-        return null
-    }
-
-    private fun attachDismissCleanup(dialog: Dialog, removeOverlay: () -> Unit) {
-        try {
-            val field = Dialog::class.java.getDeclaredField("mDismissMessage")
-            field.isAccessible = true
-            val existingMsg = field.get(dialog) as? Message
-            val existingListener = existingMsg?.obj as? DialogInterface.OnDismissListener
-            if (existingMsg != null && existingListener == null) {
-                return
-            }
-            dialog.setOnDismissListener { d ->
-                removeOverlay()
-                existingListener?.onDismiss(d)
-            }
-        } catch (_: Throwable) {
-            dialog.setOnDismissListener {
-                removeOverlay()
-            }
+            hostDecor.addView(blurView)
+            val state = OverlayState(blurView)
+            overlays[hostDecor] = state
+            return state
         }
     }
 
@@ -209,7 +236,15 @@ object WindowBlurUtils {
     private fun removeFallbackBlurOverlay(window: Window) {
         try {
             val decorView = window.context.getActivity()?.window?.decorView as? ViewGroup ?: return
-            decorView.findViewById<View>(BLUR_OVERLAY_ID)?.let(decorView::removeView)
+            val state = synchronized(overlays) { overlays.remove(decorView) }
+            if (state != null) {
+                synchronized(state) {
+                    state.tokens.clear()
+                    decorView.removeView(state.blurView)
+                }
+            } else {
+                decorView.findViewById<View>(BLUR_OVERLAY_ID)?.let(decorView::removeView)
+            }
         } catch (_: Exception) {
         }
     }
@@ -223,24 +258,14 @@ tailrec fun Context.getActivity(): Activity? = when (this) {
 
 fun MaterialAlertDialogBuilder.showBlur(): androidx.appcompat.app.AlertDialog {
     val dialog = this.create()
-    val removeOverlay = WindowBlurUtils.applyWindowBlurWithCleanup(dialog.window, dialog)
-    try {
-        dialog.show()
-    } catch (t: Throwable) {
-        removeOverlay()
-        throw t
-    }
+    WindowBlurUtils.applyWindowBlur(dialog.window)
+    dialog.show()
     return dialog
 }
 
 fun AlertDialog.Builder.showBlur(): AlertDialog {
     val dialog = this.create()
-    val removeOverlay = WindowBlurUtils.applyWindowBlurWithCleanup(dialog.window, dialog)
-    try {
-        dialog.show()
-    } catch (t: Throwable) {
-        removeOverlay()
-        throw t
-    }
+    WindowBlurUtils.applyWindowBlur(dialog.window)
+    dialog.show()
     return dialog
 }

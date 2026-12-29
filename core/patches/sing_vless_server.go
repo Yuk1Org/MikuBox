@@ -39,7 +39,7 @@ type Listener struct {
 	decryption *encryption.ServerInstance
 }
 
-func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, additions ...inbound.Addition) (sl *Listener, err error) {
+func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, additions ...inbound.Addition) (_ *Listener, err error) {
 	if len(additions) == 0 {
 		additions = []inbound.Addition{
 			inbound.WithInName("DEFAULT-VLESS"),
@@ -68,24 +68,16 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			return it.Flow
 		}))
 
-	sl = &Listener{config: config, service: service}
+	listener := &Listener{config: config, service: service}
 	defer func() {
 		if err != nil {
-			_ = sl.Close()
+			_ = listener.Close()
 		}
 	}()
 
-	sl.decryption, err = encryption.NewServer(config.Decryption)
+	listener.decryption, err = encryption.NewServer(config.Decryption)
 	if err != nil {
 		return nil, err
-	}
-	if sl.decryption != nil {
-		decryption := sl.decryption
-		defer func() { // decryption must be closed to avoid the goroutine leak
-			if err != nil {
-				_ = decryption.Close()
-			}
-		}()
 	}
 
 	httpServer := http.Server{
@@ -178,7 +170,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 				http.Error(w, err.Error(), 500)
 				return
 			}
-			sl.HandleConn(conn, tunnel, additions...)
+			listener.HandleConn(conn, tunnel, additions...)
 		})
 		httpServer.Handler = httpMux
 		httpServer.Protocols.SetHTTP1(true)
@@ -188,7 +180,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 		httpServer.Handler = gun.NewServerHandler(gun.ServerOption{
 			ServiceName: config.GrpcServiceName,
 			ConnHandler: func(conn net.Conn) {
-				sl.HandleConn(conn, tunnel, additions...)
+				listener.HandleConn(conn, tunnel, additions...)
 			},
 			HttpHandler: httpServer.Handler,
 		})
@@ -236,7 +228,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 				ScMaxEachPostBytes:   config.XHTTPConfig.ScMaxEachPostBytes,
 			},
 			ConnHandler: func(conn net.Conn) {
-				sl.HandleConn(conn, tunnel, additions...)
+				listener.HandleConn(conn, tunnel, additions...)
 			},
 			HttpHandler: httpServer.Handler,
 		})
@@ -266,7 +258,6 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 		//TCP
 		l, err := lc.Listen(context.Background(), "tcp", addr)
 		if err != nil {
-			_ = sl.Close()
 			return nil, err
 		}
 		if shadowTLSBuilder != nil {
@@ -279,12 +270,11 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			l = realityBuilder.NewListener(l)
 		} else if tlsConfig.GetCertificate != nil {
 			l = tls.NewListener(l, tlsConfig)
-		} else if sl.decryption == nil && !config.AllowInsecure {
+		} else if listener.decryption == nil && !config.AllowInsecure {
 			_ = l.Close()
-			_ = sl.Close()
 			return nil, errors.New("disallow using Vless without any certificates/shadow-tls/res-tls/jls/reality/decryption/allow-insecure config")
 		}
-		sl.listeners = append(sl.listeners, l)
+		listener.listeners = append(listener.listeners, l)
 
 		go func() {
 			if httpServer.Handler != nil {
@@ -294,18 +284,18 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			for {
 				c, err := l.Accept()
 				if err != nil {
-					if sl.closed.Load() {
+					if listener.closed.Load() {
 						break
 					}
 					continue
 				}
 
-				go sl.HandleConn(c, tunnel)
+				go listener.HandleConn(c, tunnel)
 			}
 		}()
 	}
 
-	return sl, nil
+	return listener, nil
 }
 
 func (l *Listener) Close() error {

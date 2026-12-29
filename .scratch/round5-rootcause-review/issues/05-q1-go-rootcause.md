@@ -1,7 +1,7 @@
 # Ticket 05: Q1 Go bridge/overlay root-cause remediation
 
 Type: bug
-Status: resolved
+Status: claimed
 Spec: `.scratch/round5-rootcause-review/spec.md`
 Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q1_go_rootcause_tests.md` (9 findings)
 
@@ -33,7 +33,7 @@ Commit on child branch as `Yuk1Org <admin@yuk1.org>` (author + committer). Do no
 
 ## Comments
 
-### 2026-12-29 — Root-cause remediation complete
+### 2026-12-29 — 前次 Root-cause remediation complete（历史结论，Q1-2/Q1-4 已重开）
 
 - **Q1-1 (connection.go teardown)**: added `core/patches/connection.go` overwriting `tunnel/connection.go` so `handleUDPToLocal`'s defer uses `natTable.CompareAndDelete(key, sender)`. Added vertical test `TestQ1TunnelUDPTeardownPreservesNewNatEntry` and `TestRound5TunnelStaleUDPDialPreservesNewNatEntry/success_teardown_path` (real first UDP dial succeeds, suspend/resume, real second `HandleUDPPacket`, old `handleUDPToLocal` exits via gated `WaitReadFrom`; asserts new sender remains NAT owner). Reverting `connection.go` fails structurally.
 - **Q1-2 (all compiled listeners)**: overlaid every remaining compiled inbound listener with `atomic.Bool` `closed`: `listener/tunnel/{tcp,udp}.go`, `listener/tproxy/{tproxy,udp}.go`, `listener/shadowsocks/{tcp,udp}.go`, `listener/sudoku/server.go`, `listener/snell/server.go`, `listener/sing_vless/server.go`, `listener/sing_vmess/server.go`, `listener/sing_shadowsocks/server.go`, `listener/sing_hysteria2/server.go`, `listener/anytls/server.go`, `listener/trojan/server.go`, `listener/tuic/server.go`, `listener/trusttunnel/server.go`, `listener/shadowquic/server.go`, `listener/hysteria2_realm/server.go`. Also closed bound sockets on post-`Listen` constructor errors in the loops and made `sing_hysteria2` await `service.Start` (removed constructor/Close race). Remaining `closed` bools are mutex-guarded (`hysteria2_realm/session.go`, `inner/udp.go`) or write-only (`sing_tun/server.go`).
@@ -64,7 +64,7 @@ Verification: `go vet` clean; `go test -race -count=10` with overlay/modfile/tag
 
 回退探针通过独立临时 overlay 运行，未改动正式生产文件；主机 9/9 探针、Android 2/2 探针均检出对应回退。原有 Comments 和细化要求均保留。
 
-### 2026-12-29 — 最终验收
+### 2026-12-29 — 前次验收（返工前历史记录）
 
 最终冻结源码的完整 `go test -race -count=10`：**PASS，422.770 s**；62 个顶层测试各 10 次，共 **620 次顶层通过 + 1,660 次子测试通过 = 2,280 次通过，0 失败**。20 次 skip 仅为 `TestQ1DNSResolverShutdownHelper` 和 `TestRound5DNSResolverShutdownNoNilRetPanic/monitor_helper` 的子进程入口保护（每轮各一次），对应子进程由父测试实际执行。
 
@@ -88,6 +88,59 @@ ANDROID_HOME=/opt/homebrew/share/android-commandlinetools ANDROID_SDK_ROOT=/opt/
 
 细化工单指定的显式 `-race -count=1` 也已通过，**49.811 s，62 次顶层 + 166 次子测试 = 228 次通过，2 次 helper 入口 skip，0 失败**，日志 `/tmp/r5rc05-race1-final.jsonl`。
 
+### 2026-12-29 — Q1-2 / Q1-4 构造清理返工认领（待复验）
+
+在干净的 `96524c6f964813b9bf90408385ed8a0e48b4cfad` 上新建 `fix/r5rc-05-constructor-cleanup` 并重新认领 05。此前完成结论由本节暂时撤回：四个构造函数的失败 defer 引用命名返回值，`return nil, err` 会先将其改成 nil，多地址循环的闭包也可能观察该可变引用。将通过正式 overlay 的公开构造入口验证配置错误和后续地址绑定失败，再修正资源所有权并重新验收；此前 eta34 设备记录仅为历史证据，不计作本次设备实测。
+
+### 2026-12-29 — 构造清理与追加 Spec 两项返工
+
+本节在指定干净基线和新分支独立实现；下面均为本次新日志。协调者追加的 Shadowsocks 回退分支、NAT 本地连接所有权一并纳入 05。
+
+**独立 RED：**
+
+- 四个公开 `New` 经正式 overlay 进入 `96524c6`，首轮 32 个场景中 27 个失败，包含四种协议的已占端口、第一地址成功/第二地址失败，以及 AnyTLS padding、VLESS decryption、VMess/Trojan client-auth 错误。生产 defer/监听闭包出现 nil pointer panic；AnyTLS 在对象创建前拒绝 client-auth 缺证书是通过的对照。日志 `/tmp/r5rc05-constructor-baseline-red.jsonl`。
+- `sing_shadowsocks.New` 使用合法大写 `AES-128-GCM`、`Udp=true` 进入 `embedSS.New`；成功对照通过具体返回类型 `*shadowsocks.Listener` 确认回退路径。TCP 已占、UDP 空闲时 UDP 确实先绑定；首地址 TCP 冲突、后续 TCP 冲突、后续 UDP 冲突均发现已获得 socket 关闭次数为 0。日志 `/tmp/r5rc05-ss-nat-baseline-red.jsonl`。
+- 两次成功 `HandleUDPPacket`，A 停在 `WaitReadFrom`，suspend/resume 后 B 成为同源 owner，通过公开 `NatTable.AddForLocalConn` 登记真实 loopback UDPConn。A drain 后 B sender 仍在，但 B socket 实际收包报 `use of closed network connection`；另一份先检查 A 的基线还复现 suspend 未关闭 A 本地 socket。日志分别为 `/tmp/r5rc05-ss-nat-baseline-red.jsonl`、`/tmp/r5rc05-nat-baseline-red.jsonl`。
+
+**修正与资源归属：**
+
+- 四个构造函数使用不再赋值的局部 `listener`，供失败 defer、accept 错误分支、处理 goroutine、WebSocket/gRPC/XHTTP 回调使用；删除错误分支中与 defer 重复的整组清理。已登记 socket 由对象回收，尚未登记的 TCP/UDP socket 在包装失败处分支关闭。VLESS decryption 只由 `Listener.Close` 承担构造失败关闭责任，移除额外 defer；VMess 从 service 创建起即登记构造清理。补测设置 `AlterID=1`，真实启动并等待后台任务退出。VMess 命名结果只保留给默认 `_listener` 发布 defer，公开 `HandleVmess` 验证成功发布、失败清空。
+- Shadowsocks 旧实现使用稳定局部 `sl` 的统一失败 defer，覆盖 UDP 成功/TCP 失败和后续任一地址失败，保留成功语义。
+- NAT 比较 owner 并原子摘除 entry，直接清理摘除 entry 的 socket，取消按 key 重新查找的清理；`Delete` 同样回收摘除 entry。entry 的 mutex/retired 状态协调并发登记：已登记者由摘除者关闭，退休后才完成的登记关闭被拒绝的 socket，同一 remote 替换则关闭旧 socket。已核对生产登记者为忽略 bool 的 TProxy 调用，因此失败登记也须回收。`closeActiveSenders` 按捕获 sender 比较移除，保留替代 owner。
+
+**公开测试与回退证据：**
+
+- 36 个隔离构造场景（四协议 32 项、Shadowsocks 4 项）使用真实 loopback。通道确保首监听已启动，让 Accept 的成功/失败结果或 HTTP 请求在 `New` 返回后才继续；子进程捕获同步/异步 panic，也检查 HTTP 自身恢复的 panic 日志。断言 nil 结果、原始配置错误或同一 `EADDRINUSE` 对象、构造返回时已关闭且立即重绑、原占有者仍能 accept/收包、监听和 VMess service goroutine 回到基线；保留多地址成功生命周期，WebSocket 使用真实升级请求。
+- NAT 同时验证 B 双向 UDP 收发、A suspend 清理、B 普通 reader 退出清理及真实 UDP 重绑；另测公开 Table 删除/比较删除、替换、64 组并发登记/摘除。重复测试发现共用辅助函数仅识别 `udp`，把 `udp4` 误走 TCP；本次 NAT 辅助函数已改为直接 `net.ListenUDP`，后续验收均使用修正版本。
+- 独立临时 overlay 分别只回退 AnyTLS、VLESS、VMess、Trojan、Shadowsocks、`connection.go`、`nat_table.go`，7 项均实际失败；完整生产回退到基线也失败。另 4 项只将闭包引用改回可变返回值、保留稳定清理，仍检出循环/处理回调失败。有效结果 `/tmp/r5rc05-constructor-reverts/results.json`、`/tmp/r5rc05-constructor-reverts/callback-results.json`，共 12 项实验全部检出回退，正式生产文件未为探针回退。
+
+本次边界：NAT 为主机公开接口和真实 loopback socket 复现，没有特权 TProxy 端到端实测；本次未连接 eta34，未重跑 Android stderr/CheckJNI，前文设备数字只属于历史。VLESS 构造补测使用合法且禁用 session ticket 定时维护的配置，唯一关闭责任同时经源码核对，不宣称依赖的分钟级维护循环已实测立即退出。gRPC/XHTTP 引用已核对，协议行为实测为 raw/WebSocket/MKCP。
+
+**冻结源码最终验收（本次）：**
+
+| 验收 | 实际结果 | 新日志 |
+| --- | --- | --- |
+| 定向 `-race -count=10` | PASS，50.407 s，40 次顶层 + 1,000 次子测试 = 1,040 次通过，0 skip/失败 | `/tmp/r5rc05-constructor-targeted-final-race10.jsonl` |
+| `go vet` | 无输出，退出 0 | `/tmp/r5rc05-constructor-vet-final.log` |
+| 完整 `-race -count=1` | PASS，42.518 s，64 次顶层 + 206 次子测试 = 270 次通过，3 次 helper 入口 skip，0 失败 | `/tmp/r5rc05-constructor-full-race1-final.jsonl` |
+| Gradle 三任务 | BUILD SUCCESSFUL，1m 27s，93 tasks（14 executed / 79 up-to-date）；其中正式 bridge race 测试 42.041 s 通过 | `/tmp/r5rc05-constructor-gradle-final.log` |
+| 最终完整 `-race -count=10` | PASS，412.737 s，640 次顶层 + 2,060 次子测试 = 2,700 次通过，30 次 helper 入口 skip，0 失败/data race | `/tmp/r5rc05-constructor-full-race10-final.jsonl` |
+
+30 次 skip 仅是三个子进程入口保护（每轮各一次）：`TestQ1ConstructorCleanupHelper`、`TestQ1DNSResolverShutdownHelper`、`TestRound5DNSResolverShutdownNoNilRetPanic/monitor_helper`，对应子进程由父测试实际执行。最终十轮包含 360 个隔离构造场景、640 组 NAT 并发登记/摘除，构造子进程 goroutine 均回到 `4 → 4`。
+
+Go 1.25.14，Darwin/arm64；Go 命令工作目录 `core/mihomo-bridge`，均使用正式 overlay、modfile 和 `with_gvisor cmfa`：
+
+```sh
+go test -race -count=10 -json -modfile=../../app/build/mihomo-patched.mod -overlay=../../app/build/mihomo-overlay.json -tags 'with_gvisor cmfa' -run '^TestQ1(ConstructorCleanup|NatLocalConnOwnership|TunnelUDPTeardownPreservesNewNatEntry|SiblingListenersCloseRaceAndSocketCleanup)$' ./...
+go vet -modfile=../../app/build/mihomo-patched.mod -overlay=../../app/build/mihomo-overlay.json -tags 'with_gvisor cmfa' ./...
+go test -race -count=1 -json -modfile=../../app/build/mihomo-patched.mod -overlay=../../app/build/mihomo-overlay.json -tags 'with_gvisor cmfa' ./...
+go test -race -count=10 -json -modfile=../../app/build/mihomo-patched.mod -overlay=../../app/build/mihomo-overlay.json -tags 'with_gvisor cmfa' ./...
+```
+
+根目录使用本票指定的 `ANDROID_HOME`、`ANDROID_SDK_ROOT`、`JAVA_HOME`，执行 `./gradlew :app:prepareMihomoOverlay :app:testMihomoBridge :app:assembleDebug --console=plain`。3 个 Debug APK 均实际含各自 ABI 的 `libmihomo.so`，检查记录 `/tmp/r5rc05-constructor-artifacts.json`。11 份源码在每个验收阶段前后均与 `/tmp/r5rc05-constructor-source-manifest.json` 的 SHA-256 一致；子模块固定为 `88dcbf7f1614a67c3b36b848ee3592dfa92ada36` 且无改动。
+
+阶段退出码和精确命令 `/tmp/r5rc05-constructor-verification.json`；汇总 `/tmp/r5rc05-constructor-summary.json`。工单保持 `claimed` 待独立复验。
+
 ## Answer
 
-Q1 九项均已完成实现/测试修正或在本票逐项说明可达边界；最终验收包含主机 race 10 轮、显式单轮、vet、指定 Gradle 三任务、eta34 真实 fd 2/端口/goroutine 检查和 11 项生产回退敏感性验证。改动仅在本票文件所有权范围；无 Kotlin 改动、无子模块改动、无新增依赖。
+本次四构造函数的命名返回值/闭包所有权、Shadowsocks 回退构造清理、NAT 本地连接所有权三类根因均已修正，独立 RED、GREEN、12 项生产回退实验和冻结源码全套主机验收通过。此结论取代前次关于这些路径已完成的结论；05 保持 `claimed` 待协调者独立复验。改动仅为授权 Go overlay、相关 bridge 回归测试和本票；无 Kotlin、子模块、依赖改动，无推送或标签；本次设备与特权 TProxy 实测边界见上文。

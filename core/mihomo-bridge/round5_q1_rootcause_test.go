@@ -202,6 +202,7 @@ func TestQ1TunnelUDPTeardownPreservesNewNatEntry(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("first UDP dial never completed")
 	}
+	defer firstConn.releaseRead()
 	// Wait until handleUDPToLocal has actually parked in WaitReadFrom so that
 	// the later Close -> defer ordering is deterministic.
 	select {
@@ -213,6 +214,11 @@ func TestQ1TunnelUDPTeardownPreservesNewNatEntry(t *testing.T) {
 	if !ok {
 		t.Fatal("first session did not install a NAT entry")
 	}
+	localA := newQ1LocalUDPConn(t)
+	if !tunnel.NatTable().AddForLocalConn(key, "local-A", localA) {
+		t.Fatal("could not register A's local connection")
+	}
+	assertQ1LocalUDPAlive(t, localA)
 
 	// Suspend: closes the active session and deletes key from the NAT table,
 	// but the old handleUDPToLocal goroutine remains parked in WaitReadFrom.
@@ -232,6 +238,7 @@ func TestQ1TunnelUDPTeardownPreservesNewNatEntry(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("second UDP dial never completed after resume")
 	}
+	defer secondConn.releaseRead()
 	deadline := time.Now().Add(2 * time.Second)
 	var senderB constant.PacketSender
 	for {
@@ -245,6 +252,12 @@ func TestQ1TunnelUDPTeardownPreservesNewNatEntry(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+
+	localB := newQ1LocalUDPConn(t)
+	if !tunnel.NatTable().AddForLocalConn(key, "local-B", localB) {
+		t.Fatal("could not register B's local connection")
+	}
+	assertQ1LocalUDPAlive(t, localB)
 
 	// Let the old session A's handleUDPToLocal return from WaitReadFrom. The
 	// deferred teardown must CompareAndDelete and leave sender B in place.
@@ -263,10 +276,69 @@ func TestQ1TunnelUDPTeardownPreservesNewNatEntry(t *testing.T) {
 	if after != senderB {
 		t.Fatalf("NAT entry owner changed after stale teardown: got %T %p want %p", after, after, senderB)
 	}
+	assertQ1LocalUDPAlive(t, localB)
 
 	secondConn.releaseRead()
+	assertQ1LocalUDPClosed(t, localA)
 	_ = secondConn.Close()
+	// Ordinary reader teardown must release B's socket too.
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if err := localB.SetReadDeadline(time.Now()); errors.Is(err, net.ErrClosed) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ordinary UDP teardown leaked B's local socket")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertQ1LocalUDPClosed(t, localB)
 	tunnel.NatTable().Delete(key)
+}
+
+func newQ1LocalUDPConn(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func assertQ1LocalUDPAlive(t *testing.T, c *net.UDPConn) {
+	t.Helper()
+	peer := newQ1LocalUDPConn(t)
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	_ = peer.SetDeadline(time.Now().Add(time.Second))
+	if _, err := peer.WriteToUDP([]byte("to-local"), c.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 32)
+	n, addr, err := c.ReadFromUDP(buf)
+	if err != nil || string(buf[:n]) != "to-local" {
+		t.Fatalf("local UDP socket lost receive capability: %q, %v", buf[:n], err)
+	}
+	if _, err = c.WriteToUDP([]byte("from-local"), addr); err != nil {
+		t.Fatalf("local UDP socket lost send capability: %v", err)
+	}
+	n, _, err = peer.ReadFromUDP(buf)
+	if err != nil || string(buf[:n]) != "from-local" {
+		t.Fatalf("local UDP reply missing: %q, %v", buf[:n], err)
+	}
+	_ = peer.Close()
+}
+
+func assertQ1LocalUDPClosed(t *testing.T, c *net.UDPConn) {
+	t.Helper()
+	if _, err := c.WriteToUDP([]byte("closed"), c.LocalAddr().(*net.UDPAddr)); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("retired NAT local socket remained open: %v", err)
+	}
+	rebound, err := net.ListenUDP("udp4", c.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatalf("retired NAT local UDP socket could not rebind %s: %v", c.LocalAddr(), err)
+	}
+	_ = rebound.Close()
 }
 
 // ---------------------------------------------------------------------------

@@ -72,6 +72,13 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 	}
 
 	service := vmess.NewService[string](h, vmess.ServiceWithDisableHeaderProtection(), vmess.ServiceWithTimeFunc(ntp.Now))
+	listener := &Listener{config: config, service: service}
+	defer func() {
+		if err != nil {
+			_ = listener.Close()
+		}
+	}()
+
 	err = service.UpdateUsers(
 		common.Map(config.Users, func(it LC.VmessUser) string {
 			return it.Username
@@ -90,13 +97,6 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 	if err != nil {
 		return nil, err
 	}
-
-	sl = &Listener{config: config, service: service}
-	defer func() {
-		if err != nil {
-			_ = sl.Close()
-		}
-	}()
 
 	httpServer := http.Server{
 		IdleTimeout: 30 * time.Second,
@@ -212,7 +212,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 				http.Error(w, err.Error(), 500)
 				return
 			}
-			sl.HandleConn(conn, tunnel, additions...)
+			listener.HandleConn(conn, tunnel, additions...)
 		})
 		httpServer.Handler = httpMux
 		httpServer.Protocols.SetHTTP1(true)
@@ -222,7 +222,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 		httpServer.Handler = gun.NewServerHandler(gun.ServerOption{
 			ServiceName: config.GrpcServiceName,
 			ConnHandler: func(conn net.Conn) {
-				sl.HandleConn(conn, tunnel, additions...)
+				listener.HandleConn(conn, tunnel, additions...)
 			},
 			HttpHandler: httpServer.Handler,
 		})
@@ -259,13 +259,11 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			l, err = mkcp.Listen(context.Background(), pc, config.MKCPConfig.Build())
 			if err != nil {
 				_ = pc.Close()
-				_ = sl.Close()
 				return nil, err
 			}
 		} else {
 			l, err = lc.Listen(context.Background(), "tcp", addr)
 			if err != nil {
-				_ = sl.Close()
 				return nil, err
 			}
 		}
@@ -286,12 +284,11 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			mekyaL, mekyaErr := mekya.Listen(context.Background(), l, config.MekyaConfig.Build())
 			if mekyaErr != nil {
 				_ = l.Close()
-				_ = sl.Close()
 				return nil, mekyaErr
 			}
 			l = mekyaL
 		}
-		sl.listeners = append(sl.listeners, l)
+		listener.listeners = append(listener.listeners, l)
 
 		go func() {
 			if httpServer.Handler != nil {
@@ -301,18 +298,18 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
 			for {
 				c, err := l.Accept()
 				if err != nil {
-					if sl.closed.Load() {
+					if listener.closed.Load() {
 						break
 					}
 					continue
 				}
 
-				go sl.HandleConn(c, tunnel)
+				go listener.HandleConn(c, tunnel)
 			}
 		}()
 	}
 
-	return sl, nil
+	return listener, nil
 }
 
 func (l *Listener) Close() error {

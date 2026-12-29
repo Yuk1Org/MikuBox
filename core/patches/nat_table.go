@@ -16,6 +16,8 @@ type entry struct {
 	PacketSender    C.PacketSender
 	LocalUDPConnMap xsync.Map[string, *net.UDPConn]
 	LocalLockMap    xsync.Map[string, *sync.Cond]
+	localMu         sync.Mutex
+	retired         bool
 }
 
 func (t *Table) GetOrCreate(key string, maker func() C.PacketSender) (C.PacketSender, bool) {
@@ -28,19 +30,35 @@ func (t *Table) GetOrCreate(key string, maker func() C.PacketSender) (C.PacketSe
 }
 
 func (t *Table) Delete(key string) {
-	t.mapping.Delete(key)
+	t.delete(key, nil, false)
 }
 
 func (t *Table) CompareAndDelete(key string, sender C.PacketSender) bool {
-	deleted := false
+	return t.delete(key, sender, true)
+}
+
+func (t *Table) delete(key string, sender C.PacketSender, compare bool) bool {
+	var removed *entry
 	t.mapping.Compute(key, func(oldValue *entry, loaded bool) (*entry, xsync.ComputeOp) {
-		if !loaded || oldValue.PacketSender != sender {
+		if !loaded || (compare && oldValue.PacketSender != sender) {
 			return oldValue, xsync.CancelOp
 		}
-		deleted = true
+		removed = oldValue
 		return nil, xsync.DeleteOp
 	})
-	return deleted
+	if removed == nil {
+		return false
+	}
+	// Drain the detached entry itself. A key lookup here could reach a new
+	// session's sockets. Serialize with adds that already loaded this entry.
+	removed.localMu.Lock()
+	removed.retired = true
+	removed.LocalUDPConnMap.Range(func(_ string, conn *net.UDPConn) bool {
+		_ = conn.Close()
+		return true
+	})
+	removed.localMu.Unlock()
+	return true
 }
 
 func (t *Table) GetForLocalConn(lAddr, rAddr string) *net.UDPConn {
@@ -58,7 +76,19 @@ func (t *Table) GetForLocalConn(lAddr, rAddr string) *net.UDPConn {
 func (t *Table) AddForLocalConn(lAddr, rAddr string, conn *net.UDPConn) bool {
 	entry, exist := t.getEntry(lAddr)
 	if !exist {
+		// TProxy transfers the socket here even when the session disappeared
+		// during listenLocalConn; its caller does not otherwise close it.
+		_ = conn.Close()
 		return false
+	}
+	entry.localMu.Lock()
+	defer entry.localMu.Unlock()
+	if entry.retired {
+		_ = conn.Close()
+		return false
+	}
+	if old, loaded := entry.LocalUDPConnMap.Load(rAddr); loaded && old != conn {
+		_ = old.Close()
 	}
 	entry.LocalUDPConnMap.Store(rAddr, conn)
 	return true

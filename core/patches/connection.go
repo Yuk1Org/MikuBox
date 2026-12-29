@@ -169,9 +169,9 @@ func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSen
 	defer func() {
 		sender.Close()
 		_ = pc.Close()
-		closeAllLocalCoon(key)
 		// Only remove the NAT entry if this session still owns it: a newer
 		// session for the same source key may have replaced it after resume.
+		// CompareAndDelete also closes only that detached entry's local sockets.
 		natTable.CompareAndDelete(key, sender)
 	}()
 
@@ -207,16 +207,6 @@ func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSen
 			return
 		}
 	}
-}
-
-func closeAllLocalCoon(lAddr string) {
-	natTable.RangeForLocalConn(lAddr, func(key string, value *net.UDPConn) bool {
-		conn := value
-
-		conn.Close()
-		log.Debugln("Closing TProxy local conn... lAddr=%s rAddr=%s", lAddr, key)
-		return true
-	})
 }
 
 func handleSocket(inbound, outbound net.Conn) {

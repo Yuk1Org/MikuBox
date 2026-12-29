@@ -38,7 +38,7 @@ type Listener struct {
 	padding   atomic.Pointer[padding.PaddingFactory]
 }
 
-func New(config LC.AnyTLSServer, lc C.InboundListenConfig, tunnel C.Tunnel, additions ...inbound.Addition) (sl *Listener, err error) {
+func New(config LC.AnyTLSServer, lc C.InboundListenConfig, tunnel C.Tunnel, additions ...inbound.Addition) (_ *Listener, err error) {
 	if len(additions) == 0 {
 		additions = []inbound.Addition{
 			inbound.WithInName("DEFAULT-ANYTLS"),
@@ -114,27 +114,27 @@ func New(config LC.AnyTLSServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
 		}
 	}
 
-	sl = &Listener{
+	listener := &Listener{
 		config:    config,
 		tlsConfig: tlsConfig,
 		userMap:   make(map[[32]byte]string),
 	}
 	defer func() {
 		if err != nil {
-			_ = sl.Close()
+			_ = listener.Close()
 		}
 	}()
 
 	for user, password := range config.Users {
-		sl.userMap[sha256.Sum256([]byte(password))] = user
+		listener.userMap[sha256.Sum256([]byte(password))] = user
 	}
 
 	if len(config.PaddingScheme) > 0 {
-		if !padding.UpdatePaddingScheme([]byte(config.PaddingScheme), &sl.padding) {
+		if !padding.UpdatePaddingScheme([]byte(config.PaddingScheme), &listener.padding) {
 			return nil, errors.New("incorrect padding scheme format")
 		}
 	} else {
-		padding.UpdatePaddingScheme(padding.DefaultPaddingScheme, &sl.padding)
+		padding.UpdatePaddingScheme(padding.DefaultPaddingScheme, &listener.padding)
 	}
 
 	// Using sing handler can automatically handle UoT
@@ -153,7 +153,6 @@ func New(config LC.AnyTLSServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
 		//TCP
 		l, err := lc.Listen(context.Background(), "tcp", addr)
 		if err != nil {
-			_ = sl.Close()
 			return nil, err
 		}
 		if shadowTLSBuilder != nil {
@@ -166,26 +165,25 @@ func New(config LC.AnyTLSServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
 			l = tls.NewListener(l, tlsConfig)
 		} else if !config.AllowInsecure {
 			_ = l.Close()
-			_ = sl.Close()
 			return nil, errors.New("disallow using AnyTLS without certificates/shadow-tls/res-tls/jls/allow-insecure config")
 		}
-		sl.listeners = append(sl.listeners, l)
+		listener.listeners = append(listener.listeners, l)
 
 		go func() {
 			for {
 				c, err := l.Accept()
 				if err != nil {
-					if sl.closed.Load() {
+					if listener.closed.Load() {
 						break
 					}
 					continue
 				}
-				go sl.HandleConn(c, h)
+				go listener.HandleConn(c, h)
 			}
 		}()
 	}
 
-	return sl, nil
+	return listener, nil
 }
 
 func (l *Listener) Close() error {

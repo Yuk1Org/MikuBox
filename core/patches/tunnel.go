@@ -327,9 +327,11 @@ func closeActiveSenders() {
 		if s, ok := value.(C.PacketSender); ok && s != nil {
 			s.Close()
 		}
-		activeSenders.Delete(key)
+		activeSenders.CompareAndDelete(key, value)
 		if natKey, ok := key.(string); ok {
-			natTable.Delete(natKey)
+			if sender, ok := value.(C.PacketSender); ok {
+				natTable.CompareAndDelete(natKey, sender)
+			}
 		}
 		return true
 	})

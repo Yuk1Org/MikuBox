@@ -14,13 +14,15 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.util.SelectedProfileBannerController
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 
 class SelectedBannerDimSliderDialog @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
+
+    private val spec = UiPrefSpecs.SELECTED_BANNER_DIM
 
     private fun Context.findActivity(): Activity? {
         var ctx = this
@@ -34,32 +36,24 @@ class SelectedBannerDimSliderDialog @JvmOverloads constructor(
     override fun onClick() {
         val activity = context.findActivity() ?: return
 
-        val saved = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_SELECTED_BANNER_DIM,
-            AppConfig.SELECTED_BANNER_DIM_DEFAULT
-        )
-        val current = saved.coerceIn(
-            AppConfig.SELECTED_BANNER_DIM_MIN,
-            AppConfig.SELECTED_BANNER_DIM_MAX
-        )
+        val saved = MmkvManager.decodeSettingsInt(spec.key, spec.default)
+        val current = spec.clamp(saved)
 
         val dialogView = LayoutInflater.from(context)
         .inflate(R.layout.dialog_selected_banner_dim_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_selected_banner_dim)
-        slider.value = ThemeShareManager.snapToStep(
-            current.toFloat(),
-            AppConfig.SELECTED_BANNER_DIM_MIN.toFloat(),
-            AppConfig.SELECTED_BANNER_DIM_MAX.toFloat(),
-            5f
-        )
+        slider.valueFrom = spec.min.toFloat()
+        slider.valueTo = spec.max.toFloat()
+        slider.stepSize = spec.step.toFloat()
+        slider.value = current.toFloat()
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.selected_banner_dim_title)
         .setIcon(RemixR.drawable.rmx_design_contrast_2_line)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            val newDim = slider.value.toInt()
-            MmkvManager.encodeSettings(AppConfig.PREF_SELECTED_BANNER_DIM, newDim)
+            val newDim = spec.clamp(slider.value.toInt())
+            MmkvManager.encodeSettings(spec.key, newDim)
             summary = context.getString(R.string.selected_banner_dim_summary_value, newDim)
             SelectedProfileBannerController.notifyChanged(activity)
         }
@@ -71,10 +65,10 @@ class SelectedBannerDimSliderDialog @JvmOverloads constructor(
         dialog.show()
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val default = AppConfig.SELECTED_BANNER_DIM_DEFAULT
+            val default = spec.default
             slider.value = default.toFloat()
 
-            MmkvManager.encodeSettings(AppConfig.PREF_SELECTED_BANNER_DIM, default)
+            MmkvManager.encodeSettings(spec.key, default)
             summary = context.getString(R.string.selected_banner_dim_summary_value, default)
             SelectedProfileBannerController.notifyChanged(activity)
 
@@ -85,10 +79,7 @@ class SelectedBannerDimSliderDialog @JvmOverloads constructor(
     }
 
     private fun updateSummary() {
-        val d = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_SELECTED_BANNER_DIM,
-            AppConfig.SELECTED_BANNER_DIM_DEFAULT
-        )
+        val d = MmkvManager.decodeSettingsInt(spec.key, spec.default)
         summary = context.getString(R.string.selected_banner_dim_summary_value, d)
     }
 

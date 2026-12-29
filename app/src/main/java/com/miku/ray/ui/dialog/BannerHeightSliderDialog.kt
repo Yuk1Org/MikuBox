@@ -12,7 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 
 class BannerHeightSliderDialog @JvmOverloads constructor(
@@ -20,33 +20,27 @@ class BannerHeightSliderDialog @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
 
+    private val spec = UiPrefSpecs.HOME_BANNER_HEIGHT
+
     override fun onClick() {
-        val saved = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_HOME_BANNER_HEIGHT,
-            AppConfig.HOME_BANNER_HEIGHT_DEFAULT
-        )
-        val current = saved.coerceIn(
-            AppConfig.HOME_BANNER_HEIGHT_MIN,
-            AppConfig.HOME_BANNER_HEIGHT_MAX
-        )
+        val saved = MmkvManager.decodeSettingsInt(spec.key, spec.default)
+        val current = spec.clamp(saved)
 
         val dialogView = LayoutInflater.from(context)
         .inflate(R.layout.dialog_banner_height_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_banner_height)
-        slider.value = ThemeShareManager.snapToStep(
-            current.toFloat(),
-            AppConfig.HOME_BANNER_HEIGHT_MIN.toFloat(),
-            AppConfig.HOME_BANNER_HEIGHT_MAX.toFloat(),
-            5f
-        )
+        slider.valueFrom = spec.min.toFloat()
+        slider.valueTo = spec.max.toFloat()
+        slider.stepSize = spec.step.toFloat()
+        slider.value = current.toFloat()
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.pref_home_banner_height_title)
         .setIcon(RemixR.drawable.rmx_design_ruler_2_line)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            val newHeight = slider.value.toInt()
-            MmkvManager.encodeSettings(AppConfig.PREF_HOME_BANNER_HEIGHT, newHeight)
+            val newHeight = spec.clamp(slider.value.toInt())
+            MmkvManager.encodeSettings(spec.key, newHeight)
             summary = context.getString(
                 R.string.pref_home_banner_height_summary_value, newHeight
             )
@@ -60,10 +54,10 @@ class BannerHeightSliderDialog @JvmOverloads constructor(
         dialog.show()
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val default = AppConfig.HOME_BANNER_HEIGHT_DEFAULT
+            val default = spec.default
             slider.value = default.toFloat()
 
-            MmkvManager.encodeSettings(AppConfig.PREF_HOME_BANNER_HEIGHT, default)
+            MmkvManager.encodeSettings(spec.key, default)
             summary = context.getString(R.string.pref_home_banner_height_summary_value, default)
             SettingsChangeManager.notifyUiCustomizationChanged()
 
@@ -74,10 +68,7 @@ class BannerHeightSliderDialog @JvmOverloads constructor(
     }
 
     private fun updateSummary() {
-        val h = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_HOME_BANNER_HEIGHT,
-            AppConfig.HOME_BANNER_HEIGHT_DEFAULT
-        )
+        val h = MmkvManager.decodeSettingsInt(spec.key, spec.default)
         summary = context.getString(R.string.pref_home_banner_height_summary_value, h)
     }
 

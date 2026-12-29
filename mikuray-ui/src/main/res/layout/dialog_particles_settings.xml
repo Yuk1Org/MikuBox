@@ -24,6 +24,9 @@
             android:id="@+id/slider_frame_delay"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="0"
+            android:valueTo="100"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -39,6 +42,9 @@
             android:id="@+id/slider_line_length"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="20"
+            android:valueTo="200"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -54,6 +60,9 @@
             android:id="@+id/slider_line_thickness"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="0.5"
+            android:valueFrom="1"
+            android:valueTo="10"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -69,6 +78,9 @@
             android:id="@+id/slider_radius_max"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="0.5"
+            android:valueFrom="1"
+            android:valueTo="20"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -84,6 +96,9 @@
             android:id="@+id/slider_radius_min"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="0.5"
+            android:valueFrom="1"
+            android:valueTo="10"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -99,6 +114,9 @@
             android:id="@+id/slider_density"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="5"
+            android:valueFrom="10"
+            android:valueTo="150"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -114,6 +132,9 @@
             android:id="@+id/slider_speed_factor"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="0.1"
+            android:valueFrom="0.1"
+            android:valueTo="3.0"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 

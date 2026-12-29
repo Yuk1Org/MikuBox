@@ -14,12 +14,16 @@ import com.google.android.material.slider.Slider
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 
 class BlurIntensityDialog @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
+
+    private val radiusSpec = UiPrefSpecs.BLUR_RADIUS
+    private val roundsSpec = UiPrefSpecs.BLUR_ROUNDS
 
     private fun Context.findActivity(): Activity? {
         var ctx = this
@@ -31,8 +35,8 @@ class BlurIntensityDialog @JvmOverloads constructor(
     }
 
     override fun onClick() {
-        val originalRadius = MmkvManager.decodeSettingsInt(AppConfig.PREF_BLUR_RADIUS, AppConfig.DEFAULT_BLUR_RADIUS)
-        val originalRounds = MmkvManager.decodeSettingsInt(AppConfig.PREF_BLUR_ROUNDS, AppConfig.DEFAULT_BLUR_ROUNDS)
+        val originalRadius = radiusSpec.clamp(MmkvManager.decodeSettingsInt(radiusSpec.key, radiusSpec.default))
+        val originalRounds = roundsSpec.clamp(MmkvManager.decodeSettingsInt(roundsSpec.key, roundsSpec.default))
 
         val dialogView = LayoutInflater.from(context).inflate(R.layout.dialog_blur_intensity, null)
         val sliderRadius = dialogView.findViewById<Slider>(R.id.slider_blur_radius)
@@ -46,8 +50,15 @@ class BlurIntensityDialog @JvmOverloads constructor(
             roundsWarning.visibility = View.GONE
         }
 
-        sliderRadius.value = originalRadius.toFloat().coerceIn(2f, 100f)
-        sliderRounds.value = originalRounds.toFloat().coerceIn(1f, 15f)
+        sliderRadius.valueFrom = radiusSpec.min.toFloat()
+        sliderRadius.valueTo = radiusSpec.max.toFloat()
+        sliderRadius.stepSize = radiusSpec.step.toFloat()
+        sliderRadius.value = originalRadius.toFloat()
+
+        sliderRounds.valueFrom = roundsSpec.min.toFloat()
+        sliderRounds.valueTo = roundsSpec.max.toFloat()
+        sliderRounds.stepSize = roundsSpec.step.toFloat()
+        sliderRounds.value = originalRounds.toFloat()
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.pref_blur_intensity)
@@ -63,44 +74,44 @@ class BlurIntensityDialog @JvmOverloads constructor(
 
         sliderRadius.addOnChangeListener { _, value, fromUser ->
             if (fromUser) {
-                WindowBlurUtils.updateWindowBlur(dialog.window, value, sliderRounds.value.toInt())
+                WindowBlurUtils.updateWindowBlur(dialog.window, value, roundsSpec.clamp(sliderRounds.value.toInt()))
             }
         }
         if (!isUsingSystemBlur) {
             sliderRounds.addOnChangeListener { _, value, fromUser ->
                 if (fromUser) {
-                    WindowBlurUtils.updateWindowBlur(dialog.window, sliderRadius.value, value.toInt())
+                    WindowBlurUtils.updateWindowBlur(dialog.window, radiusSpec.clamp(sliderRadius.value.toInt()).toFloat(), value.toInt())
                 }
             }
         }
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val radius = sliderRadius.value.toInt()
-            val rounds = sliderRounds.value.toInt()
-            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_RADIUS, radius)
-            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_ROUNDS, rounds)
+            val radius = radiusSpec.clamp(sliderRadius.value.toInt())
+            val rounds = roundsSpec.clamp(sliderRounds.value.toInt())
+            MmkvManager.encodeSettings(radiusSpec.key, radius)
+            MmkvManager.encodeSettings(roundsSpec.key, rounds)
             updateSummary(radius, rounds)
             dialog.dismiss()
         }
 
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             WindowBlurUtils.updateWindowBlur(dialog.window, originalRadius.toFloat(), originalRounds)
-            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_RADIUS, originalRadius)
-            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_ROUNDS, originalRounds)
+            MmkvManager.encodeSettings(radiusSpec.key, originalRadius)
+            MmkvManager.encodeSettings(roundsSpec.key, originalRounds)
             updateSummary(originalRadius, originalRounds)
             dialog.dismiss()
         }
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val defaultRadius = AppConfig.DEFAULT_BLUR_RADIUS
-            val defaultRounds = AppConfig.DEFAULT_BLUR_ROUNDS
+            val defaultRadius = radiusSpec.default
+            val defaultRounds = roundsSpec.default
 
             sliderRadius.value = defaultRadius.toFloat()
             sliderRounds.value = defaultRounds.toFloat()
             WindowBlurUtils.updateWindowBlur(dialog.window, defaultRadius.toFloat(), defaultRounds)
 
-            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_RADIUS, defaultRadius)
-            MmkvManager.encodeSettings(AppConfig.PREF_BLUR_ROUNDS, defaultRounds)
+            MmkvManager.encodeSettings(radiusSpec.key, defaultRadius)
+            MmkvManager.encodeSettings(roundsSpec.key, defaultRounds)
             updateSummary(defaultRadius, defaultRounds)
 
             dialog.dismiss()

@@ -12,7 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 
 class BlurBottomIntensityDialog @JvmOverloads constructor(
@@ -20,28 +20,32 @@ class BlurBottomIntensityDialog @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
 
+    private val radiusSpec = UiPrefSpecs.BLUR_BOTTOM_RADIUS
+    private val alphaSpec = UiPrefSpecs.BLUR_BOTTOM_ALPHA
+
     private fun save(radius: Float, alpha: Int) {
-        MmkvManager.encodeSettings(AppConfig.PREF_BLUR_BOTTOM_RADIUS, radius)
-        MmkvManager.encodeSettings(AppConfig.PREF_BLUR_BOTTOM_ALPHA, alpha)
+        MmkvManager.encodeSettings(radiusSpec.key, radiusSpec.clamp(radius))
+        MmkvManager.encodeSettings(alphaSpec.key, alphaSpec.clamp(alpha))
         SettingsChangeManager.notifyUiCustomizationChanged()
     }
 
     override fun onClick() {
-        val originalRadius = MmkvManager.decodeSettingsFloat(
-            AppConfig.PREF_BLUR_BOTTOM_RADIUS,
-            AppConfig.DEFAULT_BLUR_BOTTOM_RADIUS
-        )
-        val originalAlpha = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_BLUR_BOTTOM_ALPHA,
-            AppConfig.DEFAULT_BLUR_BOTTOM_ALPHA
-        )
+        val originalRadius = MmkvManager.decodeSettingsFloat(radiusSpec.key, radiusSpec.default)
+        val originalAlpha = MmkvManager.decodeSettingsInt(alphaSpec.key, alphaSpec.default)
 
         val dialogView = LayoutInflater.from(context).inflate(R.layout.dialog_blur_bottom_intensity, null)
         val sliderRadius = dialogView.findViewById<Slider>(R.id.slider_blur_bottom_radius)
         val sliderAlpha = dialogView.findViewById<Slider>(R.id.slider_blur_bottom_alpha)
 
-        sliderRadius.value = ThemeShareManager.snapToStep(originalRadius, 0f, 25f, 0.5f)
-        sliderAlpha.value = ThemeShareManager.snapToStep(originalAlpha.toFloat(), 0f, 100f, 1f)
+        sliderRadius.valueFrom = radiusSpec.min
+        sliderRadius.valueTo = radiusSpec.max
+        sliderRadius.stepSize = radiusSpec.step
+        sliderRadius.value = radiusSpec.clamp(originalRadius)
+
+        sliderAlpha.valueFrom = alphaSpec.min.toFloat()
+        sliderAlpha.valueTo = alphaSpec.max.toFloat()
+        sliderAlpha.stepSize = alphaSpec.step.toFloat()
+        sliderAlpha.value = alphaSpec.clamp(originalAlpha).toFloat()
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.pref_blur_bottom_intensity)
@@ -63,24 +67,26 @@ class BlurBottomIntensityDialog @JvmOverloads constructor(
         }
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val radius = sliderRadius.value
-            val alpha = sliderAlpha.value.toInt()
+            val radius = radiusSpec.clamp(sliderRadius.value)
+            val alpha = alphaSpec.clamp(sliderAlpha.value.toInt())
             save(radius, alpha)
             updateSummary(radius, alpha)
             dialog.dismiss()
         }
 
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-            save(originalRadius, originalAlpha)
-            updateSummary(originalRadius, originalAlpha)
+            val restoredRadius = radiusSpec.clamp(originalRadius)
+            val restoredAlpha = alphaSpec.clamp(originalAlpha)
+            save(restoredRadius, restoredAlpha)
+            updateSummary(restoredRadius, restoredAlpha)
             dialog.dismiss()
         }
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val defaultRadius = AppConfig.DEFAULT_BLUR_BOTTOM_RADIUS
-            val defaultAlpha = AppConfig.DEFAULT_BLUR_BOTTOM_ALPHA
+            val defaultRadius = radiusSpec.default
+            val defaultAlpha = alphaSpec.default
 
-            sliderRadius.value = defaultRadius.toFloat()
+            sliderRadius.value = defaultRadius
             sliderAlpha.value = defaultAlpha.toFloat()
             save(defaultRadius, defaultAlpha)
             updateSummary(defaultRadius, defaultAlpha)

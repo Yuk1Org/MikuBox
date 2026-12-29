@@ -5,10 +5,16 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
+import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.preference.EditTextPreference
+import androidx.preference.Preference
+import com.google.android.material.slider.Slider
 import com.miku.ray.AppConfig
 import com.miku.ray.MikuSettings
 import com.miku.ray.R
@@ -18,6 +24,17 @@ import com.miku.ray.handler.MmkvManager
 import com.miku.ray.particlesdrawable.contract.SceneConfiguration
 import com.miku.ray.particlesdrawable.model.Scene
 import com.miku.ray.ui.base.BaseActivity
+import com.miku.ray.ui.dialog.BannerCharacterLayoutDialog
+import com.miku.ray.ui.dialog.BannerHeightSliderDialog
+import com.miku.ray.ui.dialog.BlurBottomIntensityDialog
+import com.miku.ray.ui.dialog.BlurIntensityDialog
+import com.miku.ray.ui.dialog.DpiSliderDialog
+import com.miku.ray.ui.dialog.FontSizeSliderDialog
+import com.miku.ray.ui.dialog.HeaderTopRowPaddingDialog
+import com.miku.ray.ui.dialog.ParticlesSettingsDialog
+import com.miku.ray.ui.dialog.SelectedBannerDimSliderDialog
+import com.miku.ray.ui.dialog.SheetBannerDimSliderDialog
+import com.miku.ray.ui.dialog.SnowflakesSettingsDialog
 import com.miku.ray.ui.preference.activity.HomeSettingsActivity
 import com.miku.ray.ui.weather.WeatherForecastActivity
 import com.miku.ray.ui.weather.WeatherHelper
@@ -26,6 +43,7 @@ import com.miku.ray.util.QrCodeExportDialog
 import com.miku.ray.util.SearchBarChipMode
 import com.miku.ray.util.SensorTextController
 import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.widget.SnowflakesView
 import okhttp3.ConnectionSpec
 import okhttp3.Protocol
@@ -48,6 +66,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -65,7 +84,11 @@ import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
 
-class TestClampedBaseActivity : BaseActivity()
+class TestClampedBaseActivity : BaseActivity() {
+    fun attachForTest(base: Context) = attachBaseContext(base)
+}
+
+class SliderDialogHostActivity : android.app.Activity()
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -120,16 +143,16 @@ class Round5ThemeWeatherTest {
 
     @Test
     fun snapToStepHandlesClampingRoundingFloatDriftAndNonFiniteInputs() {
-        assertEquals(0.55f, ThemeShareManager.snapToStep(0.53f, 0.50f, 1.50f, 0.05f), 0f)
-        assertEquals(1.3f, ThemeShareManager.snapToStep(1.3f, 0.1f, 3.0f, 0.1f), 0f)
-        assertEquals(1.1f, ThemeShareManager.snapToStep(1.05f, 0.5f, 2.0f, 0.1f), 0f)
-        assertEquals(2.5f, ThemeShareManager.snapToStep(2.3f, 0f, 25f, 0.5f), 0f)
-        assertEquals(175f, ThemeShareManager.snapToStep(173f, 150f, 300f, 5f), 0f)
-        assertEquals(0.50f, ThemeShareManager.snapToStep(-5f, 0.50f, 1.50f, 0.05f), 0f)
-        assertEquals(1.50f, ThemeShareManager.snapToStep(99f, 0.50f, 1.50f, 0.05f), 0f)
-        assertEquals(0.50f, ThemeShareManager.snapToStep(Float.NaN, 0.50f, 1.50f, 0.05f), 0f)
-        assertEquals(0.50f, ThemeShareManager.snapToStep(Float.POSITIVE_INFINITY, 0.50f, 1.50f, 0.05f), 0f)
-        assertEquals(0.50f, ThemeShareManager.snapToStep(Float.NEGATIVE_INFINITY, 0.50f, 1.50f, 0.05f), 0f)
+        assertEquals(0.55f, UiPrefSpecs.snapToStep(0.53f, 0.50f, 1.50f, 0.05f), 0f)
+        assertEquals(1.3f, UiPrefSpecs.snapToStep(1.3f, 0.1f, 3.0f, 0.1f), 0f)
+        assertEquals(1.1f, UiPrefSpecs.snapToStep(1.05f, 0.5f, 2.0f, 0.1f), 0f)
+        assertEquals(2.5f, UiPrefSpecs.snapToStep(2.3f, 0f, 25f, 0.5f), 0f)
+        assertEquals(175f, UiPrefSpecs.snapToStep(173f, 150f, 300f, 5f), 0f)
+        assertEquals(0.50f, UiPrefSpecs.snapToStep(-5f, 0.50f, 1.50f, 0.05f), 0f)
+        assertEquals(1.50f, UiPrefSpecs.snapToStep(99f, 0.50f, 1.50f, 0.05f), 0f)
+        assertEquals(0.50f, UiPrefSpecs.snapToStep(Float.NaN, 0.50f, 1.50f, 0.05f), 0f)
+        assertEquals(0.50f, UiPrefSpecs.snapToStep(Float.POSITIVE_INFINITY, 0.50f, 1.50f, 0.05f), 0f)
+        assertEquals(0.50f, UiPrefSpecs.snapToStep(Float.NEGATIVE_INFINITY, 0.50f, 1.50f, 0.05f), 0f)
     }
 
     @Test
@@ -254,9 +277,7 @@ class Round5ThemeWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 1)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 10000f)
         val highFontActivity = TestClampedBaseActivity()
-        val attach = BaseActivity::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-            .apply { isAccessible = true }
-        attach.invoke(highFontActivity, context)
+        highFontActivity.attachForTest(context)
         assertEquals(expectedMinDpi, highFontActivity.baseContext.resources.configuration.densityDpi)
         assertEquals(AppConfig.FONT_SIZE_MAX, highFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
 
@@ -268,7 +289,7 @@ class Round5ThemeWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 99999)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 0.01f)
         val lowFontActivity = TestClampedBaseActivity()
-        attach.invoke(lowFontActivity, context)
+        lowFontActivity.attachForTest(context)
         assertEquals(expectedMaxDpi, lowFontActivity.baseContext.resources.configuration.densityDpi)
         assertEquals(AppConfig.FONT_SIZE_MIN, lowFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
     }
@@ -546,6 +567,550 @@ class Round5ThemeWeatherTest {
         assertFalse("Detached SnowflakesView must not start running", runningField.getBoolean(view))
         assertNull("Detached SnowflakesView must not allocate HandlerThread", threadField.get(view))
         assertTrue("animationGeneration must use AtomicLong", generationField.get(view) is AtomicLong)
+    }
+
+    private fun <T : Preference> openDialogPreference(
+        preferenceFactory: (Context) -> T,
+    ): AlertDialog {
+        val controller = Robolectric.buildActivity(SliderDialogHostActivity::class.java).setup()
+        controller.get().setTheme(R.style.AppThemeBase)
+        val preference = preferenceFactory(controller.get())
+        ShadowDialog.reset()
+        preference.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val dialog = ShadowDialog.getLatestDialog() as? AlertDialog
+        assertNotNull("Expected an AlertDialog to be shown", dialog)
+        return dialog!!
+    }
+
+    private fun collectSliders(view: View): List<Slider> {
+        val result = mutableListOf<Slider>()
+        if (view is Slider) result += view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) result += collectSliders(view.getChildAt(i))
+        }
+        return result
+    }
+
+    private fun renderSliders(sliders: List<Slider>) {
+        sliders.forEach { slider ->
+            slider.measure(
+                View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            slider.layout(0, 0, slider.measuredWidth, slider.measuredHeight)
+            slider.draw(Canvas(Bitmap.createBitmap(720, 120, Bitmap.Config.ARGB_8888)))
+        }
+    }
+
+    private fun clickPositive(dialog: AlertDialog) {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private data class SliderBounds(val min: Float, val max: Float, val step: Float)
+
+    private data class SliderDialogCase(
+        val label: String,
+        val factory: (Context) -> Preference,
+        val bounds: List<SliderBounds>,
+        val persistedKeys: List<String>,
+        val expectedPersisted: List<Float>,
+    )
+
+    private fun floatBounds(spec: UiPrefSpecs.FloatSliderSpec): SliderBounds =
+        SliderBounds(spec.min, spec.max, spec.step)
+
+    private fun intBounds(spec: UiPrefSpecs.IntSliderSpec): SliderBounds =
+        SliderBounds(spec.min.toFloat(), spec.max.toFloat(), spec.step.toFloat())
+
+    private fun assertSlidersMatchSpecs(
+        sliders: List<Slider>,
+        specs: List<SliderBounds>,
+        label: String,
+    ) {
+        assertEquals("$label slider count", specs.size, sliders.size)
+        sliders.forEachIndexed { index, slider ->
+            val spec = specs[index]
+            assertEquals("$label slider[$index] valueFrom", spec.min, slider.valueFrom, 0f)
+            assertEquals("$label slider[$index] valueTo", spec.max, slider.valueTo, 0f)
+            assertEquals("$label slider[$index] stepSize", spec.step, slider.stepSize, 0f)
+            assertTrue(
+                "$label slider[$index] value=${slider.value} out of [${spec.min}, ${spec.max}]",
+                slider.value in spec.min..spec.max,
+            )
+            assertTrue(
+                "$label slider[$index] value=${slider.value} must land on step ${slider.stepSize}",
+                valueLandsOnTick(slider.value, slider.valueFrom, slider.valueTo, slider.stepSize),
+            )
+        }
+        renderSliders(sliders)
+    }
+
+    private fun seedOffStepSliderValues() {
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 1.234f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BLUR_RADIUS, 500)
+        MmkvManager.encodeSettings(AppConfig.PREF_BLUR_ROUNDS, -5)
+        MmkvManager.encodeSettings(AppConfig.PREF_BLUR_BOTTOM_RADIUS, 99.3f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BLUR_BOTTOM_ALPHA, 250)
+        MmkvManager.encodeSettings(AppConfig.PREF_HOME_BANNER_HEIGHT, 173)
+        MmkvManager.encodeSettings(AppConfig.PREF_HEADER_TOP_ROW_PADDING, -57)
+        MmkvManager.encodeSettings(AppConfig.PREF_SHEET_BANNER_DIM, -4)
+        MmkvManager.encodeSettings(AppConfig.PREF_SELECTED_BANNER_DIM, 93)
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 1)
+        MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_SPEED, 99f)
+        MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_COUNT, -5)
+        MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_SIZE, 3.33f)
+        MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_OPACITY, 0.12f)
+        MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_WIND, 9f)
+        MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_LIFE, 99f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_FRAME_DELAY, 10.3f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_LINE_LENGTH, -12f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_LINE_THICKNESS, 8.2f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_RADIUS_MAX, 99f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_RADIUS_MIN, 99f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_DENSITY, 12f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_SPEED_FACTOR, 9.9f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BANNER_CHARACTER_WIDTH, 220.5f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BANNER_CHARACTER_HEIGHT, 999f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BANNER_CHARACTER_MARGIN_TOP, -200.4f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BANNER_CHARACTER_MARGIN_BOTTOM, 14.6f)
+        MmkvManager.encodeSettings(AppConfig.PREF_BANNER_CHARACTER_MARGIN_END, -255.2f)
+    }
+
+    private fun sliderDialogCases(): List<SliderDialogCase> {
+        val systemDpi = Resources.getSystem().displayMetrics.densityDpi
+        val minDpi = (systemDpi * 0.75f).roundToInt().coerceAtLeast(1)
+        return listOf(
+            SliderDialogCase(
+                label = "Dpi",
+                factory = { ctx: Context -> DpiSliderDialog(ctx) as Preference },
+                bounds = listOf(floatBounds(UiPrefSpecs.DPI_PERCENT)),
+                persistedKeys = listOf(AppConfig.PREF_CUSTOM_DPI),
+                // Seed PREF_CUSTOM_DPI=1 -> 75% slider -> minDpi persisted.
+                expectedPersisted = listOf(minDpi.toFloat()),
+            ),
+            SliderDialogCase(
+                label = "FontSize",
+                factory = { ctx: Context -> FontSizeSliderDialog(ctx) as Preference },
+                bounds = listOf(floatBounds(UiPrefSpecs.FONT_SIZE)),
+                persistedKeys = listOf(AppConfig.PREF_APP_FONT_SIZE),
+                // Seed 1.234 snapped to 0.50 + 15 * 0.05.
+                expectedPersisted = listOf(1.25f),
+            ),
+            SliderDialogCase(
+                label = "BlurIntensity",
+                factory = { ctx: Context -> BlurIntensityDialog(ctx) as Preference },
+                bounds = listOf(intBounds(UiPrefSpecs.BLUR_RADIUS), intBounds(UiPrefSpecs.BLUR_ROUNDS)),
+                persistedKeys = listOf(AppConfig.PREF_BLUR_RADIUS, AppConfig.PREF_BLUR_ROUNDS),
+                expectedPersisted = listOf(100f, 1f),
+            ),
+            SliderDialogCase(
+                label = "BlurBottomIntensity",
+                factory = { ctx: Context -> BlurBottomIntensityDialog(ctx) as Preference },
+                bounds = listOf(
+                    floatBounds(UiPrefSpecs.BLUR_BOTTOM_RADIUS),
+                    intBounds(UiPrefSpecs.BLUR_BOTTOM_ALPHA),
+                ),
+                persistedKeys = listOf(AppConfig.PREF_BLUR_BOTTOM_RADIUS, AppConfig.PREF_BLUR_BOTTOM_ALPHA),
+                // Seed radius 99.3 clamped to max 25 (and sits on the 0.5 tick); alpha 250 -> 100.
+                expectedPersisted = listOf(25f, 100f),
+            ),
+            SliderDialogCase(
+                label = "BannerCharacterLayout",
+                factory = { ctx: Context -> BannerCharacterLayoutDialog(ctx) as Preference },
+                bounds = listOf(
+                    floatBounds(UiPrefSpecs.BANNER_CHARACTER_WIDTH),
+                    floatBounds(UiPrefSpecs.BANNER_CHARACTER_HEIGHT),
+                    floatBounds(UiPrefSpecs.BANNER_CHARACTER_MARGIN_TOP),
+                    floatBounds(UiPrefSpecs.BANNER_CHARACTER_MARGIN_BOTTOM),
+                    floatBounds(UiPrefSpecs.BANNER_CHARACTER_MARGIN_END),
+                ),
+                persistedKeys = listOf(
+                    AppConfig.PREF_BANNER_CHARACTER_WIDTH,
+                    AppConfig.PREF_BANNER_CHARACTER_HEIGHT,
+                    AppConfig.PREF_BANNER_CHARACTER_MARGIN_TOP,
+                    AppConfig.PREF_BANNER_CHARACTER_MARGIN_BOTTOM,
+                    AppConfig.PREF_BANNER_CHARACTER_MARGIN_END,
+                ),
+                // 220.5 -> 221, 999 -> 400, -200.4 -> -150, 14.6 -> 15, -255.2 -> -250.
+                expectedPersisted = listOf(221f, 400f, -150f, 15f, -250f),
+            ),
+            SliderDialogCase(
+                label = "BannerHeight",
+                factory = { ctx: Context -> BannerHeightSliderDialog(ctx) as Preference },
+                bounds = listOf(intBounds(UiPrefSpecs.HOME_BANNER_HEIGHT)),
+                persistedKeys = listOf(AppConfig.PREF_HOME_BANNER_HEIGHT),
+                // 173 on 5 step from 150 -> 175.
+                expectedPersisted = listOf(175f),
+            ),
+            SliderDialogCase(
+                label = "HeaderTopRowPadding",
+                factory = { ctx: Context -> HeaderTopRowPaddingDialog(ctx) as Preference },
+                bounds = listOf(intBounds(UiPrefSpecs.HEADER_TOP_ROW_PADDING)),
+                persistedKeys = listOf(AppConfig.PREF_HEADER_TOP_ROW_PADDING),
+                expectedPersisted = listOf(0f),
+            ),
+            SliderDialogCase(
+                label = "SelectedBannerDim",
+                factory = { ctx: Context -> SelectedBannerDimSliderDialog(ctx) as Preference },
+                bounds = listOf(intBounds(UiPrefSpecs.SELECTED_BANNER_DIM)),
+                persistedKeys = listOf(AppConfig.PREF_SELECTED_BANNER_DIM),
+                // 93 clamped/snapped to max tick 90.
+                expectedPersisted = listOf(90f),
+            ),
+            SliderDialogCase(
+                label = "SheetBannerDim",
+                factory = { ctx: Context -> SheetBannerDimSliderDialog(ctx) as Preference },
+                bounds = listOf(intBounds(UiPrefSpecs.SHEET_BANNER_DIM)),
+                persistedKeys = listOf(AppConfig.PREF_SHEET_BANNER_DIM),
+                expectedPersisted = listOf(0f),
+            ),
+            SliderDialogCase(
+                label = "Particles",
+                factory = { ctx: Context -> ParticlesSettingsDialog(ctx) as Preference },
+                bounds = listOf(
+                    floatBounds(UiPrefSpecs.PARTICLES_FRAME_DELAY),
+                    floatBounds(UiPrefSpecs.PARTICLES_LINE_LENGTH),
+                    floatBounds(UiPrefSpecs.PARTICLES_LINE_THICKNESS),
+                    floatBounds(UiPrefSpecs.PARTICLES_RADIUS_MAX),
+                    floatBounds(UiPrefSpecs.PARTICLES_RADIUS_MIN),
+                    floatBounds(UiPrefSpecs.PARTICLES_DENSITY),
+                    floatBounds(UiPrefSpecs.PARTICLES_SPEED_FACTOR),
+                ),
+                persistedKeys = listOf(
+                    AppConfig.PREF_PARTICLES_FRAME_DELAY,
+                    AppConfig.PREF_PARTICLES_LINE_LENGTH,
+                    AppConfig.PREF_PARTICLES_LINE_THICKNESS,
+                    AppConfig.PREF_PARTICLES_RADIUS_MAX,
+                    AppConfig.PREF_PARTICLES_RADIUS_MIN,
+                    AppConfig.PREF_PARTICLES_DENSITY,
+                    AppConfig.PREF_PARTICLES_SPEED_FACTOR,
+                ),
+                // 10.3 -> 10, -12 -> 20, 8.2 -> 8, 99 -> 20, 99 -> 10, 12 -> 10, 9.9 -> 3.
+                expectedPersisted = listOf(10f, 20f, 8f, 20f, 10f, 10f, 3f),
+            ),
+            SliderDialogCase(
+                label = "Snowflakes",
+                factory = { ctx: Context -> SnowflakesSettingsDialog(ctx) as Preference },
+                bounds = listOf(
+                    floatBounds(UiPrefSpecs.SNOWFLAKES_SPEED),
+                    intBounds(UiPrefSpecs.SNOWFLAKES_COUNT),
+                    floatBounds(UiPrefSpecs.SNOWFLAKES_SIZE),
+                    floatBounds(UiPrefSpecs.SNOWFLAKES_OPACITY),
+                    floatBounds(UiPrefSpecs.SNOWFLAKES_LIFE),
+                    floatBounds(UiPrefSpecs.SNOWFLAKES_WIND),
+                ),
+                persistedKeys = listOf(
+                    AppConfig.PREF_SNOWFLAKES_SPEED,
+                    AppConfig.PREF_SNOWFLAKES_COUNT,
+                    AppConfig.PREF_SNOWFLAKES_SIZE,
+                    AppConfig.PREF_SNOWFLAKES_OPACITY,
+                    AppConfig.PREF_SNOWFLAKES_LIFE,
+                    AppConfig.PREF_SNOWFLAKES_WIND,
+                ),
+                // 99 -> 3, -5 -> 10, 3.33 -> 2.0, 0.12 -> 0.10, 99 -> 30, 9 -> 3.
+                expectedPersisted = listOf(3f, 10f, 2f, 0.10f, 30f, 3f),
+            ),
+        )
+    }
+
+    private fun readPersistedValue(key: String): Float = when {
+        key == AppConfig.PREF_CUSTOM_DPI || UiPrefSpecs.intSpec(key) != null ->
+            MmkvManager.decodeSettingsInt(key, Int.MIN_VALUE).toFloat()
+        else -> MmkvManager.decodeSettingsFloat(key, Float.NaN)
+    }
+
+    private fun openAllSliderDialogsAndAssertNoCrash(assertPersisted: Boolean) {
+        val entries = sliderDialogCases()
+        entries.forEach { case ->
+            val dialog = openDialogPreference(case.factory)
+            val sliders = collectSliders(dialog.window!!.decorView)
+            assertSlidersMatchSpecs(sliders, case.bounds, case.label)
+            if (assertPersisted) {
+                clickPositive(dialog)
+                assertEquals("${case.label} persisted slider count", case.bounds.size, case.persistedKeys.size)
+                assertEquals("${case.label} expected count", case.bounds.size, case.expectedPersisted.size)
+                case.persistedKeys.forEachIndexed { index, key ->
+                    val actual = readPersistedValue(key)
+                    assertEquals(
+                        "${case.label} persisted $key must equal snapped seed tick",
+                        case.expectedPersisted[index],
+                        actual,
+                        0f,
+                    )
+                }
+            }
+            dialog.dismiss()
+        }
+    }
+
+    private fun scenarioAllSliderDialogs() {
+        seedOffStepSliderValues()
+        openAllSliderDialogsAndAssertNoCrash(assertPersisted = true)
+        val font = MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, Float.NaN)
+        val height = MmkvManager.decodeSettingsInt(AppConfig.PREF_HOME_BANNER_HEIGHT, -1)
+        assertTrue(
+            "Font scale must be stored on tick",
+            valueLandsOnTick(font, UiPrefSpecs.FONT_SIZE.min, UiPrefSpecs.FONT_SIZE.max, UiPrefSpecs.FONT_SIZE.step),
+        )
+        assertTrue(
+            "Banner height must be stored on tick",
+            valueLandsOnTick(
+                height.toFloat(),
+                UiPrefSpecs.HOME_BANNER_HEIGHT.min.toFloat(),
+                UiPrefSpecs.HOME_BANNER_HEIGHT.max.toFloat(),
+                UiPrefSpecs.HOME_BANNER_HEIGHT.step.toFloat(),
+            ),
+        )
+    }
+
+    private fun scenarioParticlesRadiusNormalization() {
+        // Seed a normal, on-tick inverted pair (radiusMin=10 > radiusMax=4). Both values are
+        // valid slider ticks, so the dialog must preserve them on open and normalize on save
+        // through normalizeParticleRadii rather than clamping either value away.
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_RADIUS_MIN, 10f)
+        MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_RADIUS_MAX, 4f)
+        val dialog = openDialogPreference { ctx: Context -> ParticlesSettingsDialog(ctx) }
+        val sliders = collectSliders(dialog.window!!.decorView)
+        val radiusMinSlider = dialog.window!!.decorView.findViewById<Slider>(R.id.slider_radius_min)
+        val radiusMaxSlider = dialog.window!!.decorView.findViewById<Slider>(R.id.slider_radius_max)
+        assertEquals("Opened radiusMin slider must preserve seeded tick 10", 10f, radiusMinSlider.value, 0f)
+        assertEquals("Opened radiusMax slider must preserve seeded tick 4", 4f, radiusMaxSlider.value, 0f)
+        assertTrue(
+            "Seeded sliders must start inverted so save-time normalization is exercised",
+            radiusMinSlider.value > radiusMaxSlider.value,
+        )
+        renderSliders(sliders)
+        clickPositive(dialog)
+        dialog.dismiss()
+        val savedMin = MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_RADIUS_MIN, Float.NaN)
+        val savedMax = MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_RADIUS_MAX, Float.NaN)
+        assertTrue("Saved radiusMin=$savedMin must be <= radiusMax=$savedMax", savedMin <= savedMax)
+        assertEquals("Inverted radiusMin must normalize down to radiusMax", 4f, savedMin, 0f)
+        assertEquals("Inverted radiusMax must be kept", 4f, savedMax, 0f)
+        // Now force the sliders into an inverted state (min 10 > max 4) and save.
+        val secondDialog = openDialogPreference { ctx: Context -> ParticlesSettingsDialog(ctx) }
+        val minSlider = secondDialog.window!!.decorView.findViewById<Slider>(R.id.slider_radius_min)
+        val maxSlider = secondDialog.window!!.decorView.findViewById<Slider>(R.id.slider_radius_max)
+        minSlider.value = 10f
+        maxSlider.value = 4f
+        clickPositive(secondDialog)
+        secondDialog.dismiss()
+        val invertedMin = MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_RADIUS_MIN, Float.NaN)
+        val invertedMax = MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_RADIUS_MAX, Float.NaN)
+        assertTrue("Saved min=$invertedMin must be <= max=$invertedMax", invertedMin <= invertedMax)
+        assertEquals(4f, invertedMax, 0f)
+        assertEquals(4f, invertedMin, 0f)
+    }
+
+    private fun scenarioBaseActivityAndDpiSpecs() {
+        val systemDpi = Resources.getSystem().displayMetrics.densityDpi
+        val expectedMin = (systemDpi * 0.75f).roundToInt().coerceAtLeast(1)
+        val expectedMax = (systemDpi * 1.25f).roundToInt().coerceAtLeast(expectedMin)
+        assertEquals(expectedMin, UiPrefSpecs.clampCustomDpi(1, systemDpi))
+        assertEquals(expectedMax, UiPrefSpecs.clampCustomDpi(99999, systemDpi))
+        assertEquals(0, UiPrefSpecs.clampCustomDpi(-5, systemDpi))
+        assertEquals(UiPrefSpecs.FALLBACK_CUSTOM_DPI_MIN, UiPrefSpecs.clampCustomDpi(1, 0))
+        assertEquals(UiPrefSpecs.FONT_SIZE.max, UiPrefSpecs.clampFontScale(10000f), 0.0001f)
+        assertEquals(UiPrefSpecs.FONT_SIZE.min, UiPrefSpecs.clampFontScale(0.01f), 0.0001f)
+        assertEquals(UiPrefSpecs.FONT_SIZE.default, UiPrefSpecs.clampFontScale(Float.NaN), 0.0001f)
+        assertEquals(UiPrefSpecs.FONT_SIZE.default, UiPrefSpecs.clampFontScale(Float.POSITIVE_INFINITY), 0.0001f)
+        assertEquals(UiPrefSpecs.DPI_PERCENT.min, UiPrefSpecs.customDpiToPercent(1, systemDpi), 0f)
+        assertEquals(UiPrefSpecs.DPI_PERCENT.default, UiPrefSpecs.customDpiToPercent(0, 0), 0f)
+        assertEquals(0, UiPrefSpecs.percentToCustomDpi(100f, 0))
+        assertTrue(
+            UiPrefSpecs.percentToCustomDpi(125f, 0) in
+                UiPrefSpecs.FALLBACK_CUSTOM_DPI_MIN..UiPrefSpecs.FALLBACK_CUSTOM_DPI_MAX
+        )
+        // Real BaseActivity.attachBaseContext/applyOverrideConfiguration path with extreme
+        // stored values: the applied Configuration must carry the clamped/snapped DPI and font.
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 1)
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 10000f)
+        val highFontActivity = TestClampedBaseActivity()
+        highFontActivity.attachForTest(context)
+        assertEquals(expectedMin, highFontActivity.baseContext.resources.configuration.densityDpi)
+        assertEquals(
+            UiPrefSpecs.FONT_SIZE.max,
+            highFontActivity.baseContext.resources.configuration.fontScale,
+            0.0001f,
+        )
+        val highOverride = Configuration()
+        highFontActivity.applyOverrideConfiguration(highOverride)
+        assertEquals(expectedMin, highOverride.densityDpi)
+        assertEquals(UiPrefSpecs.FONT_SIZE.max, highOverride.fontScale, 0.0001f)
+
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 99999)
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 0.01f)
+        val lowFontActivity = TestClampedBaseActivity()
+        lowFontActivity.attachForTest(context)
+        assertEquals(expectedMax, lowFontActivity.baseContext.resources.configuration.densityDpi)
+        assertEquals(
+            UiPrefSpecs.FONT_SIZE.min,
+            lowFontActivity.baseContext.resources.configuration.fontScale,
+            0.0001f,
+        )
+        val lowOverride = Configuration()
+        lowFontActivity.applyOverrideConfiguration(lowOverride)
+        assertEquals(expectedMax, lowOverride.densityDpi)
+        assertEquals(UiPrefSpecs.FONT_SIZE.min, lowOverride.fontScale, 0.0001f)
+
+        // Off-step font scale must land on the spec tick before being written into the Configuration.
+        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 0)
+        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 1.234f)
+        val offStepFontActivity = TestClampedBaseActivity()
+        offStepFontActivity.attachForTest(context)
+        assertEquals(1.25f, offStepFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
+
+        val controller = Robolectric.buildActivity(TestClampedBaseActivity::class.java).setup()
+        controller.pause().stop().destroy()
+    }
+
+    private fun scenarioSnowflakesLifeRange() {
+        val view = SnowflakesView(context)
+        view.configure(
+            speed = UiPrefSpecs.SNOWFLAKES_SPEED.min,
+            count = UiPrefSpecs.SNOWFLAKES_COUNT.min,
+            size = UiPrefSpecs.SNOWFLAKES_SIZE.min,
+            opacity = UiPrefSpecs.SNOWFLAKES_OPACITY.min,
+            wind = UiPrefSpecs.SNOWFLAKES_WIND.min,
+            life = UiPrefSpecs.SNOWFLAKES_LIFE.max,
+        )
+        assertEquals(UiPrefSpecs.SNOWFLAKES_LIFE.max, view.currentLifeMultiplier(), 0f)
+        view.configure(
+            speed = 999f,
+            count = 999,
+            size = 999f,
+            opacity = 999f,
+            wind = 999f,
+            life = 999f,
+        )
+        assertEquals(UiPrefSpecs.SNOWFLAKES_LIFE.max, view.currentLifeMultiplier(), 0f)
+    }
+
+    private fun scenarioThemeImportSharedSpecs() {
+        val systemDpi = Resources.getSystem().displayMetrics.densityDpi
+        val expectedMaxDpi = (systemDpi * 1.25f).roundToInt().coerceAtLeast(
+            (systemDpi * 0.75f).roundToInt().coerceAtLeast(1)
+        )
+        val settings = JSONObject().apply {
+            // Every slider-backed key carries a crafted off-step and/or out-of-range value.
+            put(AppConfig.PREF_CUSTOM_DPI, JSONObject().put("type", "int").put("value", 99999))
+            put(AppConfig.PREF_BLUR_RADIUS, JSONObject().put("type", "int").put("value", 500))
+            put(AppConfig.PREF_BLUR_ROUNDS, JSONObject().put("type", "int").put("value", -5))
+            put(AppConfig.PREF_BLUR_BOTTOM_RADIUS, JSONObject().put("type", "float").put("value", 99.3))
+            put(AppConfig.PREF_BLUR_BOTTOM_ALPHA, JSONObject().put("type", "int").put("value", 250))
+            put(AppConfig.PREF_HOME_BANNER_HEIGHT, JSONObject().put("type", "int").put("value", 173))
+            put(AppConfig.PREF_HEADER_TOP_ROW_PADDING, JSONObject().put("type", "int").put("value", -57))
+            put(AppConfig.PREF_SHEET_BANNER_DIM, JSONObject().put("type", "int").put("value", 53))
+            put(AppConfig.PREF_SELECTED_BANNER_DIM, JSONObject().put("type", "int").put("value", 93))
+            put(AppConfig.PREF_SNOWFLAKES_SPEED, JSONObject().put("type", "float").put("value", 99.0))
+            put(AppConfig.PREF_SNOWFLAKES_COUNT, JSONObject().put("type", "int").put("value", 500))
+            put(AppConfig.PREF_SNOWFLAKES_SIZE, JSONObject().put("type", "float").put("value", 3.33))
+            put(AppConfig.PREF_SNOWFLAKES_OPACITY, JSONObject().put("type", "float").put("value", 0.12))
+            put(AppConfig.PREF_SNOWFLAKES_WIND, JSONObject().put("type", "float").put("value", 9.0))
+            put(AppConfig.PREF_SNOWFLAKES_LIFE, JSONObject().put("type", "float").put("value", 99.0))
+            put(AppConfig.PREF_PARTICLES_FRAME_DELAY, JSONObject().put("type", "float").put("value", 14.6))
+            put(AppConfig.PREF_PARTICLES_LINE_LENGTH, JSONObject().put("type", "float").put("value", -12.0))
+            put(AppConfig.PREF_PARTICLES_LINE_THICKNESS, JSONObject().put("type", "float").put("value", 8.2))
+            put(AppConfig.PREF_PARTICLES_RADIUS_MAX, JSONObject().put("type", "float").put("value", 4.2))
+            put(AppConfig.PREF_PARTICLES_RADIUS_MIN, JSONObject().put("type", "float").put("value", 7.3))
+            put(AppConfig.PREF_PARTICLES_DENSITY, JSONObject().put("type", "float").put("value", 12.0))
+            put(AppConfig.PREF_PARTICLES_SPEED_FACTOR, JSONObject().put("type", "float").put("value", 9.9))
+            put(AppConfig.PREF_APP_FONT_SIZE, JSONObject().put("type", "float").put("value", 1.234))
+            put(AppConfig.PREF_BANNER_CHARACTER_WIDTH, JSONObject().put("type", "float").put("value", 220.5))
+            put(AppConfig.PREF_BANNER_CHARACTER_HEIGHT, JSONObject().put("type", "float").put("value", 999.0))
+            put(AppConfig.PREF_BANNER_CHARACTER_MARGIN_TOP, JSONObject().put("type", "float").put("value", -200.4))
+            put(AppConfig.PREF_BANNER_CHARACTER_MARGIN_BOTTOM, JSONObject().put("type", "float").put("value", 14.6))
+            put(AppConfig.PREF_BANNER_CHARACTER_MARGIN_END, JSONObject().put("type", "float").put("value", -255.2))
+        }
+        val doc = JSONObject()
+            .put("format", "mikuray-ui-theme")
+            .put("version", 1)
+            .put("settings", settings)
+            .put("assets", JSONArray())
+        assertTrue(
+            ThemeShareManager.importFrom(context, registerTheme("shared-specs-offstep.mikutheme", doc)) is
+                ThemeShareManager.ImportResult.Success
+        )
+        assertEquals(
+            "Imported custom DPI must clamp to the UiPrefSpecs upper bound",
+            expectedMaxDpi,
+            MmkvManager.decodeSettingsInt(AppConfig.PREF_CUSTOM_DPI, Int.MIN_VALUE),
+        )
+        UiPrefSpecs.INT_SLIDER_SPECS.forEach { spec ->
+            val actual = MmkvManager.decodeSettingsInt(spec.key, Int.MIN_VALUE)
+            assertTrue(
+                "Imported int slider ${spec.key}=$actual must lie in [${spec.min}, ${spec.max}]",
+                actual in spec.min..spec.max,
+            )
+            assertTrue(
+                "Imported int slider ${spec.key}=$actual must land on tick ${spec.step}",
+                valueLandsOnTick(
+                    actual.toFloat(),
+                    spec.min.toFloat(),
+                    spec.max.toFloat(),
+                    spec.step.toFloat(),
+                ),
+            )
+            assertEquals(
+                "Imported int slider ${spec.key} must equal the UiPrefSpecs snapped tick",
+                spec.clamp(actual),
+                actual,
+            )
+        }
+        UiPrefSpecs.FLOAT_SLIDER_SPECS.forEach { spec ->
+            // PREF_CUSTOM_DPI is stored as an integer percentage-derived DPI, covered above.
+            if (spec.key == AppConfig.PREF_CUSTOM_DPI) return@forEach
+            val actual = MmkvManager.decodeSettingsFloat(spec.key, Float.NaN)
+            assertFalse("Imported float slider ${spec.key} must be finite", actual.isNaN())
+            assertTrue(
+                "Imported float slider ${spec.key}=$actual must lie in [${spec.min}, ${spec.max}]",
+                actual in spec.min..spec.max,
+            )
+            assertTrue(
+                "Imported float slider ${spec.key}=$actual must land on tick ${spec.step}",
+                valueLandsOnTick(actual, spec.min, spec.max, spec.step),
+            )
+            assertEquals(
+                "Imported float slider ${spec.key} must equal the UiPrefSpecs snapped tick",
+                spec.clamp(actual),
+                actual,
+                0f,
+            )
+        }
+        // Exact snapped values for the strongest off-step / out-of-range seeds.
+        assertEquals(0.10f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_OPACITY, -1f), 0f)
+        assertEquals(15f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_FRAME_DELAY, -1f), 0f)
+        assertEquals(15f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_BANNER_CHARACTER_MARGIN_BOTTOM, -1f), 0f)
+        assertEquals(10f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_DENSITY, -1f), 0f)
+        assertEquals(1.25f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, -1f), 0f)
+        // Particle radii stay ordered after normalization.
+        val radiusMin = MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_RADIUS_MIN, Float.NaN)
+        val radiusMax = MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_RADIUS_MAX, Float.NaN)
+        assertTrue("Imported radiusMin=$radiusMin must be <= radiusMax=$radiusMax", radiusMin <= radiusMax)
+        assertEquals(4f, radiusMin, 0f)
+        assertEquals(4f, radiusMax, 0f)
+    }
+
+    @Test
+    fun sliderDialogScenariosPassAgainstSharedSpecs() {
+        val scenarios = listOf<Pair<String, () -> Unit>>(
+            "all slider dialogs inflate off-step values and persist on tick" to ::scenarioAllSliderDialogs,
+            "particles dialog normalizes inverted radius bounds on save" to ::scenarioParticlesRadiusNormalization,
+            "base activity clamps custom dpi and font scale safely" to ::scenarioBaseActivityAndDpiSpecs,
+            "snowflakes configure accepts full life range" to ::scenarioSnowflakesLifeRange,
+            "theme import sanitizes slider values through shared specs" to ::scenarioThemeImportSharedSpecs,
+        )
+        scenarios.forEach { (name, scenario) ->
+            UiFeedbackShadowMmkv.reset()
+            ShadowDialog.reset()
+            try {
+                scenario()
+            } catch (t: Throwable) {
+                throw AssertionError("Scenario failed: $name", t)
+            }
+        }
     }
 
     @Test

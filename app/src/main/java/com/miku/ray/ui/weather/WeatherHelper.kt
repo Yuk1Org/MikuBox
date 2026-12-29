@@ -429,7 +429,20 @@ object WeatherHelper {
             !proxyPassword.isNullOrBlank()
         ) {
             Credentials.basic(proxyUsername, proxyPassword, Charsets.UTF_8).also { auth ->
-                builder.proxyAuthenticator(ProxyAuthenticator.basic(auth))
+                val challengeAuthenticator = ProxyAuthenticator.basic(auth)
+                builder.proxyAuthenticator { route, response ->
+                    // OkHttp asks the proxy authenticator with a synthetic
+                    // "Preemptive Authenticate" 407 before sending the first CONNECT.
+                    // Skip that synthetic probe so credentials are only sent after a
+                    // real proxy 407 challenge and ProxyAuthenticator's CONNECT 407
+                    // handling is actually exercised.
+                    val challenge = response.header("Proxy-Authenticate")
+                    if (challenge.equals("OkHttp-Preemptive", ignoreCase = true)) {
+                        null
+                    } else {
+                        challengeAuthenticator.authenticate(route, response)
+                    }
+                }
             }
         } else {
             null

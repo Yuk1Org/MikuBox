@@ -38,10 +38,13 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.AfterClass
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -93,6 +96,53 @@ class TestClampedBaseActivity : BaseActivity()
 class Round5ThemeWeatherTest {
     private lateinit var context: Application
     private var previousSettingsImpl: MikuSettings.Impl? = null
+
+    companion object {
+        private const val TEST_TRUSTSTORE_PASSWORD = "changeit"
+        private var previousTrustStore: String? = null
+        private var previousTrustStorePassword: String? = null
+        private var previousTrustStoreType: String? = null
+        private var testTrustStoreFile: File? = null
+        private var trustStoreInstalled = false
+
+        /** TLS context whose certificate is trusted by WeatherHelper's default client. */
+        @JvmStatic
+        lateinit var sharedTls: Pair<SSLContext, X509TrustManager>
+
+        @JvmStatic
+        @BeforeClass
+        fun installDefaultTestTrustStore() {
+            val file = File.createTempFile("mikubox-weather-trust-", ".p12")
+            file.delete()
+            sharedTls = createTestTlsPairIn(file, "weather-default")
+            previousTrustStore = System.getProperty("javax.net.ssl.trustStore")
+            previousTrustStorePassword = System.getProperty("javax.net.ssl.trustStorePassword")
+            previousTrustStoreType = System.getProperty("javax.net.ssl.trustStoreType")
+            System.setProperty("javax.net.ssl.trustStore", file.absolutePath)
+            System.setProperty("javax.net.ssl.trustStorePassword", TEST_TRUSTSTORE_PASSWORD)
+            System.setProperty("javax.net.ssl.trustStoreType", "PKCS12")
+            testTrustStoreFile = file
+            trustStoreInstalled = true
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun restoreDefaultTestTrustStore() {
+            if (!trustStoreInstalled) return
+            restoreOrClearProperty("javax.net.ssl.trustStore", previousTrustStore)
+            restoreOrClearProperty("javax.net.ssl.trustStorePassword", previousTrustStorePassword)
+            restoreOrClearProperty("javax.net.ssl.trustStoreType", previousTrustStoreType)
+            testTrustStoreFile?.delete()
+            trustStoreInstalled = false
+        }
+
+        private fun restoreOrClearProperty(name: String, previous: String?) {
+            if (previous == null) System.clearProperty(name) else System.setProperty(name, previous)
+        }
+    }
+
+    private fun allocateLoopbackPort(): Int =
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
 
     @Before
     fun setUp() {
@@ -442,36 +492,53 @@ class Round5ThemeWeatherTest {
     }
 
     @Test
-    fun weatherHelperGetBodyThroughConfiguredProxyHandles407WithoutLeakingAuthIntoHttpsTunnel() {
+    fun weatherHelperGetBodyOneArgUsesConfiguredProxyPortAndReal407RetryWithoutLeakingIntoHttpsTunnel() {
         val expectedAuth = "Basic " + Base64.getEncoder().encodeToString("alice:secret".toByteArray(Charsets.UTF_8))
         val responseBody = """{"current":{"temperature_2m":23.5},"timezone":"Asia/Tokyo"}"""
-        val (sslContext, trustManager) = createTestTlsPair(context.cacheDir)
+        val configuredPort = allocateLoopbackPort()
+        val (sslContext, _) = sharedTls
         LocalTlsOrigin(sslContext, responseBody).use { origin ->
-            LocalConnectProxy(expectedToken = expectedAuth).use { proxy ->
-                installWeatherSettings(port = proxy.port, credentials = "alice" to "secret")
+            LocalConnectProxy(
+                expectedToken = expectedAuth,
+                bindPort = configuredPort,
+                requireChallenge = true,
+            ).use { proxy ->
+                installWeatherSettings(port = configuredPort, credentials = "alice" to "secret")
                 assertEquals(
                     "Dynamic http port must come from SettingsManager",
-                    proxy.port,
+                    configuredPort,
                     SettingsManager.getHttpPort(),
                 )
-                val proxiedClient = WeatherHelper.buildClient().newBuilder()
-                    .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier { _, _ -> true }
-                    .build()
 
-                val body = WeatherHelper.getBody("https://127.0.0.1:${origin.port}/v1/forecast", proxiedClient)
+                // Real 1-arg entrypoint: buildClient() + SettingsManager port/credentials.
+                val body = WeatherHelper.getBody("https://127.0.0.1:${origin.port}/v1/forecast")
                 assertEquals(responseBody, body)
 
                 assertTrue("Proxy must have received a CONNECT request", proxy.connectRequestHeaders.isNotEmpty())
                 assertEquals(
-                    "Proxy must accept exactly one authenticated CONNECT",
+                    "Proxy must reject the first unauthenticated CONNECT with a real 407 challenge",
+                    1,
+                    proxy.challengeCount.get(),
+                )
+                assertEquals(
+                    "Proxy must accept the retried authenticated CONNECT after the 407",
                     1,
                     proxy.authenticatedConnectCount.get(),
                 )
-                val authenticatedConnect = proxy.connectRequestHeaders.first()
+                assertEquals(
+                    "Exactly one 407 challenge then one authenticated CONNECT must be seen",
+                    2,
+                    proxy.connectRequestHeaders.size,
+                )
+                val firstConnect = proxy.connectRequestHeaders[0]
+                assertFalse(
+                    "First CONNECT must not carry preemptive Proxy-Authorization; it must wait for the real 407: $firstConnect",
+                    firstConnect.any { it.startsWith("Proxy-Authorization:", ignoreCase = true) },
+                )
+                val retriedConnect = proxy.connectRequestHeaders[1]
                 assertTrue(
-                    "CONNECT must carry Proxy-Authorization from the 407 challenge handling: $authenticatedConnect",
-                    authenticatedConnect.any {
+                    "CONNECT retry after the real 407 must carry Proxy-Authorization: $retriedConnect",
+                    retriedConnect.any {
                         it.equals("Proxy-Authorization: $expectedAuth", ignoreCase = true)
                     },
                 )
@@ -480,8 +547,65 @@ class Round5ThemeWeatherTest {
                     "Proxy-Authorization must not reach the HTTPS origin inside the tunnel",
                     origin.sawProxyAuthorization.get(),
                 )
+            }
+        }
+    }
 
-                // An HTTPS hop that already carries Proxy-Authorization must have it stripped before the origin.
+    @Test
+    fun weatherHelperGetBodyOneArgWithoutProxyCredentialsReceives407AndNeverTunnels() {
+        val responseBody = """{"current":{"temperature_2m":23.5}}"""
+        val configuredPort = allocateLoopbackPort()
+        val (sslContext, _) = sharedTls
+        LocalTlsOrigin(sslContext, responseBody).use { origin ->
+            LocalConnectProxy(
+                expectedToken = "Basic " + Base64.getEncoder().encodeToString("alice:secret".toByteArray(Charsets.UTF_8)),
+                bindPort = configuredPort,
+                requireChallenge = true,
+            ).use { proxy ->
+                installWeatherSettings(port = configuredPort, credentials = null)
+
+                runCatching {
+                    WeatherHelper.getBody("https://127.0.0.1:${origin.port}/v1/forecast")
+                }
+                assertTrue(
+                    "Proxy must answer unauthenticated CONNECT with a 407 challenge",
+                    proxy.challengeCount.get() >= 1,
+                )
+                assertEquals(
+                    "407-challenged unauthenticated client must not open an authenticated tunnel",
+                    0,
+                    proxy.authenticatedConnectCount.get(),
+                )
+                assertTrue(
+                    "CONNECT attempts must not carry Proxy-Authorization without credentials",
+                    proxy.connectRequestHeaders.isNotEmpty() && proxy.connectRequestHeaders.all { lines ->
+                        lines.none { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
+                    },
+                )
+                assertFalse(
+                    "407-challenged unauthenticated client must not tunnel credentials to the origin",
+                    origin.sawProxyAuthorization.get(),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun weatherHelperStripsCarriedProxyAuthorizationFromHttpsHopInsideTunnel() {
+        val expectedAuth = "Basic " + Base64.getEncoder().encodeToString("alice:secret".toByteArray(Charsets.UTF_8))
+        val responseBody = """{"current":{"temperature_2m":19.5}}"""
+        val configuredPort = allocateLoopbackPort()
+        val (sslContext, _) = sharedTls
+        LocalTlsOrigin(sslContext, responseBody).use { origin ->
+            LocalConnectProxy(
+                expectedToken = expectedAuth,
+                bindPort = configuredPort,
+                requireChallenge = true,
+            ).use { proxy ->
+                installWeatherSettings(port = configuredPort, credentials = "alice" to "secret")
+                // buildClient() is the production client wired into 1-arg getBody; its
+                // HTTPS strip interceptor must remove a Proxy-Authorization header that a
+                // caller/redirect chain already attached before it reaches the origin.
                 val carriedClient = WeatherHelper.buildClient().newBuilder()
                     .addInterceptor { chain ->
                         val req = chain.request()
@@ -493,44 +617,25 @@ class Round5ThemeWeatherTest {
                             },
                         )
                     }
-                    .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier { _, _ -> true }
                     .build()
                 assertEquals(
                     responseBody,
                     WeatherHelper.getBody("https://127.0.0.1:${origin.port}/v1/forecast", carriedClient),
                 )
-                assertEquals("Origin must serve both tunneled HTTPS requests", 2, origin.requestLines.size)
+                assertEquals(
+                    "Proxy must receive the real 407 challenge and authenticated retry",
+                    1,
+                    proxy.challengeCount.get(),
+                )
+                assertEquals(
+                    "Proxy must accept the retried authenticated CONNECT",
+                    1,
+                    proxy.authenticatedConnectCount.get(),
+                )
+                assertEquals("Origin must serve the tunneled HTTPS request", 1, origin.requestLines.size)
                 assertFalse(
                     "Proxy-Authorization carried on an HTTPS hop must not reach the origin",
                     origin.sawProxyAuthorization.get(),
-                )
-
-                // A client without proxy credentials must receive the proxy's 407 challenge and never tunnel.
-                val unauthenticatedClient = WeatherHelper.buildClient(
-                    httpPort = proxy.port,
-                    proxyUsername = null,
-                    proxyPassword = null,
-                ).newBuilder()
-                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(AppConfig.LOOPBACK, proxy.port)))
-                    .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier { _, _ -> true }
-                    .build()
-                val rejected = runCatching {
-                    WeatherHelper.getBody("https://127.0.0.1:${origin.port}/v1/forecast", unauthenticatedClient)
-                }.getOrNull()
-                assertTrue(
-                    "Proxy must answer unauthenticated CONNECT with a 407 challenge",
-                    proxy.challengeCount.get() >= 1,
-                )
-                assertNull(
-                    "Unchallenged client must not tunnel through the proxy, got $rejected",
-                    rejected,
-                )
-                assertEquals(
-                    "407-challenged unauthenticated client must not open a tunnel",
-                    2,
-                    origin.requestLines.size,
                 )
             }
         }
@@ -556,6 +661,9 @@ class Round5ThemeWeatherTest {
                 },
             ).use { proxy ->
                 installWeatherSettings(port = proxy.port, credentials = "alice" to "secret")
+                // The 1-arg entry rejects plain http:// URLs, so the redirect chain is
+                // exercised through the 2-arg overload with an injected client that
+                // enables cleartext + SSL redirects and carries a pre-attached header.
                 val redirectClient = WeatherHelper.buildClient().newBuilder()
                     .followSslRedirects(true)
                     // buildClient is TLS-only; allow the plain HTTP first hop of this redirect scenario.
@@ -868,11 +976,36 @@ class Round5ThemeWeatherTest {
             try {
                 val activity = controller.get()
                 val tokyo = TimeZone.getTimeZone("Asia/Tokyo")
+                val deviceZone = TimeZone.getDefault()
+                assertEquals("America/Los_Angeles", deviceZone.id)
                 assertEquals("02:30", activity.formatTimeOfDay("2026-03-08T02:30", tokyo))
                 assertEquals("02:45", activity.formatTimeOfDay("2026-03-08T02:45", tokyo))
-                // Rendered detail rows must agree with the entry timezone (device gap would yield 03:30/03:45)
+                // Rendered detail rows must agree with the entry timezone; formatting the
+                // gap-boundary time in the device zone rolls it past the skipped hour.
                 assertEquals("02:30", detailValue(activity, R.string.weather_detail_sunrise))
                 assertEquals("02:45", detailValue(activity, R.string.weather_detail_sunset))
+                assertEquals(
+                    "SDF formatting of the gap-boundary time in the device zone rolls past the skipped hour",
+                    "2026-03-08 03:30",
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                        timeZone = deviceZone
+                    }.format(
+                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
+                            timeZone = deviceZone
+                        }.parse("2026-03-08T02:30")!!,
+                    ),
+                )
+                assertEquals(
+                    "entry-zone boundary date/time string",
+                    "2026-03-08 02:30",
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                        timeZone = tokyo
+                    }.format(
+                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
+                            timeZone = tokyo
+                        }.parse("2026-03-08T02:30")!!,
+                    ),
+                )
 
                 val daily = activity.buildDailyItems(entry)
                 assertEquals(2, daily.size)
@@ -889,6 +1022,43 @@ class Round5ThemeWeatherTest {
                 val dailyHolder = dailyAdapter.onCreateViewHolder(FrameLayout(activity), 0)
                 dailyAdapter.onBindViewHolder(dailyHolder, 1)
                 assertEquals(expectedMonday, dailyHolder.tvWeekday.text.toString())
+
+                // A date-only DST-gap date (2026-03-08) keeps the same calendar weekday in
+                // both zones, so lock the zone-scoped daily formatting to a boundary date
+                // whose weekday genuinely differs between the device zone and entry zone:
+                // Pacific/Kiritimati skipped 1994-12-31, so parsing that date in the device
+                // zone yields Saturday whereas the entry timezone yields Sunday.
+                val kiritimati = TimeZone.getTimeZone("Pacific/Kiritimati")
+                val skippedDateEntry = weatherEntry(
+                    timezoneId = "Pacific/Kiritimati",
+                    dailyDates = listOf("1994-12-30", "1994-12-31"),
+                )
+                val expectedSundayInEntryZone = SimpleDateFormat("EEE", Locale.getDefault()).apply {
+                    timeZone = kiritimati
+                }.format(
+                    SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                        timeZone = kiritimati
+                    }.parse("1994-12-31")!!,
+                )
+                val expectedSaturdayInDeviceZone = SimpleDateFormat("EEE", Locale.getDefault()).apply {
+                    timeZone = deviceZone
+                }.format(
+                    SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                        timeZone = deviceZone
+                    }.parse("1994-12-31")!!,
+                )
+                assertNotEquals(
+                    "Boundary date must have different weekdays in device and entry zones",
+                    expectedSaturdayInDeviceZone,
+                    expectedSundayInEntryZone,
+                )
+                val skippedDaily = activity.buildDailyItems(skippedDateEntry)
+                assertEquals(2, skippedDaily.size)
+                assertEquals(
+                    "buildDailyItems must format the weekday in the entry timezone, not the device timezone",
+                    expectedSundayInEntryZone,
+                    skippedDaily[1].weekdayLabel,
+                )
             } finally {
                 controller.pause().stop().destroy()
             }
@@ -1059,8 +1229,13 @@ private fun pipeBytes(input: InputStream, output: OutputStream) {
 private class LocalConnectProxy(
     private val expectedToken: String,
     private val plainResponder: ((List<String>, OutputStream) -> Unit)? = null,
+    bindPort: Int? = null,
+    private val requireChallenge: Boolean = false,
 ) : AutoCloseable {
-    private val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket().apply {
+        reuseAddress = true
+        bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), bindPort ?: 0), 32)
+    }
     private val sockets = Collections.synchronizedList(mutableListOf<Socket>())
     @Volatile private var closed = false
 
@@ -1069,6 +1244,7 @@ private class LocalConnectProxy(
     val connectRequestHeaders = Collections.synchronizedList(mutableListOf<List<String>>())
     val challengeCount = AtomicInteger(0)
     val authenticatedConnectCount = AtomicInteger(0)
+    private val connectAttempts = AtomicInteger(0)
 
     private val acceptThread = Thread {
         while (!closed) {
@@ -1090,7 +1266,11 @@ private class LocalConnectProxy(
                                 .firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
                                 ?.substringAfter(':')
                                 ?.trim()
-                            if (auth != expectedToken) {
+                            val attempt = connectAttempts.incrementAndGet()
+                            // A challenge-response proxy rejects the first CONNECT with a real
+                            // 407 even if the client sent credentials preemptively; only a
+                            // retry that answers the actual challenge may open the tunnel.
+                            if ((requireChallenge && attempt == 1) || auth != expectedToken) {
                                 challengeCount.incrementAndGet()
                                 out.write(
                                     (
@@ -1245,31 +1425,39 @@ private class LocalTlsOrigin(
 private fun createTestTlsPair(cacheDir: File): Pair<SSLContext, X509TrustManager> {
     val keystoreFile = File.createTempFile("mikubox-weather-tls-", ".p12", cacheDir)
     keystoreFile.delete()
-    val keytool = File(System.getProperty("java.home"), "bin/keytool").absolutePath
-    val pass = "changeit".toCharArray()
     try {
-        val process = ProcessBuilder(
-            keytool, "-genkeypair", "-alias", "weather-test", "-keyalg", "RSA", "-keysize", "2048",
-            "-storetype", "PKCS12", "-keystore", keystoreFile.absolutePath,
-            "-storepass", "changeit", "-dname", "CN=127.0.0.1",
-            "-ext", "SAN=ip:127.0.0.1", "-validity", "1",
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor() == 0) { "keytool failed: $output" }
-        val keyStore = KeyStore.getInstance("PKCS12")
-        keystoreFile.inputStream().use { keyStore.load(it, pass) }
-        val keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(keyStore, pass)
-        }
-        val trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
-            init(keyStore)
-        }
-        val trustManager = trustManagerFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
-        val sslContext = SSLContext.getInstance("TLS").apply {
-            init(keyManagerFactory.keyManagers, arrayOf(trustManager), null)
-        }
-        return sslContext to trustManager
+        return createTestTlsPairIn(keystoreFile, "weather-test")
     } finally {
         keystoreFile.delete()
     }
+}
+
+private fun createTestTlsPairIn(
+    keystoreFile: File,
+    alias: String,
+    password: String = "changeit",
+): Pair<SSLContext, X509TrustManager> {
+    val keytool = File(System.getProperty("java.home"), "bin/keytool").absolutePath
+    val pass = password.toCharArray()
+    val process = ProcessBuilder(
+        keytool, "-genkeypair", "-alias", alias, "-keyalg", "RSA", "-keysize", "2048",
+        "-storetype", "PKCS12", "-keystore", keystoreFile.absolutePath,
+        "-storepass", password, "-dname", "CN=127.0.0.1",
+        "-ext", "SAN=ip:127.0.0.1", "-validity", "1",
+    ).redirectErrorStream(true).start()
+    val output = process.inputStream.bufferedReader().readText()
+    check(process.waitFor() == 0) { "keytool failed: $output" }
+    val keyStore = KeyStore.getInstance("PKCS12")
+    keystoreFile.inputStream().use { keyStore.load(it, pass) }
+    val keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+        init(keyStore, pass)
+    }
+    val trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+        init(keyStore)
+    }
+    val trustManager = trustManagerFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
+    val sslContext = SSLContext.getInstance("TLS").apply {
+        init(keyManagerFactory.keyManagers, arrayOf(trustManager), null)
+    }
+    return sslContext to trustManager
 }

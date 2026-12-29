@@ -151,6 +151,18 @@ class MikuVpnService : VpnService(), ServiceControl {
     /** Seams for establishing/closing the TUN descriptor without a real platform VpnService. */
     internal var tunnelEstablisher: (String) -> Int? = { config -> establishTun(config) }
     internal var tunnelCloser: (Int) -> Unit = { fd -> runCatching { ParcelFileDescriptor.adoptFd(fd).close() } }
+    private var currentEstablishSpec: TunSpec? = null
+    private val routeWaiterLock = Any()
+    private var activeRouteWaiter: VpnRouteReadinessHandle? = null
+
+    /** Seam for observing the new VPN session's Android network/routes before publishing CONNECTED. */
+    internal var routeReadinessFactory: (TunSpec) -> VpnRouteReadinessHandle = { spec ->
+        AndroidVpnRouteReadinessHandle(
+            connectivityManager = getSystemService(android.net.ConnectivityManager::class.java),
+            handler = checkpointHandler,
+            expectation = VpnRouteExpectation.fromTunSpec(spec),
+        )
+    }
 
     /** Exit-IP probe source; replaceable in tests without network access. */
     internal var exitIpProbe: suspend () -> ExitIpSnapshot.Outcome = { SpeedtestManager.getRemoteIPInfoOutcome(direct = false) }
@@ -341,6 +353,7 @@ class MikuVpnService : VpnService(), ServiceControl {
     }
 
     override fun onDestroy() {
+        cancelActiveRouteWaiter()
         stopVpn()
         CoreServiceManager.unregisterControlReceiver(this)
         CoreServiceManager.clearServiceControl(this)
@@ -413,6 +426,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         VpnController.clearPendingRestart()
         ConnectionStatus.update(this, ConnectionStatus.Phase.CONNECTING)
         val request = generation.incrementAndGet()
+        cancelActiveRouteWaiter()
         lastTunError = null
         // The foreground notification must appear promptly; the heavy work runs
         // after it. Never establish a tunnel without foreground protection.
@@ -438,6 +452,7 @@ class MikuVpnService : VpnService(), ServiceControl {
             // can still close the detached descriptor instead of leaking it.
             var fd: Int = MihomoCore.NO_TUN
             var descriptorClosed = false
+            var routeWaiter: VpnRouteReadinessHandle? = null
             try {
                 MihomoCoreSettings.prepareMixedPort(this)
                 val profile = MihomoProfileStore.selected(this)
@@ -472,16 +487,37 @@ class MikuVpnService : VpnService(), ServiceControl {
                         val coreReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
                         LogUtil.d(message = "[VPN] core prepared gen=$request elapsedMs=$coreReadyMs")
                         check(generation.get() == request) { "VPN startup cancelled" }
-                        fd = tunnelEstablisher(config) ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
+                        val spec = buildTunSpec(config)
+                        require(spec.routes.isNotEmpty()) { "VPN routes are empty" }
+                        // Snapshot pre-existing VPN networks and register the callback before
+                        // establish() so stale tearing-down VPNs are ignored and fast publications
+                        // are captured while the descriptor is being attached.
+                        val waiter = routeReadinessFactory(spec)
+                        check(installRouteWaiter(request, waiter)) { "VPN startup cancelled" }
+                        routeWaiter = waiter
+                        waiter.register()
+                        waiter.beginEstablish()
+                        currentEstablishSpec = spec
+                        fd = try {
+                            tunnelEstablisher(config) ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
+                        } finally {
+                            currentEstablishSpec = null
+                        }
                         com.mikubox.mihomo.core.AndroidNetworkBridge.applyUnderlyingNetwork(this)
                         val tunReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
-                        LogUtil.d(message = "[VPN] tun established gen=$request fd=$fd elapsedMs=$tunReadyMs")
+                        LogUtil.d(message = "[VPN] tun established gen=$request fd=$fd elapsedMs=$tunReadyMs routes=${spec.routes.size}")
                         CoreServiceRuntime.attachTun(fd).getOrThrow()
-                    }.onFailure { MihomoCore.stop() }
+                    }.onFailure {
+                        cancelRouteWaiter(routeWaiter)
+                        routeWaiter = null
+                        MihomoCore.stop()
+                    }
                 }
                 if (fd != MihomoCore.NO_TUN) closeDetachedTun(fd)
                 descriptorClosed = true
                 if (startResult.isFailure) {
+                    cancelRouteWaiter(routeWaiter)
+                    routeWaiter = null
                     val failure = startResult.exceptionOrNull()
                     val elapsedMs = (System.nanoTime() - startupAt) / 1_000_000L
                     // The message alone is not enough to place a Kotlin failure;
@@ -493,6 +529,8 @@ class MikuVpnService : VpnService(), ServiceControl {
                 }
                 // Native startup cannot be interrupted. Its result may already be obsolete.
                 if (generation.get() != request) {
+                    cancelRouteWaiter(routeWaiter)
+                    routeWaiter = null
                     LogUtil.w(message = "[VPN] start superseded gen=$request currentGen=${generation.get()}")
                     CoreServiceRuntime.stop(this)
                     return@execute
@@ -501,66 +539,125 @@ class MikuVpnService : VpnService(), ServiceControl {
                     generation.get() == request
                 }
                 MihomoTrafficStore.begin(profile)
-                val totalStartupMs = (System.nanoTime() - startupAt) / 1_000_000L
-                checkpointHandler.post {
-                    if (generation.get() != request) return@post
-                    checkpointHandler.removeCallbacks(startupTimeout)
-                    // Transition starting -> running and drain any restart that
-                    // raced with connect atomically under VpnController's lock.
-                    VpnController.markConnectedAndReplayRestart(this@MikuVpnService) {
-                        starting = false
-                        tunFd = fd
-                        running = true
-                    }
-                    ConnectionStatus.update(this@MikuVpnService, ConnectionStatus.Phase.CONNECTED)
-                    startedAtMillis = System.currentTimeMillis()
-                    // What the tunnel was actually built from: the settings that
-                    // reach it come from the ported screens, so the line is what
-                    // tells a switch apart from a switch that does nothing.
-                    val address = AndroidVpnSettings.interfaceAddress(this@MikuVpnService)
+                val attachedMs = (System.nanoTime() - startupAt) / 1_000_000L
+                val installedWaiter = routeWaiter
+                    ?: throw IllegalStateException("VPN route readiness watcher is unavailable")
+                LogUtil.d(message = "[VPN] awaiting routes gen=$request fd=$fd elapsedMs=$attachedMs")
+                installedWaiter.arm { event ->
+                    clearRouteWaiter(installedWaiter)
+                    val readyMs = (System.nanoTime() - startupAt) / 1_000_000L
                     LogUtil.i(
-                        message =
-                        "[VPN] tunnel up (gen=$request, elapsedMs=$totalStartupMs, fd=$fd" +
-                            ", mtu=${AndroidVpnSettings.mtu(this@MikuVpnService)}" +
-                            ", addr=${address.ipv4Client}" +
-                            ", ipv6=${AndroidVpnSettings.ipv6Inbound(this@MikuVpnService)}" +
-                            ", dns=${AndroidVpnSettings.tunDnsServers(this@MikuVpnService)}" +
-                            ", bypassLan=${AndroidVpnSettings.bypassLan(this@MikuVpnService)}" +
-                            "(${AndroidVpnSettings.bypassLanRaw(this@MikuVpnService)})" +
-                            ", apps=${AndroidVpnSettings.perAppMode(this@MikuVpnService)})",
+                        message = "[VPN] routes ready gen=$request net=${event.network} iface=${event.interfaceName} elapsedMs=$readyMs",
                     )
-                    // The vendored screens hear about the tunnel the same way they
-                    // used to hear about MikuRay's own service.
-                    CoreServiceManager.announceTunnelStarted(this@MikuVpnService)
-                    // Fresh baselines for the notification's speed line, and the
-                    // first beat lands immediately so the readout is not blank.
-                    lastProxyUpBps = 0L
-                    lastProxyDownBps = 0L
-                    lastDirectUpBps = 0L
-                    lastDirectDownBps = 0L
-                    exitIpDisplay = null
-                    exitIpFetchedAt = 0L
-                    exitIpFailures = 0
-                    exitIpEpoch++
-                    com.mikubox.mihomo.core.MikuRayCoreBridge.invalidateTrafficGroupCache()
-                    TrafficController.setGroupTagsProvider {
-                        com.mikubox.mihomo.core.MikuRayCoreBridge.trafficGroupNames()
+                    checkpointHandler.post {
+                        publishConnected(request = request, fd = fd, startupAt = startupAt, readyEvent = event)
                     }
-                    TrafficController.setExternalProfileTrafficOwner(true)
-                    TrafficController.setListener(trafficListener)
-                    TrafficController.start()
-                    emitConnectionSound(connected = true)
-                    checkpointHandler.post(notificationStatsUpdate)
-                    checkpointHandler.post(rowTrafficRefresh)
-                    checkpointHandler.post(trafficCheckpoint)
-                    acquireWakeLock()
                 }
             } catch (error: Throwable) {
+                cancelRouteWaiter(routeWaiter)
                 if (!descriptorClosed && fd != MihomoCore.NO_TUN) closeDetachedTun(fd)
                 if (generation.get() == request) reportStartFailure(error.message.orEmpty())
                 checkpointHandler.post { if (generation.get() == request) stopVpn() }
             }
         }
+    }
+
+    private fun installRouteWaiter(request: Int, waiter: VpnRouteReadinessHandle): Boolean {
+        val previous = synchronized(routeWaiterLock) {
+            if (generation.get() != request || !starting || stopping) return false
+            val old = activeRouteWaiter
+            activeRouteWaiter = waiter
+            old
+        }
+        previous?.cancel()
+        return true
+    }
+
+    private fun clearRouteWaiter(waiter: VpnRouteReadinessHandle) {
+        synchronized(routeWaiterLock) {
+            if (activeRouteWaiter === waiter) activeRouteWaiter = null
+        }
+    }
+
+    private fun cancelRouteWaiter(waiter: VpnRouteReadinessHandle?) {
+        if (waiter == null) return
+        synchronized(routeWaiterLock) {
+            if (activeRouteWaiter === waiter) activeRouteWaiter = null
+        }
+        waiter.cancel()
+    }
+
+    private fun cancelActiveRouteWaiter() {
+        val waiter = synchronized(routeWaiterLock) {
+            activeRouteWaiter.also { activeRouteWaiter = null }
+        }
+        waiter?.cancel()
+    }
+
+    private fun publishConnected(
+        request: Int,
+        fd: Int,
+        startupAt: Long,
+        readyEvent: VpnRouteReadyEvent<Network>,
+    ) {
+        if (generation.get() != request || !starting || stopping) return
+        var published = false
+        // Transition starting -> running and drain any restart that
+        // raced with connect atomically under VpnController's lock.
+        VpnController.markConnectedAndReplayRestart(this@MikuVpnService) {
+            if (generation.get() == request && starting && !stopping) {
+                starting = false
+                tunFd = fd
+                running = true
+                published = true
+            }
+        }
+        if (!published) return
+        checkpointHandler.removeCallbacks(startupTimeout)
+        ConnectionStatus.update(this@MikuVpnService, ConnectionStatus.Phase.CONNECTED)
+        startedAtMillis = System.currentTimeMillis()
+        val totalStartupMs = (System.nanoTime() - startupAt) / 1_000_000L
+        // What the tunnel was actually built from: the settings that
+        // reach it come from the ported screens, so the line is what
+        // tells a switch apart from a switch that does nothing.
+        val address = AndroidVpnSettings.interfaceAddress(this@MikuVpnService)
+        LogUtil.i(
+            message =
+            "[VPN] tunnel up (gen=$request, elapsedMs=$totalStartupMs, fd=$fd" +
+                ", net=${readyEvent.network}, iface=${readyEvent.interfaceName}" +
+                ", mtu=${AndroidVpnSettings.mtu(this@MikuVpnService)}" +
+                ", addr=${address.ipv4Client}" +
+                ", ipv6=${AndroidVpnSettings.ipv6Inbound(this@MikuVpnService)}" +
+                ", dns=${AndroidVpnSettings.tunDnsServers(this@MikuVpnService)}" +
+                ", bypassLan=${AndroidVpnSettings.bypassLan(this@MikuVpnService)}" +
+                "(${AndroidVpnSettings.bypassLanRaw(this@MikuVpnService)})" +
+                ", apps=${AndroidVpnSettings.perAppMode(this@MikuVpnService)})",
+        )
+        // The vendored screens hear about the tunnel the same way they
+        // used to hear about MikuRay's own service.
+        CoreServiceManager.announceTunnelStarted(this@MikuVpnService)
+        // Fresh baselines for the notification's speed line, and the
+        // first beat lands immediately so the readout is not blank.
+        lastProxyUpBps = 0L
+        lastProxyDownBps = 0L
+        lastDirectUpBps = 0L
+        lastDirectDownBps = 0L
+        exitIpDisplay = null
+        exitIpFetchedAt = 0L
+        exitIpFailures = 0
+        exitIpEpoch++
+        com.mikubox.mihomo.core.MikuRayCoreBridge.invalidateTrafficGroupCache()
+        TrafficController.setGroupTagsProvider {
+            com.mikubox.mihomo.core.MikuRayCoreBridge.trafficGroupNames()
+        }
+        TrafficController.setExternalProfileTrafficOwner(true)
+        TrafficController.setListener(trafficListener)
+        TrafficController.start()
+        emitConnectionSound(connected = true)
+        checkpointHandler.post(notificationStatsUpdate)
+        checkpointHandler.post(rowTrafficRefresh)
+        checkpointHandler.post(trafficCheckpoint)
+        acquireWakeLock()
     }
 
     /**
@@ -834,6 +931,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         val hadTunnel = tunFd != MihomoCore.NO_TUN
         com.miku.ray.handler.ExitIpSnapshot.invalidate()
         val stopGeneration = generation.incrementAndGet()
+        cancelActiveRouteWaiter()
         if (ConnectionStatus.phase.value != ConnectionStatus.Phase.DISCONNECTING &&
             ConnectionStatus.phase.value != ConnectionStatus.Phase.DISCONNECTED
         ) {
@@ -931,6 +1029,8 @@ class MikuVpnService : VpnService(), ServiceControl {
         val ipv6Address: String?,
         val dnsServers: List<String>,
         val routes: List<String>,
+        val ipv4Prefix: Int = PRIVATE_VLAN4_PREFIX,
+        val ipv6Prefix: Int = PRIVATE_VLAN6_PREFIX,
     )
 
     internal fun buildTunSpec(config: String): TunSpec {
@@ -952,18 +1052,22 @@ class MikuVpnService : VpnService(), ServiceControl {
             ipv6Address = if (ipv6Inbound) address.ipv6Client else null,
             dnsServers = v4Dns + v6Dns,
             routes = routes,
+            ipv4Prefix = PRIVATE_VLAN4_PREFIX,
+            ipv6Prefix = PRIVATE_VLAN6_PREFIX,
         )
     }
 
-    internal fun establishTun(config: String): Int? {
+    internal fun establishTun(config: String): Int? =
+        establishTun(config, currentEstablishSpec ?: buildTunSpec(config))
+
+    private fun establishTun(config: String, spec: TunSpec): Int? {
         // Every value here comes from the screen that owns it, so the switch and
         // the tunnel agree (see AndroidVpnSettings).
         val appMode = AndroidVpnSettings.perAppMode(this)
-        val spec = buildTunSpec(config)
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(AndroidVpnSettings.mtu(this))
-            .addAddress(spec.ipv4Address, PRIVATE_VLAN4_PREFIX)
+            .addAddress(spec.ipv4Address, spec.ipv4Prefix)
         // Apps targeting Q+ are metered by default, which made every network look
         // metered while connected and stalled Wi-Fi-only downloads and jobs; false
         // lets the VPN inherit the meteredness of the network underneath.
@@ -978,7 +1082,7 @@ class MikuVpnService : VpnService(), ServiceControl {
         spec.routes.forEach { route ->
             builder.addRoute(route.substringBefore('/'), route.substringAfter('/').toInt())
         }
-        spec.ipv6Address?.let { builder.addAddress(it, PRIVATE_VLAN6_PREFIX) }
+        spec.ipv6Address?.let { builder.addAddress(it, spec.ipv6Prefix) }
         // Mixed/system TCP uses an Android kernel listener whose replies must
         // return through the TUN. Excluding our UID also excludes those replies
         // and silently blackholes TCP. Protect only actual outbound sockets via

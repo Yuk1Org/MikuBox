@@ -4,22 +4,22 @@ import com.google.gson.annotations.SerializedName
 
 data class GitHubRelease(
     @SerializedName("tag_name")
-    val tagName: String? = null,
+    val tagName: String = "",
     @SerializedName("html_url")
-    val htmlUrl: String? = null,
+    val htmlUrl: String = "",
     @SerializedName("body")
-    val body: String? = null,
+    val body: String = "",
     @SerializedName("assets")
-    val assets: List<Asset?>? = null,
+    val assets: List<Asset> = emptyList(),
     @SerializedName("prerelease")
-    val prerelease: Boolean? = null,
+    val prerelease: Boolean = false,
     @SerializedName("published_at")
-    val publishedAt: String? = null
+    val publishedAt: String = ""
 ) {
     data class Asset(
         @SerializedName("name")
-        val name: String? = null,
+        val name: String = "",
         @SerializedName("browser_download_url")
-        val browserDownloadUrl: String? = null
+        val browserDownloadUrl: String = ""
     )
 }

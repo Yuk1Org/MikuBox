@@ -1,5 +1,6 @@
 package com.mikubox.mihomo.service
 
+import android.content.Context
 import java.util.concurrent.Executors
 import com.mikubox.mihomo.core.MihomoCore
 import com.mikubox.mihomo.core.MihomoCoreSettings
@@ -12,6 +13,12 @@ internal object CoreServiceRuntime {
     private var finishCurrent: () -> Unit = {}
     internal var stopCore: () -> Unit = { MihomoCore.stop() }
     internal var resetTrafficDelta: () -> Unit = { MihomoTrafficDelta.reset() }
+    internal var startCore: (Context, String, Int, String, String, String) -> Result<Unit> =
+        { context, config, tunFd, dnsOverride, overridesJson, homeName ->
+            MihomoCore.start(context, config, tunFd, dnsOverride, overridesJson, homeName)
+        }
+    internal var attachTun: (Int) -> Result<Unit> = { fd -> MihomoCore.attachTun(fd) }
+    internal var traffic: () -> MihomoCore.Traffic = { MihomoCore.traffic() }
 
     // Called only on executor; a destroyed service cannot stop its successor.
     fun start(owner: Any, beforeStop: () -> Unit = {}, action: () -> Result<Unit>): Result<Unit> {

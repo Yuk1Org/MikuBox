@@ -231,21 +231,21 @@ object SettingsManager {
     }
 
     fun saveSubscriptionsOrder(orderedGuids: List<String>) {
-        val subsList = decodeSubsList()
-        if (subsList.isEmpty()) return
-        val reordered = orderedGuids.filter { it in subsList }.toMutableList()
-        subsList.filterNot { it in reordered }.forEach { reordered.add(it) }
-        MmkvManager.encodeSubsList(reordered)
+        MmkvManager.reorderSubscriptions { subsList ->
+            val reordered = orderedGuids.filter { it in subsList }.toMutableList()
+            subsList.filterNot { it in reordered }.forEach { reordered.add(it) }
+            subsList.clear()
+            subsList.addAll(reordered)
+        }
     }
 
     @Deprecated("Use saveSubscriptionsOrder for drag reorder; this only swaps two positions")
     fun swapSubscriptions(fromPosition: Int, toPosition: Int) {
-        val subsList = decodeSubsList()
-        if (subsList.isEmpty()) return
-
-        val item = subsList.removeAt(fromPosition)
-        subsList.add(toPosition, item)
-        MmkvManager.encodeSubsList(subsList)
+        MmkvManager.reorderSubscriptions { subsList ->
+            if (subsList.isEmpty()) return@reorderSubscriptions
+            val item = subsList.removeAt(fromPosition)
+            subsList.add(toPosition, item)
+        }
     }
 
     fun getServerViaRemarks(remarks: String?): ProfileItem? {

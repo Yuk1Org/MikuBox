@@ -17,9 +17,6 @@ import kotlinx.coroutines.launch
  */
 class MikuApp : com.miku.ray.AngApplication() {
 
-    override fun isMainProcess(): Boolean =
-        !com.mikubox.mihomo.core.NativeProfileProbe.isProbeProcess(this)
-
     override fun onCreate() {
         super.onCreate()
         // Hands the vendored MikuRay layer the mihomo side of its core seam, so
@@ -43,7 +40,10 @@ class MikuApp : com.miku.ray.AngApplication() {
             override fun proxyCredentials(): Pair<String, String>? = com.mikubox.mihomo.core.CoreOverrides.proxyCredentials(this@MikuApp)
             override fun mixedPort() = com.mikubox.mihomo.core.MihomoCoreSettings.listeningPort(this@MikuApp)
         }
-        if (com.mikubox.mihomo.core.NativeProfileProbe.isProbeProcess(this)) return
+        if (!isMainProcess()) return
+        // Everything above is process-level wiring: it is shared by the main
+        // process and probe processes alike. Everything below is main-process
+        // work (scheduling, seeding, auto-update) and runs only in main.
         // Scheduling does not gate the first frame. The home screen refreshes
         // its persisted profile mirror on IO when resumed, instead of parsing
         // every configuration here and repeating it on the main thread there.

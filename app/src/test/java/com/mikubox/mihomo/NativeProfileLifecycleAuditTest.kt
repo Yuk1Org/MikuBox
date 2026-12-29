@@ -29,6 +29,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -327,9 +331,12 @@ class NativeProfileLifecycleAuditTest {
         val active = createSyncedProfile("Active")
         MihomoProfileStore.select(context, active.id)
         MikuRayProfileSync.sync(context)
-        val requestStarted = java.util.concurrent.CountDownLatch(1)
-        val releaseRequest = java.util.concurrent.CountDownLatch(1)
-        val delayFinished = java.util.concurrent.CountDownLatch(1)
+        val requestStarted = CountDownLatch(1)
+        val releaseRequest = CountDownLatch(1)
+        val retryStarted = CountDownLatch(1)
+        val releaseRetry = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val probeThread = AtomicReference<Thread>()
         var routingRevision = 1L
         MikuCoreBridge.install(object : MikuCoreBridge.Impl {
             override fun isRunning(): Boolean = true
@@ -340,28 +347,40 @@ class NativeProfileLifecycleAuditTest {
             override fun version(): String = ""
             override fun measureDelay(config: String, testUrl: String): Long = -1L
             override fun currentNodeDelay(testUrl: String): Long {
-                requestStarted.countDown()
-                releaseRequest.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                delayFinished.countDown()
-                return 789L
+                probeThread.set(Thread.currentThread())
+                if (calls.incrementAndGet() == 1) {
+                    requestStarted.countDown()
+                    check(releaseRequest.await(5, TimeUnit.SECONDS))
+                    return 789L
+                }
+                retryStarted.countDown()
+                check(releaseRetry.await(5, TimeUnit.SECONDS))
+                return 91L
             }
             override fun outboundTrafficStats(): String = ""
         })
         try {
             MikuRayRoutingMode.onStarted(context, active.id)
             MikuRayProfileSync.refreshRowDetails(context)
-            assertTrue(requestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
             // A live exit/mode switch keeps the same profile and session but
             // advances the routing revision before the old probe returns.
             routingRevision = 2L
             releaseRequest.countDown()
-            assertTrue(delayFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            Thread.sleep(100)
+            assertTrue("Revision change must trigger a new probe", retryStarted.await(5, TimeUnit.SECONDS))
             assertNull(
                 "Delay from the previous exit must not overwrite the live profile row",
                 MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis?.takeIf { it > 0L },
             )
+            releaseRetry.countDown()
+            probeThread.get().join(5_000)
+            assertFalse("Probe loop must finish", probeThread.get().isAlive)
+            assertEquals(2, calls.get())
+            assertEquals(91L, MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis)
         } finally {
+            releaseRequest.countDown()
+            releaseRetry.countDown()
+            probeThread.get()?.join(5_000)
             MikuRayRoutingMode.onStopped()
             MikuCoreBridge.install(MikuRayCoreBridge)
         }
@@ -372,9 +391,12 @@ class NativeProfileLifecycleAuditTest {
         val active = createSyncedProfile("Active")
         MihomoProfileStore.select(context, active.id)
         MikuRayProfileSync.sync(context)
-        val requestStarted = java.util.concurrent.CountDownLatch(1)
-        val releaseRequest = java.util.concurrent.CountDownLatch(1)
-        val delayFinished = java.util.concurrent.CountDownLatch(1)
+        val requestStarted = CountDownLatch(1)
+        val releaseRequest = CountDownLatch(1)
+        val retryStarted = CountDownLatch(1)
+        val releaseRetry = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val probeThread = AtomicReference<Thread>()
         var running = true
         var revision = 1L
         MikuCoreBridge.install(object : MikuCoreBridge.Impl {
@@ -385,31 +407,42 @@ class NativeProfileLifecycleAuditTest {
             override fun version(): String = ""
             override fun measureDelay(config: String, testUrl: String): Long = -1L
             override fun currentNodeDelay(testUrl: String): Long {
-                requestStarted.countDown()
-                releaseRequest.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                delayFinished.countDown()
-                return 654L
+                probeThread.set(Thread.currentThread())
+                if (calls.incrementAndGet() == 1) {
+                    requestStarted.countDown()
+                    check(releaseRequest.await(5, TimeUnit.SECONDS))
+                    return 654L
+                }
+                retryStarted.countDown()
+                check(releaseRetry.await(5, TimeUnit.SECONDS))
+                return 92L
             }
             override fun outboundTrafficStats(): String = ""
         })
         try {
             MikuRayRoutingMode.onStarted(context, active.id)
             MikuRayProfileSync.refreshRowDetails(context)
-            assertTrue(requestStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
             // Simulate a stop/start of the same profile: the id remains selected,
             // and isRunning is true again before the old probe returns.
             running = false
             revision = 2L
-            Thread.sleep(50)
             running = true
             releaseRequest.countDown()
-            assertTrue(delayFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            Thread.sleep(100)
+            assertTrue("Revision change must trigger a new probe", retryStarted.await(5, TimeUnit.SECONDS))
             assertNull(
                 "Delay from the previous session must not overwrite the restarted profile row",
                 MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis?.takeIf { it > 0L },
             )
+            releaseRetry.countDown()
+            probeThread.get().join(5_000)
+            assertFalse("Probe loop must finish", probeThread.get().isAlive)
+            assertEquals(2, calls.get())
+            assertEquals(92L, MmkvManager.decodeServerAffiliationInfo(active.id)?.testDelayMillis)
         } finally {
+            releaseRequest.countDown()
+            releaseRetry.countDown()
+            probeThread.get()?.join(5_000)
             MikuRayRoutingMode.onStopped()
             MikuCoreBridge.install(MikuRayCoreBridge)
         }

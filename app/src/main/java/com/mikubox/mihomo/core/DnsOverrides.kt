@@ -150,10 +150,7 @@ object DnsOverrides {
             OFF -> filter.put("geoip", false)
         }
         fallbackIpCidr(context).takeIf(String::isNotBlank)?.let { raw ->
-            val parsed = runCatching { VpnRoutes.parse(raw) }.getOrElse {
-                com.miku.ray.util.LogUtil.w(message = "Ignoring malformed dns.fallback-filter.ipcidr override")
-                emptyList()
-            }
+            val parsed = parseFallbackIpCidrs(raw)
             if (parsed.isNotEmpty()) {
                 filter.put("ipcidr", JSONArray().also { array -> parsed.forEach(array::put) })
             }
@@ -182,6 +179,65 @@ object DnsOverrides {
         } else if (state == OFF) {
             target.put(key, false)
         }
+    }
+
+    /**
+     * Entries of the DNS fallback ipcidr list, split with the shared address-list
+     * delimiter rule and validated as DNS CIDRs: any syntactically valid IPv4 or
+     * IPv6 prefix is accepted (mihomo applies netip/net parsing, which tolerates
+     * host bits and masks them), without applying Android VPN route
+     * canonicalisation. A bad token is reported and skipped on its own; the
+     * valid siblings are still emitted instead of the whole override vanishing.
+     */
+    fun parseFallbackIpCidrs(raw: String): List<String> {
+        val valid = mutableListOf<String>()
+        AddressList.split(raw).forEach { token ->
+            if (isValidDnsCidr(token)) {
+                valid.add(token)
+            } else {
+                com.miku.ray.util.LogUtil.w(message = "Ignoring malformed dns.fallback-filter.ipcidr entry: $token")
+            }
+        }
+        return valid
+    }
+
+    fun isValidDnsCidrList(raw: String): Boolean =
+        AddressList.split(raw).all(::isValidDnsCidr)
+
+    internal fun isValidDnsCidr(token: String): Boolean {
+        val slash = token.indexOf('/')
+        if (slash <= 0 || slash != token.lastIndexOf('/')) return false
+        val ip = token.substring(0, slash)
+        val bits = decimal(token.substring(slash + 1)) ?: return false
+        if (':' !in ip) return bits <= 32 && validIpv4(ip)
+        if (bits > 128) return false
+
+        // netip counts a final dotted quad as two IPv6 words, even for mapped addresses.
+        val address = if ('.' in ip) {
+            if (!validIpv4(ip.substringAfterLast(':'))) return false
+            ip.substringBeforeLast(':') + ":0:0"
+        } else ip
+        val halves = address.split("::", limit = 2)
+        var words = 0
+        for (half in halves) {
+            if (half.isEmpty()) continue
+            for (word in half.split(':')) {
+                if (word.length !in 1..4 || word.any { it !in "0123456789abcdefABCDEF" }) return false
+                words++
+            }
+        }
+        return if (halves.size == 2) words < 8 else words == 8
+    }
+
+    private fun decimal(value: String): Int? {
+        if (value.length !in 1..3 || value.any { it !in '0'..'9' }) return null
+        if (value.length > 1 && value.startsWith('0')) return null
+        return value.toInt()
+    }
+
+    private fun validIpv4(address: String): Boolean {
+        val octets = address.split('.')
+        return octets.size == 4 && octets.all { decimal(it) in 0..255 }
     }
 
     /** Entries of a list option, split on newlines and commas. */

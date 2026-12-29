@@ -13,6 +13,11 @@ import android.content.Context
  */
 object RoutingMode {
 
+    /** Live proxy table source; replaced by tests so routing options need no JNI. */
+    internal var proxiesProvider: () -> Map<String, MihomoCore.Proxy> = { MihomoCore.proxies() }
+
+    private fun liveProxies(): Map<String, MihomoCore.Proxy> = proxiesProvider()
+
     /** Modes the home switch offers, in the order it shows them. */
     val SELECTABLE = listOf(
         MihomoCoreSettings.ProxyMode.RULE,
@@ -50,11 +55,11 @@ object RoutingMode {
      * `GLOBAL` selector, or null when the core is stopped.
      */
     fun globalExit(): String? =
-        MihomoCore.globalGroup()?.now?.takeIf { it.isNotBlank() && it != MihomoCore.GLOBAL_GROUP }
+        liveProxies()[MihomoCore.GLOBAL_GROUP]?.now?.takeIf { it.isNotBlank() && it != MihomoCore.GLOBAL_GROUP }
 
     /** Members offered by the global-exit picker: every group first, then every node. */
     fun globalExitOptions(): List<MihomoCore.Proxy> {
-        val proxies = MihomoCore.proxies()
+        val proxies = liveProxies()
         val members = proxies[MihomoCore.GLOBAL_GROUP]?.all.orEmpty()
             .filter { it != MihomoCore.GLOBAL_GROUP }
             .mapNotNull { proxies[it] }

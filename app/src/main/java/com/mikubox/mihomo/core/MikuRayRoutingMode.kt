@@ -19,6 +19,8 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     internal var selectProxyFn: (String, String) -> Boolean = { group, member -> MihomoCore.selectProxy(group, member) }
     internal var setModeFn: (String) -> Boolean = { mode -> MihomoCore.setMode(mode) }
     internal var selectGlobalExitFn: (String) -> Boolean = { name -> RoutingMode.selectGlobalExit(name) }
+    internal var proxiesProvider: () -> Map<String, MihomoCore.Proxy> = { RoutingMode.proxiesProvider() }
+    internal var groupOrderProvider: () -> List<String> = { MihomoCore.groupOrder() }
     private fun prefs(context: Context) = context.getSharedPreferences("mihomo_routing_choices", 0)
 
     fun configuredOptions(config: String): List<MikuRouting.Exit> {
@@ -62,10 +64,10 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     override fun activeProfileId(): String? = activeProfileId
 
     private fun liveGroups(): List<MikuRouting.Group> {
-        val proxies = MihomoCore.proxies()
+        val proxies = proxiesProvider()
         // The core reports its own document order; anything it did not list
         // (a group added by a provider) keeps the map's order behind it.
-        val ordered = (MihomoCore.groupOrder() + proxies.keys).distinct()
+        val ordered = (groupOrderProvider() + proxies.keys).distinct()
         return ordered.mapNotNull { name ->
             val proxy = proxies[name] ?: return@mapNotNull null
             if (name == MihomoCore.GLOBAL_GROUP || !proxy.isGroup) return@mapNotNull null

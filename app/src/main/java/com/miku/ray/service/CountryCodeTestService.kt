@@ -58,7 +58,6 @@ class CountryCodeTestService : Service() {
     private val destroyed = AtomicBoolean(false)
     @Volatile
     private var activeBatch: BatchState? = null
-    private var myGeneration: Int = 0
 
     private val cancelAction by lazy {
         val intent = Intent(this, CountryCodeTestService::class.java).putExtra(
@@ -82,7 +81,7 @@ class CountryCodeTestService : Service() {
         super.onCreate()
         synchronized(processLock) {
             clearPendingKillLocked()
-            myGeneration = instanceGeneration.incrementAndGet()
+            instanceGeneration.incrementAndGet()
             activeInstances.incrementAndGet()
         }
         com.miku.ray.MikuDiagnostics.impl?.attach(this)
@@ -98,9 +97,10 @@ class CountryCodeTestService : Service() {
         } finally {
             super.onDestroy()
             if (destroyed.compareAndSet(false, true)) {
-                val destroyGeneration = myGeneration
-                val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
-                if (com.miku.ray.MikuDiagnostics.impl != null && remainingActive == 0) {
+                val destroyGeneration = synchronized(processLock) {
+                    if (activeInstances.decrementAndGet() == 0) instanceGeneration.get() else null
+                }
+                if (com.miku.ray.MikuDiagnostics.impl != null && destroyGeneration != null) {
                     // This service is declared in its own process, just like CoreTestService.
                     scheduleProcessKill(destroyGeneration)
                 }

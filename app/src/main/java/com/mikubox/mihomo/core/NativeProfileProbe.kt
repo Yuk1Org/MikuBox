@@ -1,13 +1,12 @@
 package com.mikubox.mihomo.core
 
-import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import android.os.Process
 import com.miku.ray.MikuDiagnostics
 import com.miku.ray.handler.SettingsManager
 import com.miku.ray.handler.SpeedtestManager
+import com.miku.ray.handler.AppProcessIdentity
 import com.miku.ray.util.HttpUtil
 import com.miku.ray.dto.UrlContentRequest
 import com.miku.ray.ui.server.ConfigDocument
@@ -26,13 +25,7 @@ object NativeProfileProbe : MikuDiagnostics.Impl {
     private val lock = ReentrantLock()
     private val context get() = checkNotNull(MikuRayBridgeContext.application)
 
-    fun isProbeProcess(context: Context): Boolean = processName(context).let {
-        it.endsWith(":probe_delay") || it.endsWith(":probe_country")
-    }
-
-    private fun processName(context: Context): String =
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
-            .runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName.orEmpty()
+    fun isProbeProcess(context: Context): Boolean = AppProcessIdentity.isProbeProcess(context)
 
     internal fun prepare(config: String, port: Int, preferredExit: String? = null): Pair<String, String> {
         val loaded = Yaml(SafeConstructor(ConfigDocument.loaderOptions(allowDuplicateKeys = true))).load<Any>(config)
@@ -105,7 +98,7 @@ object NativeProfileProbe : MikuDiagnostics.Impl {
                 val selected = context.getSharedPreferences("mihomo_routing_choices", 0).getString("exit:${profile?.id}", null)
                 val (prepared, target) = prepare(config, port, selected)
                 MihomoCore.updateSystemDns(cm.getLinkProperties(network)?.dnsServers.orEmpty().mapNotNull { it.hostAddress })
-                val suffix = if (processName(context).endsWith(":probe_country")) "country" else "delay"
+                val suffix = if (AppProcessIdentity.currentProcessName(context)?.endsWith(":probe_country") == true) "country" else "delay"
                 MihomoCore.start(context, prepared, -1, homeName = "mihomo-probe-$suffix").getOrThrow()
                 coreStarted = true
                 check(target == "GLOBAL" || MihomoCore.selectProxy("GLOBAL", target)) { "Cannot select test outbound" }

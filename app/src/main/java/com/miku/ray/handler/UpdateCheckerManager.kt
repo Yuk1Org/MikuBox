@@ -21,11 +21,15 @@ object UpdateCheckerManager {
     /** The release's version.json asset, written by the release workflow. */
     private const val VERSION_ASSET = "version.json"
 
+    /** Release API base; replaceable in tests to point at a local server. */
+    @androidx.annotation.VisibleForTesting
+    var apiBaseUrl: String = AppConfig.APP_API_URL
+
     suspend fun checkForUpdate(context: Context, includePreRelease: Boolean = false): CheckUpdateResult = withContext(Dispatchers.IO) {
         val url = if (includePreRelease) {
-            AppConfig.APP_API_URL
+            apiBaseUrl
         } else {
-            AppConfig.APP_API_URL.concatUrl("latest")
+            apiBaseUrl.concatUrl("latest")
         }
 
         val proxyUsername = SettingsManager.getSocksUsername()
@@ -80,7 +84,7 @@ object UpdateCheckerManager {
             return CheckUpdateResult(hasUpdate = false)
         }
 
-        val latestVersion = latestRelease.tagName.orEmpty().removePrefix("v")
+        val latestVersion = latestRelease.tagName.removePrefix("v")
         LogUtil.i(
             AppConfig.TAG,
             "Found release: $latestVersion (current: $installedVersion/$installedCode)"
@@ -89,8 +93,7 @@ object UpdateCheckerManager {
         // Updates are decided by the release's version code (version.json),
         // not by parsing version names; the name compare is only the fallback
         // for a release published without the asset.
-        val assets = latestRelease.assets.orEmpty().filterNotNull()
-        val versionAssetUrl = assets.firstOrNull { it.name == VERSION_ASSET }
+        val versionAssetUrl = latestRelease.assets.firstOrNull { it.name == VERSION_ASSET }
             ?.browserDownloadUrl
             ?.takeIf { it.isNotBlank() }
         val latestCode = versionAssetUrl
@@ -107,12 +110,12 @@ object UpdateCheckerManager {
         return CheckUpdateResult(
             hasUpdate = true,
             latestVersion = latestVersion,
-            releaseNotes = latestRelease.body.orEmpty(),
-            releaseUrl = latestRelease.htmlUrl.orEmpty().ifBlank {
-                AppConfig.APP_API_URL.concatUrl("latest")
+            releaseNotes = latestRelease.body,
+            releaseUrl = latestRelease.htmlUrl.ifBlank {
+                apiBaseUrl.concatUrl("latest")
             },
             downloadUrl = abi?.let { runCatching { getDownloadUrl(latestRelease, it) }.getOrNull() },
-            isPreRelease = latestRelease.prerelease == true
+            isPreRelease = latestRelease.prerelease
         )
     }
 
@@ -197,14 +200,13 @@ object UpdateCheckerManager {
     private fun getDownloadUrl(release: GitHubRelease, abi: String): String {
         val fDroid = "fdroid"
 
-        val assetsByAbi = release.assets.orEmpty()
-            .filterNotNull()
-            .filter { asset -> asset.name?.contains(abi, true) == true }
+        val assetsByAbi = release.assets
+            .filter { asset -> asset.name.contains(abi, true) }
 
         val asset = if (BuildConfig.APPLICATION_ID.contains(fDroid, ignoreCase = true)) {
-            assetsByAbi.firstOrNull { it.name?.contains(fDroid) == true }
+            assetsByAbi.firstOrNull { it.name.contains(fDroid) }
         } else {
-            assetsByAbi.firstOrNull { it.name?.contains(fDroid) != true }
+            assetsByAbi.firstOrNull { !it.name.contains(fDroid) }
         }
 
         return asset?.browserDownloadUrl?.takeIf { it.isNotBlank() }

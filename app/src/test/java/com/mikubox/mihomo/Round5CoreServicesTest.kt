@@ -449,6 +449,7 @@ class Round5CoreServicesTest {
             service.connectionSoundHandler = { _, _ -> }
             service.tunnelEstablisher = { 42 }
             service.tunnelCloser = {}
+            service.routeReadinessFactory = { immediateRouteReadyHandle() }
             MihomoCoreSettings.setMode(context, MihomoCoreSettings.ProxyMode.RULE)
 
             // Superseded start: hold the routing state lock inside a public mode
@@ -1219,6 +1220,7 @@ class Round5CoreServicesTest {
             service.connectionSoundHandler = { _, _ -> }
             service.tunnelEstablisher = { 42 }
             service.tunnelCloser = {}
+            service.routeReadinessFactory = { immediateRouteReadyHandle() }
             service.exitIpProbe = {
                 ExitIpSnapshot.invalidate()
                 if (phase.get() == 0) ExitIpSnapshot.getOutcome { null }
@@ -2075,4 +2077,20 @@ class Round5CoreServicesTest {
         walk(root)
         return out
     }
+
+    private fun immediateRouteReadyHandle(): com.mikubox.mihomo.service.VpnRouteReadinessHandle =
+        object : com.mikubox.mihomo.service.VpnRouteReadinessHandle {
+            private var cancelled = false
+            override fun register() = Unit
+            override fun beginEstablish() = Unit
+            override fun arm(onReady: (com.mikubox.mihomo.service.VpnRouteReadyEvent<android.net.Network>) -> Unit) {
+                if (cancelled) return
+                val network = android.net.Network::class.java
+                    .getDeclaredConstructor(Int::class.javaPrimitiveType)
+                    .apply { isAccessible = true }
+                    .newInstance(9001)
+                onReady(com.mikubox.mihomo.service.VpnRouteReadyEvent(network, "tun0"))
+            }
+            override fun cancel() { cancelled = true }
+        }
 }

@@ -1,7 +1,7 @@
 # Ticket 06: Fix Scroll Geometry & Contrast on Progress and Form Dialogs
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Spec: `.scratch/embedded-ui-polish/spec.md`
 Wave: 2
 
@@ -29,3 +29,12 @@ Files owned:
 1. `TestProgressDialogController.show` with 0 rows stays compact (not forced to `320dp`), and with many rows caps list height safely for short/landscape viewports.
 2. `item_url_test_result` status colors meet readable contrast on light, dark, and AMOLED surfaces.
 3. Password, WebDAV, and subscription-import layouts use `wrap_content` scroll roots, `?attr/dialogPreferredPadding`, and no `48dp` outer vertical margins.
+
+## Comments
+
+- Replaced the progress dialog's fixed `320dp` result list with `wrap_content`, and `TestProgressDialogController` now caps the list against remaining screen height so 0 rows stay compact and long lists scroll on short/landscape viewports.
+- The read-only protocol chip stays vertically aligned with the ping label. Success/failure text no longer uses `colorPing` / `colorPingRed`: light success `#007A50`, night success `#3DDC97`, and failure `?attr/colorError`.
+- Password, WebDAV, and subscription-import dialogs now use `CappedNestedScrollView` with `wrap_content`, `?attr/dialogPreferredPadding`, and no `48dp` outer vertical margins. `SubscriptionImportNameDialog.kt` did not need changes.
+- Contrast on the default teal surfaces: light success `4.62:1` / `4.88:1`, light failure `5.55:1` / `5.85:1`, dark success `9.27:1` / `9.69:1`, dark failure `9.65:1` / `10.08:1`, AMOLED `#ff131313` success `10.51:1` and failure `10.94:1`.
+- Red: `DialogScrollGeometryTest` failed 4/5 (`0-row list height=320px`, landscape list `320px` on a `320px` screen, light failure contrast `3.16:1`, password layout missing `dialogPreferredPadding`).
+- Green: `./gradlew :app:testDebugUnitTest --tests 'com.mikubox.mihomo.DialogScrollGeometryTest' --tests 'com.mikubox.mihomo.UiFeedbackAndWeatherTest' --no-daemon --console=plain` → DialogScrollGeometryTest 5/5, UiFeedbackAndWeatherTest 21/21. `git diff --check` was clean.

@@ -1,7 +1,7 @@
 # Ticket 08: QR Scanner Insets, Theme Swatch A11y & ExitPicker Touch Targets
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Spec: `.scratch/embedded-ui-polish/spec.md`
 Wave: 2
 
@@ -34,3 +34,12 @@ Files owned:
 2. `ThemeColorDialog`: swatches expose non-empty `contentDescription`, check icon contrast works on both very light and very dark swatches, and grid uses dialog-preferred padding.
 3. `QrCaptureActivity`: applies system-bar insets to flashlight/top controls without clipping.
 4. `dialog_app_icon_picker` & `dialog_tab_icon_picker` have bounded max height and aligned corner radius.
+
+## Comments
+
+- `QrCaptureActivity` now draws edge-to-edge and pads a flashlight overlay with `systemBars | displayCutout` insets. The flashlight keeps `qr_flashlight_toggle`, a 48dp target, and a dark scrim so the white icon stays readable on light previews.
+- `ThemeColorDialog` swatches use `dialogPreferredPadding`, expose `#RRGGBB` plus selected state, and tint the check/pencil from swatch contrast instead of `textColorPrimaryInverse`.
+- App/tab icon pickers wrap their grids in `CappedNestedScrollView` with dialog padding; the tab None row radius is `18dp`.
+- `ExitPickerPanel` region/category pills are `48dp` touch targets with a `7dp` inset visual pill, and search is an outlined `TextInputLayout` that still filters exits.
+- Red: `ExitPickerPanelTest` failed on 34px pills and a missing outlined search field; `ThemeColorAndScannerA11yTest` failed on 4dp theme padding, missing swatch descriptions, uncapped icon pickers, and flashlight insets/scrim.
+- Green: `./gradlew :app:testDebugUnitTest --tests 'com.mikubox.mihomo.ExitPickerPanelTest' --tests 'com.mikubox.mihomo.ThemeColorAndScannerA11yTest' --no-daemon --console=plain` → ExitPickerPanelTest 3/3, ThemeColorAndScannerA11yTest 5/5. `git diff --check` was clean.

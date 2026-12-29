@@ -12,6 +12,8 @@ import android.widget.ImageView
 import androidx.annotation.ColorInt
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
 import androidx.fragment.app.DialogFragment
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
@@ -29,6 +31,14 @@ class ThemeColorDialog : DialogFragment() {
         const val TAG = "ThemeColorDialog"
 
         val THEME_KEYS = (1..16).map { it.toString() }
+
+        fun contrastCheckedTint(@ColorInt swatch: Int): Int {
+            val lightIcon = Color.WHITE
+            val darkIcon = Color.parseColor("#FF121212")
+            val lightContrast = ColorUtils.calculateContrast(lightIcon, swatch or 0xFF000000.toInt())
+            val darkContrast = ColorUtils.calculateContrast(darkIcon, swatch or 0xFF000000.toInt())
+            return if (darkContrast >= lightContrast) darkIcon else lightIcon
+        }
 
         fun show(
             fragmentManager: androidx.fragment.app.FragmentManager,
@@ -73,6 +83,13 @@ class ThemeColorDialog : DialogFragment() {
             applyCircleDrawable(circle, m3PrimaryColor, isSelected)
 
             check.visibility = if (isSelected) View.VISIBLE else View.GONE
+            check.imageTintList = android.content.res.ColorStateList.valueOf(contrastCheckedTint(m3PrimaryColor))
+            itemView.isSelected = isSelected
+            itemView.contentDescription = swatchDescription(m3PrimaryColor)
+            ViewCompat.setStateDescription(
+                itemView,
+                if (isSelected) requireContext().getString(R.string.a11y_selected) else null,
+            )
 
             itemView.setOnClickListener {
                 activity?.let { act -> ThemeManager.setAndSaveTheme(act, key) }
@@ -103,9 +120,13 @@ class ThemeColorDialog : DialogFragment() {
 
             customIcon.setImageResource(RemixR.drawable.rmx_pencil_line)
             customIcon.visibility = View.VISIBLE
-
-            val lum = calculateLuminance(m3CustomPrimary)
-            customIcon.setColorFilter(if (lum > 0.4f) Color.BLACK else Color.WHITE)
+            customIcon.imageTintList = android.content.res.ColorStateList.valueOf(contrastCheckedTint(m3CustomPrimary))
+            customItemView.isSelected = isCustomSelected
+            customItemView.contentDescription = swatchDescription(m3CustomPrimary)
+            ViewCompat.setStateDescription(
+                customItemView,
+                if (isCustomSelected) requireContext().getString(R.string.a11y_selected) else null,
+            )
 
             customItemView.setOnClickListener {
                 dismiss()
@@ -136,12 +157,8 @@ class ThemeColorDialog : DialogFragment() {
         view.background = drawable
     }
 
-    private fun calculateLuminance(@ColorInt color: Int): Float {
-        val r = Color.red(color)   / 255f
-        val g = Color.green(color) / 255f
-        val b = Color.blue(color)  / 255f
-        return 0.2126f * r + 0.7152f * g + 0.0722f * b
-    }
+    private fun swatchDescription(@ColorInt color: Int): String =
+        String.format("#%06X", 0xFFFFFF and color)
 
     private fun dpToPx(dp: Int): Int =
     (dp * resources.displayMetrics.density).toInt()

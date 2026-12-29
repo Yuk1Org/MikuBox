@@ -3,6 +3,7 @@ package com.mikubox.mihomo
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 
 /**
@@ -16,6 +17,8 @@ import kotlinx.coroutines.launch
  * own setup follows.
  */
 class MikuApp : com.miku.ray.AngApplication() {
+
+    private val autoUpdateCheckStarted = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -43,7 +46,7 @@ class MikuApp : com.miku.ray.AngApplication() {
         if (!isMainProcess()) return
         // Everything above is process-level wiring: it is shared by the main
         // process and probe processes alike. Everything below is main-process
-        // work (scheduling, seeding, auto-update) and runs only in main.
+        // work (scheduling and seeding) and runs only in main.
         // Scheduling does not gate the first frame. The home screen refreshes
         // its persisted profile mirror on IO when resumed, instead of parsing
         // every configuration here and repeating it on the main thread there.
@@ -82,24 +85,48 @@ class MikuApp : com.miku.ray.AngApplication() {
         // runs, and every ported activity wraps its context with the chosen
         // locale. This app kept a second copy of both, which is what the app's
         // settings store used to hold; it is gone.
-        // Update auto-check: opt-in from About & updates (off by default). The
-        // process-wide scope outlives SplashActivity, whose own lifecycle would
-        // cancel a per-activity launch before the request could finish.
-        if (com.miku.ray.handler.MmkvManager.decodeSettingsBool(com.miku.ray.AppConfig.PREF_AUTO_CHECK_UPDATE, false)) {
-            val checkScope = kotlinx.coroutines.CoroutineScope(
-                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
-            )
-            checkScope.launch {
-                val result = runCatching {
-                    com.miku.ray.handler.UpdateCheckerManager.checkForUpdate(
-                        this@MikuApp,
-                        com.miku.ray.handler.MmkvManager.decodeSettingsBool(
-                            com.miku.ray.AppConfig.PREF_CHECK_UPDATE_PRE_RELEASE, false
-                        ),
-                    )
-                }.getOrNull()
-                if (result?.hasUpdate == true) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+        // Update auto-check is opt-in and belongs to a real UI launch, not to
+        // process creation. WorkManager, widgets, tiles and boot wakeups start
+        // this process with no Activity, and those silent starts must not hit
+        // GitHub or toast over another app.
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        super.onActivityResumed(activity)
+        maybeStartAutoUpdateCheck(activity)
+    }
+
+    private fun maybeStartAutoUpdateCheck(activity: Activity) {
+        if (!runCatching { isMainProcess() }.getOrDefault(false)) return
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (activity is com.miku.ray.ui.checkupdate.CheckUpdateActivity) return
+        if (activity is com.mikubox.mihomo.service.VpnRequestActivity) return
+        // Read the live preference. If auto-check is currently off, leave the
+        // once-per-launch flag untouched so a later enable can still check.
+        if (!com.miku.ray.handler.MmkvManager.decodeSettingsBool(com.miku.ray.AppConfig.PREF_AUTO_CHECK_UPDATE, false)) {
+            return
+        }
+        if (!autoUpdateCheckStarted.compareAndSet(false, true)) return
+        // The process-wide scope outlives SplashActivity, whose own lifecycle
+        // would cancel a per-activity launch before the request could finish.
+        val checkScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        )
+        checkScope.launch {
+            val result = runCatching {
+                com.miku.ray.handler.UpdateCheckerManager.checkForUpdate(
+                    this@MikuApp,
+                    com.miku.ray.handler.MmkvManager.decodeSettingsBool(
+                        com.miku.ray.AppConfig.PREF_CHECK_UPDATE_PRE_RELEASE, false
+                    ),
+                )
+            }.getOrNull()
+            if (result?.hasUpdate == true) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (com.miku.ray.extension.ForegroundActivityTracker.currentActivity == null) {
+                        return@withContext
+                    }
+                    runCatching {
                         android.widget.Toast.makeText(
                             this@MikuApp,
                             getString(com.mikubox.mihomo.R.string.update_available_toast, result.latestVersion),

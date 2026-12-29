@@ -55,6 +55,7 @@ class CountryCodeTestService : Service() {
     private val workerScope = CoroutineScope(Dispatchers.IO)
     private var worker: Job? = null
     private val progressLock = Any()
+    private val destroyed = AtomicBoolean(false)
     @Volatile
     private var activeBatch: BatchState? = null
     private var myGeneration: Int = 0
@@ -66,7 +67,7 @@ class CountryCodeTestService : Service() {
         )
         val pendingIntent = PendingIntent.getService(
             this,
-            NotificationChannelType.CORE_TEST.notificationId + 1,
+            NotificationChannelType.COUNTRY_CODE_TEST.notificationId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -90,19 +91,20 @@ class CountryCodeTestService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        cancelActiveBatch()
-        NotificationHelper.stopForeground(this)
-        com.miku.ray.MikuDiagnostics.impl?.detach(this)
-        super.onDestroy()
-        if (com.miku.ray.MikuDiagnostics.impl != null) {
-            // This service is declared in its own process, just like CoreTestService.
-            val destroyGeneration = myGeneration
-            val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
-            if (remainingActive == 0) {
-                scheduleProcessKill(destroyGeneration)
+        try {
+            cancelActiveBatch()
+            NotificationHelper.stopForeground(this)
+            com.miku.ray.MikuDiagnostics.impl?.detach(this)
+        } finally {
+            super.onDestroy()
+            if (destroyed.compareAndSet(false, true)) {
+                val destroyGeneration = myGeneration
+                val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
+                if (com.miku.ray.MikuDiagnostics.impl != null && remainingActive == 0) {
+                    // This service is declared in its own process, just like CoreTestService.
+                    scheduleProcessKill(destroyGeneration)
+                }
             }
-        } else {
-            activeInstances.updateAndGet { maxOf(0, it - 1) }
         }
     }
 
@@ -112,15 +114,17 @@ class CountryCodeTestService : Service() {
         }
         NotificationHelper.startForeground(
             this,
-            NotificationChannelType.CORE_TEST,
+            NotificationChannelType.COUNTRY_CODE_TEST,
             AppNameHelper.getDisplayName(this),
             getString(R.string.title_country_code_all_server),
             cancelAction
         )
         val message = intent?.serializable<CountryCodeTestMessage>("content")
         if (message == null) {
-            NotificationHelper.stopForeground(this)
-            stopSelf(startId)
+            if (activeBatch == null) {
+                NotificationHelper.stopForeground(this)
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
@@ -128,8 +132,10 @@ class CountryCodeTestService : Service() {
             AppConfig.MSG_COUNTRY_CODE_START -> handleStart(message, startId)
             AppConfig.MSG_COUNTRY_CODE_CANCEL -> handleCancel(message.requestId, startId)
             else -> {
-                NotificationHelper.stopForeground(this)
-                stopSelf(startId)
+                if (activeBatch == null) {
+                    NotificationHelper.stopForeground(this)
+                    stopSelf(startId)
+                }
             }
         }
         return START_NOT_STICKY
@@ -195,7 +201,7 @@ class CountryCodeTestService : Service() {
                                 val current = completed.incrementAndGet()
                                 val progress = TestProgressInfo(guid, 0L, current, targetGuids.size)
                                 NotificationHelper.updateNotification(
-                                    channelType = NotificationChannelType.CORE_TEST,
+                                    channelType = NotificationChannelType.COUNTRY_CODE_TEST,
                                     context = this@CountryCodeTestService,
                                     title = getString(R.string.title_country_code_all_server),
                                     content = getString(
@@ -228,7 +234,7 @@ class CountryCodeTestService : Service() {
                 sendFinishOnce(batch)
                 if (stillCurrent) {
                     NotificationHelper.stopForeground(this@CountryCodeTestService)
-                    stopSelf(startId)
+                    stopSelf()
                 }
             }
         }
@@ -317,6 +323,14 @@ class CountryCodeTestService : Service() {
     }
 
     private fun handleCancel(requestId: String, startId: Int) {
+        val ignoredStale = synchronized(progressLock) {
+            val current = activeBatch
+            requestId.isNotEmpty() && current != null && current.requestId != requestId
+        }
+        if (ignoredStale) {
+            LogUtil.d(AppConfig.TAG, "Ignoring stale country-code cancel for requestId=$requestId")
+            return
+        }
         cancelActiveBatch(overrideRequestId = requestId)
         NotificationHelper.stopForeground(this)
         stopSelf(startId)

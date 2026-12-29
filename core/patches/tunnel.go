@@ -746,14 +746,14 @@ func handleUDPConn(packet C.PacketAdapter) {
 			if err != nil {
 				activeSenders.CompareAndDelete(key, sender)
 				sender.Close()
-				natTable.Delete(key)
+				natTable.CompareAndDelete(key, sender)
 				return
 			}
 			if dialCtx.Err() != nil {
 				activeSenders.CompareAndDelete(key, sender)
 				_ = pc.Close()
 				sender.Close()
-				natTable.Delete(key)
+				natTable.CompareAndDelete(key, sender)
 				return
 			}
 			// Track sender.Process in the session so DrainSessions waits for any

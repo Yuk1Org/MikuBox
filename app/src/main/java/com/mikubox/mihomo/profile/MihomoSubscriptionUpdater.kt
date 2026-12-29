@@ -138,16 +138,18 @@ object MihomoSubscriptionUpdater {
         // here, and the flag promises the provider is never contacted
         // directly. Skipping is a failure the caller can show, not a silent
         // direct fetch.
+        val safeEndpoint = profile.subscriptionUrl?.let { raw ->
+            runCatching {
+                val parsed = URL(raw)
+                "${parsed.protocol}://${parsed.host}"
+            }.getOrDefault("invalid-url")
+        } ?: "invalid-url"
         if (blockedWhileDisconnected(profile)) {
             throw BlockedWhileDisconnected(
-                "updateWhenConnectedOnly is set and the tunnel is down; not contacting ${profile.subscriptionUrl}",
+                "updateWhenConnectedOnly is set and the tunnel is down; not contacting $safeEndpoint",
             )
         }
         val url = requireNotNull(profile.subscriptionUrl)
-        val safeEndpoint = runCatching {
-            val parsed = URL(url)
-            "${parsed.protocol}://${parsed.host}"
-        }.getOrDefault("invalid-url")
         val routeThroughProxy = profile.updateThroughProxy &&
             (profile.config.isNotBlank() || VpnController.isRunning)
         val startedAt = System.nanoTime()
@@ -310,6 +312,9 @@ object MihomoSubscriptionUpdater {
                 // ongoing notification has to leave even when some fail.
                 profiles.forEach { profile ->
                     if (blockedWhileDisconnected(profile)) return@forEach
+                    if (profile.updateThroughProxy && profile.config.isNotBlank() && !VpnController.isRunning) {
+                        return@forEach
+                    }
                     val intervalMs = profile.updateIntervalMinutes.coerceAtLeast(15) * 60_000L
                     val graceMs = minOf(60_000L, intervalMs / 10)
                     val age = System.currentTimeMillis() - profile.updatedAtMillis

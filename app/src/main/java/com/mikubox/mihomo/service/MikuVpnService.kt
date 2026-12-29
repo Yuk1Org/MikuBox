@@ -489,7 +489,9 @@ class MikuVpnService : VpnService(), ServiceControl {
                     CoreServiceRuntime.stop(this)
                     return@execute
                 }
-                com.mikubox.mihomo.core.MikuRayRoutingMode.onStarted(this, profile?.id)
+                com.mikubox.mihomo.core.MikuRayRoutingMode.onStarted(this, profile?.id) {
+                    generation.get() == request
+                }
                 MihomoTrafficStore.begin(profile)
                 val totalStartupMs = (System.nanoTime() - startupAt) / 1_000_000L
                 checkpointHandler.post {
@@ -653,26 +655,36 @@ class MikuVpnService : VpnService(), ServiceControl {
             // Through the tunnel: the probe exits where user traffic exits, and
             // it already knows how to race endpoints and tolerate one hanging.
             // A failed probe keeps the previous reading instead of blanking it.
-            val fetched = runCatching { SpeedtestManager.getRemoteIPInfo(direct = false) }.getOrNull()
+            val outcome = try {
+                SpeedtestManager.getRemoteIPInfoOutcome(direct = false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                ExitIpSnapshot.Outcome.Failed
+            }
             if (generation.get() != request || epoch != exitIpEpoch) return@launch
-            if (fetched != null) {
-                exitIpDisplay = fetched
-                exitIpFailures = 0
-                // The screen fills its readout from the requests it sends; a
-                // reading obtained here — after the backoff expires, or when
-                // its own retries ran out — has to reach it too, or a blank
-                // line stays blank until the user happens to trigger a probe.
-                MessageUtil.sendMsg2UI(this@MikuVpnService, AppConfig.MSG_MEASURE_IP_SUCCESS, fetched, "")
-            } else {
-                exitIpFailures++
-                if (exitIpFailures == EXIT_PROBE_UNRESPONSIVE_AFTER) {
-                    // Once per transition, not per round: each round already
-                    // logs its own per-endpoint detail, and this marks the
-                    // moment the notification's exit line switches from "…"
-                    // to the no-answer text.
-                    LogUtil.w(message =
-                        "the exit has answered none of the last $exitIpFailures probe rounds while the tunnel is up " +
-                        "(${SpeedtestManager.lastFailureDetail.orEmpty()})")
+            when (outcome) {
+                is ExitIpSnapshot.Outcome.Value -> {
+                    exitIpDisplay = outcome.text
+                    exitIpFailures = 0
+                    // The screen fills its readout from the requests it sends; a
+                    // reading obtained here — after the backoff expires, or when
+                    // its own retries ran out — has to reach it too, or a blank
+                    // line stays blank until the user happens to trigger a probe.
+                    MessageUtil.sendMsg2UI(this@MikuVpnService, AppConfig.MSG_MEASURE_IP_SUCCESS, outcome.text, "")
+                }
+                ExitIpSnapshot.Outcome.SuppressedByBackoff -> Unit
+                ExitIpSnapshot.Outcome.Failed -> {
+                    exitIpFailures++
+                    if (exitIpFailures == EXIT_PROBE_UNRESPONSIVE_AFTER) {
+                        // Once per transition, not per round: each round already
+                        // logs its own per-endpoint detail, and this marks the
+                        // moment the notification's exit line switches from "…"
+                        // to the no-answer text.
+                        LogUtil.w(message =
+                            "the exit has answered none of the last $exitIpFailures probe rounds while the tunnel is up " +
+                            "(${SpeedtestManager.lastFailureDetail.orEmpty()})")
+                    }
                 }
             }
         }

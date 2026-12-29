@@ -9,7 +9,6 @@ import android.os.Bundle
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.miku.ray.AppConfig
-import com.miku.ray.AppConfig.ANG_PACKAGE
 import com.miku.ray.extension.ForegroundActivityTracker
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsManager
@@ -43,14 +42,16 @@ open class AngApplication : Application(), Application.ActivityLifecycleCallback
     }
 
     private val workManagerConfiguration: Configuration = Configuration.Builder()
-    .setDefaultProcessName("${ANG_PACKAGE}:bg")
-    .build()
+        .build()
+
+    protected open fun isMainProcess(): Boolean = true
 
     override fun onCreate() {
         super.onCreate()
         CrashHandler.install()
 
         MmkvManager.initialize(this)
+        if (!isMainProcess()) return
         SettingsManager.initApp(this)
 
         ForegroundActivityTracker.register(this)

@@ -82,7 +82,11 @@ class SearchPreferenceAdapter extends RecyclerView.Adapter<SearchPreferenceAdapt
 
         h.root.setOnClickListener(v -> {
                 if (onItemClickListener != null) {
-                    onItemClickListener.onItemClicked(listItem, h.getAdapterPosition());
+                    int adapterPosition = h.getBindingAdapterPosition();
+                    if (adapterPosition == RecyclerView.NO_POSITION || adapterPosition < 0 || adapterPosition >= dataset.size()) {
+                        return;
+                    }
+                    onItemClickListener.onItemClicked(dataset.get(adapterPosition), adapterPosition);
                 }
         });
     }

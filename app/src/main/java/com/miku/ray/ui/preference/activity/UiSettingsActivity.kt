@@ -2,6 +2,7 @@ package com.miku.ray.ui.preference.activity
 
 import com.miku.ray.remixicon.R as RemixR
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
 import android.net.Uri
@@ -242,20 +243,25 @@ class UiSettingsActivity : BaseActivity() {
 
         private val pickCustomFontFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@registerForActivityResult
+            if (uri == null || !isAdded) return@registerForActivityResult
+            val appContext = requireContext().applicationContext
             lifecycleScope.launch {
                 val savedFile = withContext(Dispatchers.IO) {
-                    val displayName = queryDisplayName(uri)
-                    CustomFontManager.saveFontFile(requireContext(), uri, displayName)
+                    val displayName = queryDisplayName(appContext, uri)
+                    CustomFontManager.saveFontFile(appContext, uri, displayName)
                 }
                 if (savedFile != null) {
                     MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_USE_CUSTOM, true)
+                }
+                if (!isAdded) return@launch
+                val ctx = context ?: return@launch
+                if (savedFile != null) {
                     customFontSwitch?.isChecked = true
                     appFont?.isEnabled = false
                     updateCustomFontSummary()
                     SettingsChangeManager.requestRecreate()
                 } else {
-                    requireContext().toastError(getString(R.string.custom_font_invalid))
+                    ctx.toastError(getString(R.string.custom_font_invalid))
                 }
             }
         }
@@ -544,9 +550,14 @@ class UiSettingsActivity : BaseActivity() {
             }
         }
 
-        private suspend fun queryDisplayName(uri: Uri): String? = withContext(Dispatchers.IO) {
+        private suspend fun queryDisplayName(uri: Uri): String? {
+            val appContext = context?.applicationContext ?: return null
+            return queryDisplayName(appContext, uri)
+        }
+
+        private suspend fun queryDisplayName(appContext: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
             try {
-                requireContext().contentResolver.query(
+                appContext.contentResolver.query(
                     uri,
                     arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
                     null,

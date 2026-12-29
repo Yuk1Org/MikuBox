@@ -40,18 +40,21 @@ object ShadowsocksFmt : FmtBase() {
             val queryParam = getQueryParam(uri)
             getItemFormQuery(config, queryParam)
 
-            if (queryParam["plugin"]?.contains("obfs=http") == true) {
+            queryParam["plugin"]?.let { rawPlugin ->
+                val parts = splitPluginOptions(rawPlugin)
                 val queryPairs = HashMap<String, String>()
-                for (pair in queryParam["plugin"]?.split(";") ?: listOf()) {
-                    val idx = pair.split("=", limit = 2)
-                    if (idx.size == 2) {
-                        queryPairs[idx.first()] = idx.last()
+                for (pair in parts.drop(1)) {
+                    val (key, value) = splitPluginKeyValue(pair)
+                    if (value != null) {
+                        queryPairs[key.trim()] = value
                     }
                 }
-                config.network = NetworkType.TCP.type
-                config.headerType = "http"
-                config.host = queryPairs["obfs-host"]
-                config.path = queryPairs["path"]
+                if (queryPairs["obfs"] == "http") {
+                    config.network = NetworkType.TCP.type
+                    config.headerType = "http"
+                    config.host = queryPairs["obfs-host"]
+                    config.path = queryPairs["path"]
+                }
             }
         }
 
@@ -98,13 +101,68 @@ object ShadowsocksFmt : FmtBase() {
         val pw = "${config.method.orEmpty()}:${config.password.orEmpty()}"
         val dicQuery = if (config.headerType.equals("http", ignoreCase = true)) {
             val pluginParts = mutableListOf("obfs-local", "obfs=http")
-            config.host?.trim()?.takeIf { it.isNotEmpty() }?.let { pluginParts += "obfs-host=$it" }
-            config.path?.trim()?.takeIf { it.isNotEmpty() }?.let { pluginParts += "path=$it" }
+            config.host?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                pluginParts += "obfs-host=${escapePluginOptionValue(it)}"
+            }
+            config.path?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                pluginParts += "path=${escapePluginOptionValue(it)}"
+            }
             hashMapOf("plugin" to pluginParts.joinToString(";"))
         } else {
             null
         }
 
         return toUri(config, Utils.encode(pw, true), dicQuery)
+    }
+
+    private fun escapePluginOptionValue(value: String): String =
+        buildString(value.length) {
+            for (ch in value) {
+                if (ch == '\\' || ch == ';' || ch == '=') append('\\')
+                append(ch)
+            }
+        }
+
+    private fun splitPluginOptions(rawPlugin: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var escaped = false
+        for (ch in rawPlugin) {
+            if (escaped) {
+                current.append('\\').append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == ';') {
+                parts.add(current.toString())
+                current.clear()
+            } else {
+                current.append(ch)
+            }
+        }
+        if (escaped) current.append('\\')
+        parts.add(current.toString())
+        return parts
+    }
+
+    private fun splitPluginKeyValue(part: String): Pair<String, String?> {
+        val key = StringBuilder()
+        val value = StringBuilder()
+        var inValue = false
+        var escaped = false
+        for (ch in part) {
+            if (escaped) {
+                (if (inValue) value else key).append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (!inValue && ch == '=') {
+                inValue = true
+            } else {
+                (if (inValue) value else key).append(ch)
+            }
+        }
+        if (escaped) (if (inValue) value else key).append('\\')
+        return key.toString() to if (inValue) value.toString() else null
     }
 }

@@ -12,6 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 
 class BlurBottomIntensityDialog @JvmOverloads constructor(
@@ -39,8 +40,8 @@ class BlurBottomIntensityDialog @JvmOverloads constructor(
         val sliderRadius = dialogView.findViewById<Slider>(R.id.slider_blur_bottom_radius)
         val sliderAlpha = dialogView.findViewById<Slider>(R.id.slider_blur_bottom_alpha)
 
-        sliderRadius.value = originalRadius.coerceIn(0f, 25f)
-        sliderAlpha.value = originalAlpha.toFloat().coerceIn(0f, 100f)
+        sliderRadius.value = ThemeShareManager.snapToStep(originalRadius, 0f, 25f, 0.5f)
+        sliderAlpha.value = ThemeShareManager.snapToStep(originalAlpha.toFloat(), 0f, 100f, 1f)
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.pref_blur_bottom_intensity)

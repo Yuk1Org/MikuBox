@@ -23,7 +23,9 @@ import com.miku.ray.util.SearchBarChipMode
 import com.miku.ray.BuildConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.handler.SettingsManager
 import com.miku.ray.util.JsonUtil
+import com.miku.ray.util.ProxyAuthenticator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +34,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionSpec
+import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -114,7 +117,8 @@ object WeatherHelper {
         val dailySunsetIso: List<String> = emptyList(),
         val dailyDaylightDurationSeconds: List<Double> = emptyList(),
         val dailySunshineDurationSeconds: List<Double> = emptyList(),
-        val airQualityIndex: Int? = null
+        val airQualityIndex: Int? = null,
+        val timezoneId: String? = null
     ) {
         fun toWeatherResult(): WeatherResult = WeatherResult(
             emoji = weatherConditionForCode(weatherCode).emoji(isDay),
@@ -351,13 +355,35 @@ object WeatherHelper {
         return true
     }
 
+    internal fun hasAllCacheLists(entry: WeatherCacheEntry): Boolean {
+        return listOf<Any?>(
+            entry.hourlyTimeIso,
+            entry.hourlyTemperatureCelsius,
+            entry.hourlyWeatherCode,
+            entry.hourlyPrecipitationProbability,
+            entry.hourlyIsDay,
+            entry.dailyDateIso,
+            entry.dailyWeatherCode,
+            entry.dailyTemperatureMaxCelsius,
+            entry.dailyTemperatureMinCelsius,
+            entry.dailyPrecipitationProbabilityMax,
+            entry.dailyApparentTemperatureMaxCelsius,
+            entry.dailyApparentTemperatureMinCelsius,
+            entry.dailyPrecipitationSumMm,
+            entry.dailyUvIndexMax,
+            entry.dailySunriseIso,
+            entry.dailySunsetIso,
+            entry.dailyDaylightDurationSeconds,
+            entry.dailySunshineDurationSeconds,
+        ).none { it == null }
+    }
+
     private fun readCacheEntry(): WeatherCacheEntry? {
         val json = MmkvManager.decodeSettingsString(AppConfig.PREF_WEATHER_CACHE_ENTRY, "")
         if (json.isNullOrBlank()) return null
         return try {
             val entry = JsonUtil.fromJsonSafe(json, WeatherCacheEntry::class.java) ?: return null
-            entry.dailyUvIndexMax.size
-            entry.dailySunriseIso.size
+            if (!hasAllCacheLists(entry)) return null
             entry
         } catch (e: Exception) {
             null
@@ -379,30 +405,56 @@ object WeatherHelper {
         _chipWeather.value = getCachedWeatherStale()
     }
 
-    private val client by lazy {
+    private val baseClient by lazy {
         OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .connectionSpecs(
-            listOf(
-                ConnectionSpec.CLEARTEXT,
-                ConnectionSpec.MODERN_TLS,
-                ConnectionSpec.COMPATIBLE_TLS
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .connectionSpecs(
+                listOf(
+                    ConnectionSpec.MODERN_TLS,
+                    ConnectionSpec.COMPATIBLE_TLS
+                )
             )
-        )
-        .proxySelector(object : ProxySelector() {
+            .followSslRedirects(false)
+            .build()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    fun buildClient(
+        httpPort: Int = SettingsManager.getHttpPort(),
+        proxyUsername: String? = SettingsManager.getSocksUsername(),
+        proxyPassword: String? = SettingsManager.getSocksPassword(),
+    ): OkHttpClient {
+        val builder = baseClient.newBuilder()
+            .proxySelector(object : ProxySelector() {
                 override fun select(uri: URI?): List<Proxy> {
-                    return listOf(
-                        Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 10809)),
-                        Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", 10808)),
-                        Proxy.NO_PROXY
-                    )
+                    return if (httpPort in 1..65535) {
+                        listOf(
+                            Proxy(Proxy.Type.HTTP, InetSocketAddress(AppConfig.LOOPBACK, httpPort)),
+                            Proxy.NO_PROXY
+                        )
+                    } else {
+                        listOf(Proxy.NO_PROXY)
+                    }
                 }
 
                 override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
                 }
-        })
-        .build()
+            })
+
+        val basicAuth = if (
+            httpPort in 1..65535 &&
+            !proxyUsername.isNullOrBlank() &&
+            !proxyPassword.isNullOrBlank()
+        ) {
+            Credentials.basic(proxyUsername, proxyPassword, Charsets.UTF_8).also { auth ->
+                builder.proxyAuthenticator(ProxyAuthenticator.basic(auth))
+            }
+        } else {
+            null
+        }
+        builder.addNetworkInterceptor(ProxyAuthenticator.httpOnlyPreemptiveInterceptor(basicAuth))
+        return builder.build()
     }
 
     // Both location permission checks and SecurityException handling are in this function.
@@ -575,7 +627,8 @@ object WeatherHelper {
             dailySunriseIso = daily?.sunrise ?: emptyList(),
             dailySunsetIso = daily?.sunset ?: emptyList(),
             dailyDaylightDurationSeconds = daily?.daylightDuration ?: emptyList(),
-            dailySunshineDurationSeconds = daily?.sunshineDuration ?: emptyList()
+            dailySunshineDurationSeconds = daily?.sunshineDuration ?: emptyList(),
+            timezoneId = response.timezone?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -594,7 +647,10 @@ object WeatherHelper {
 
     private const val WEATHER_RESPONSE_MAX_BYTES = 2L * 1024L * 1024L
 
-    private fun getBody(url: String): String? = getBody(url, client)
+    private fun getBody(url: String): String? {
+        if (!url.startsWith("https://", ignoreCase = true)) return null
+        return getBody(url, buildClient())
+    }
 
     @androidx.annotation.VisibleForTesting
     fun getBody(url: String, httpClient: OkHttpClient): String? {

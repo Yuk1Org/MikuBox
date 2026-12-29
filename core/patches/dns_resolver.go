@@ -349,7 +349,7 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 				defer r.bgWG.Done()
 				result := <-ch
 				ret, err, shared := result.Val, result.Err, result.Shared
-				if err != nil && !shared && ret.Opcode < retryMax && !r.isShutdown() { // retry
+				if err != nil && !shared && !r.isShutdown() && ret != nil && ret.Opcode < retryMax { // retry
 					r.spawnBG(func() { <-r.group.DoChan(q.String(), fn) })
 				}
 			}()
@@ -358,7 +358,7 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 	}
 
 	ret, err, shared := result.Val, result.Err, result.Shared
-	if err != nil && !shared && ret.Opcode < retryMax && !r.isShutdown() { // retry
+	if err != nil && !shared && !r.isShutdown() && ret != nil && ret.Opcode < retryMax { // retry
 		r.spawnBG(func() { <-r.group.DoChan(q.String(), fn) })
 	}
 

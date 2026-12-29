@@ -684,7 +684,8 @@ class BackupAndThemeSafetyTest {
         assertEquals(AppConfig.BANNER_CHARACTER_WIDTH_DEFAULT, charWidth, 0.0001f)
         assertEquals(AppConfig.SNOWFLAKES_SPEED_DEFAULT, snowSpeed, 0.0001f)
         assertEquals(2f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_PARTICLES_SPEED_FACTOR, -1f), 0.0001f)
-        assertEquals(1.75f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SIZE, -1f), 0.0001f)
+        // dialog_snowflakes_settings.xml defines stepSize=0.1 (0.5..2.0), so 1.75 snaps to 1.8f.
+        assertEquals(1.8f, MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SIZE, -1f), 0.0001f)
 
         assertTrue("PREF_CONFIRM_REMOVE must fall back to default true", MmkvManager.decodeSettingsBool(AppConfig.PREF_CONFIRM_REMOVE, false))
         assertTrue("PREF_SOUND_ON_CONNECT must fall back to default true", MmkvManager.decodeSettingsBool(AppConfig.PREF_SOUND_ON_CONNECT, false))

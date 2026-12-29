@@ -150,15 +150,18 @@ object MihomoSubscriptionDecoder {
     }
 
     private fun applyShadowsocksPlugin(rawPlugin: String?, entries: ProxyEntries) {
-        val parts = rawPlugin?.split(';')?.map(String::trim)?.filter(String::isNotEmpty) ?: return
+        val parts = rawPlugin?.let(::splitPluginOptions)
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?: return
         val pluginName = parts.firstOrNull() ?: return
         val isObfs = pluginName == "obfs-local" || pluginName == "simple-obfs"
         entries.set("plugin", value = if (isObfs) "obfs" else pluginName)
         parts.drop(1).forEach { part ->
-            val eq = part.indexOf('=')
-            val rawKey = (if (eq >= 0) part.substring(0, eq) else part).trim()
+            val (rawKeyPart, rawValuePart) = splitPluginKeyValue(part)
+            val rawKey = rawKeyPart.trim()
             if (rawKey.isEmpty()) return@forEach
-            val rawValue = if (eq >= 0) part.substring(eq + 1) else "true"
+            val rawValue = rawValuePart ?: "true"
             val key = when {
                 isObfs && rawKey == "obfs" -> "mode"
                 isObfs && rawKey == "obfs-host" -> "host"
@@ -171,6 +174,49 @@ object MihomoSubscriptionDecoder {
             }
             entries.set("plugin-opts", key, value = value)
         }
+    }
+
+    private fun splitPluginOptions(rawPlugin: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var escaped = false
+        for (ch in rawPlugin) {
+            if (escaped) {
+                current.append('\\').append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == ';') {
+                parts.add(current.toString())
+                current.clear()
+            } else {
+                current.append(ch)
+            }
+        }
+        if (escaped) current.append('\\')
+        parts.add(current.toString())
+        return parts
+    }
+
+    private fun splitPluginKeyValue(part: String): Pair<String, String?> {
+        val key = StringBuilder()
+        val value = StringBuilder()
+        var inValue = false
+        var escaped = false
+        for (ch in part) {
+            if (escaped) {
+                (if (inValue) value else key).append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (!inValue && ch == '=') {
+                inValue = true
+            } else {
+                (if (inValue) value else key).append(ch)
+            }
+        }
+        if (escaped) (if (inValue) value else key).append('\\')
+        return key.toString() to if (inValue) value.toString() else null
     }
 
     private fun shadowsocksR(link: String): ProxyYaml? {
@@ -256,7 +302,7 @@ object MihomoSubscriptionDecoder {
 
     private fun trojan(link: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val password = decodedUserInfo(uri) ?: return null
+        val password = decodedUserInfo(uri)?.takeIf { it.isNotBlank() } ?: return null
         val (host, parsedPort) = parseHostPort(uri) ?: return null
         val entries = ProxyEntries().apply {
             set("server", value = host)
@@ -288,7 +334,7 @@ object MihomoSubscriptionDecoder {
 
     private fun standardV2ray(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
-        val uuid = decodedUserInfo(uri) ?: return null
+        val uuid = decodedUserInfo(uri)?.takeIf { it.isNotBlank() } ?: return null
         val (host, parsedPort) = parseHostPort(uri) ?: return null
         val security = rawQueryParam(uri, "security")?.trim()
         val entries = ProxyEntries().apply {
@@ -396,7 +442,9 @@ object MihomoSubscriptionDecoder {
     private fun hysteriaCommon(link: String, type: String): ProxyYaml? {
         val uri = Uri.parse(link)
         val (host, parsedPort) = parseHostPort(uri) ?: return null
-        val auth = decodedUserInfo(uri) ?: rawQueryParam(uri, "auth") ?: ""
+        val rawAuth = decodedUserInfo(uri)
+        if (rawAuth != null && rawAuth.isBlank()) return null
+        val auth = (rawAuth ?: rawQueryParam(uri, "auth"))?.takeIf { it.isNotBlank() } ?: return null
         val authKey = if (type == "hysteria") "auth-str" else "password"
         val entries = ProxyEntries().apply {
             set("server", value = host)
@@ -476,6 +524,7 @@ object MihomoSubscriptionDecoder {
         val rawUserInfo = uri.encodedUserInfo ?: return null
         val colon = rawUserInfo.indexOf(':')
         val uuid = Uri.decode(if (colon >= 0) rawUserInfo.substring(0, colon) else rawUserInfo)
+            .takeIf { it.isNotBlank() } ?: return null
         val password = if (colon >= 0) Uri.decode(rawUserInfo.substring(colon + 1)) else ""
         val entries = ProxyEntries().apply {
             set("server", value = host)

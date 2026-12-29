@@ -174,7 +174,9 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
         int size = prefs.getInt(historySizeKey(), 0);
         for (int i = 0; i < size; i++) {
             String title = prefs.getString(historyEntryKey(i), null);
-            history.add(new HistoryItem(title));
+            if (title != null && !title.trim().isEmpty()) {
+                history.add(new HistoryItem(title));
+            }
         }
     }
 
@@ -215,6 +217,9 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
     }
 
     private void addHistoryEntry(String entry) {
+        if (entry == null || entry.trim().isEmpty()) {
+            return;
+        }
         HistoryItem newItem = new HistoryItem(entry);
         if (!history.contains(newItem)) {
             if (history.size() >= MAX_HISTORY) {
@@ -237,9 +242,16 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
     }
 
     private void showKeyboard() {
+        if (viewHolder == null || viewHolder.searchView == null) {
+            return;
+        }
         viewHolder.searchView.post(() -> {
+                androidx.fragment.app.FragmentActivity activity = getActivity();
+                if (activity == null || !isAdded() || viewHolder == null || getView() == null) {
+                    return;
+                }
                 viewHolder.searchView.requestFocus();
-                InputMethodManager imm = (InputMethodManager) getActivity().getSystemService(Context.INPUT_METHOD_SERVICE);
+                InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null) {
                     imm.showSoftInput(viewHolder.searchView, InputMethodManager.SHOW_IMPLICIT);
                 }
@@ -247,8 +259,12 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
     }
 
     private void hideKeyboard() {
-        View view = getActivity().getCurrentFocus();
-        InputMethodManager imm = (InputMethodManager) getActivity().getSystemService(Context.INPUT_METHOD_SERVICE);
+        androidx.fragment.app.FragmentActivity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        View view = activity.getCurrentFocus();
+        InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
         if (view != null && imm != null) {
             imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
             view.clearFocus();
@@ -290,7 +306,8 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
 
     private boolean hasValidHistory() {
         for (HistoryItem item : history) {
-            if (!searcher.searchFor(item.getTerm()).isEmpty()) {
+            String term = item.getTerm();
+            if (term != null && !searcher.searchFor(term).isEmpty()) {
                 return true;
             }
         }
@@ -304,6 +321,9 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
             return;
         }
         androidx.fragment.app.FragmentManager fm = activity.getSupportFragmentManager();
+        if (fm.isStateSaved()) {
+            return;
+        }
         fm.beginTransaction().remove(this).commit();
         fm.popBackStack(TAG, androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE);
     }
@@ -324,7 +344,11 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
 
         List<HistoryItem> validHistory = new ArrayList<>();
         for (HistoryItem item : history) {
-            List<PreferenceItem> itemResults = searcher.searchFor(item.getTerm());
+            String term = item.getTerm();
+            if (term == null) {
+                continue;
+            }
+            List<PreferenceItem> itemResults = searcher.searchFor(term);
             if (!itemResults.isEmpty()) {
                 validHistory.add(item);
             }
@@ -338,16 +362,26 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
     public void onItemClicked(ListItem item, int position) {
         if (item.getType() == HistoryItem.TYPE) {
             CharSequence text = ((HistoryItem) item).getTerm();
+            if (text == null) {
+                return;
+            }
             viewHolder.searchView.setText(text);
             viewHolder.searchView.setSelection(text.length());
             if (historyClickListener != null) {
                 historyClickListener.onHistoryEntryClicked(text.toString());
             }
         } else {
+            if (results == null || position == RecyclerView.NO_POSITION || position < 0 || position >= results.size()) {
+                return;
+            }
             hideKeyboard();
+            androidx.fragment.app.FragmentActivity activity = getActivity();
+            if (activity == null) {
+                return;
+            }
 
             try {
-                final SearchPreferenceResultListener callback = (SearchPreferenceResultListener) getActivity();
+                final SearchPreferenceResultListener callback = (SearchPreferenceResultListener) activity;
                 PreferenceItem r = results.get(position);
                 if (r.title != null) {
                     addHistoryEntry(r.title);
@@ -359,7 +393,7 @@ public class SearchPreferenceFragment extends Fragment implements SearchPreferen
                 SearchPreferenceResult result = new SearchPreferenceResult(r.key, r.resId, screen);
                 callback.onSearchResultClicked(result);
             } catch (ClassCastException e) {
-                throw new ClassCastException(getActivity().toString() + " must implement SearchPreferenceResultListener");
+                throw new ClassCastException(activity.toString() + " must implement SearchPreferenceResultListener");
             }
         }
     }

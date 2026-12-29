@@ -12,6 +12,13 @@
 
 -keep class com.yalantis.ucrop.UCropActivity { *; }
 
+# BootReceiver reflects into MihomoSubscriptionUpdater as a fallback when
+# MikuApp.onCreate has not installed the package-replaced hook.
+-keep class com.mikubox.mihomo.profile.MihomoSubscriptionUpdater {
+    public static final com.mikubox.mihomo.profile.MihomoSubscriptionUpdater INSTANCE;
+    public void reconfigure(android.content.Context);
+}
+
 # Gson builds these models reflectively. When R8 drops a model's constructor
 # (nothing in code calls it), Gson falls back to Unsafe.allocateInstance, which
 # never runs the constructor — Kotlin field defaults (an empty id, empty
@@ -40,7 +47,6 @@
     static void checkNotNull(java.lang.Object);
     static void checkNotNull(java.lang.Object, java.lang.String);
     static void checkNotNullParameter(java.lang.Object, java.lang.String);
-    static void throwUninitializedPropertyAccessException(java.lang.String);
 }
 
 # SnakeYaml

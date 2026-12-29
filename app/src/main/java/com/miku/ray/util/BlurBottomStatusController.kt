@@ -266,6 +266,18 @@ object BlurBottomStatusController {
         blobViewReference = null
     }
 
+    fun destroy(vararg views: BlurView) {
+        val currentBlurView = blurViewReference?.get()
+        if (currentBlurView == null || views.any { it === currentBlurView }) {
+            detachBlobAnimation()
+            blurViewReference?.clear()
+            blurViewReference = null
+            glassDrawableReference?.clear()
+            glassDrawableReference = null
+        }
+        views.forEach { it.destroy() }
+    }
+
     private fun updateChildViews(
         activity: AppCompatActivity,
         binding: ActivityMainBinding,

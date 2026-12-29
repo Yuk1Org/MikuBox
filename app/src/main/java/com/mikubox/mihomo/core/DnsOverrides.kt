@@ -149,7 +149,15 @@ object DnsOverrides {
             ON -> filter.put("geoip", true)
             OFF -> filter.put("geoip", false)
         }
-        fallbackIpCidr(context).toList().takeIf { it.length() > 0 }?.let { filter.put("ipcidr", it) }
+        fallbackIpCidr(context).takeIf(String::isNotBlank)?.let { raw ->
+            val parsed = runCatching { VpnRoutes.parse(raw) }.getOrElse {
+                com.miku.ray.util.LogUtil.w(message = "Ignoring malformed dns.fallback-filter.ipcidr override")
+                emptyList()
+            }
+            if (parsed.isNotEmpty()) {
+                filter.put("ipcidr", JSONArray().also { array -> parsed.forEach(array::put) })
+            }
+        }
         CoreOverrides.extra(context, "dns.fallback-filter.geoip-code").takeIf(String::isNotBlank)?.let { filter.put("geoip-code", it) }
         listOf("geosite", "domain").forEach { key ->
             CoreOverrides.extra(context, "dns.fallback-filter.$key").toList().takeIf { it.length() > 0 }?.let { filter.put(key, it) }

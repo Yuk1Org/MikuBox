@@ -24,12 +24,15 @@ object ConfigDocument {
         val value = Yaml(SafeConstructor(loaderOptions(allowDuplicateKeys = allowDuplicateKeys))).load<Any?>(text)
         require(value is Map<*, *> && value.keys.all { it is String }) { "配置必须是 YAML 对象" }
         @Suppress("UNCHECKED_CAST")
-        return value.normalizeKeys(NormalizationState(allowDuplicateKeys), depth = 0) as MutableMap<String, Any?>
+        return value.normalizeKeys(NormalizationState(allowDuplicateKeys), depth = 0).value as MutableMap<String, Any?>
     }
+
+    private class MemoEntry(val normalized: Any, val subtreeHeight: Int)
+    private class NormalizeResult(val value: Any?, val height: Int)
 
     private class NormalizationState(val allowDuplicateKeys: Boolean) {
         val inProgress = IdentityHashMap<Any, Boolean>()
-        val memo = IdentityHashMap<Any, Any>()
+        val memo = IdentityHashMap<Any, MemoEntry>()
         var nodeCount = 0
 
         fun countNode() {
@@ -47,10 +50,11 @@ object ConfigDocument {
      * them matches how mihomo's own parser reads such a key.
      *
      * Tracks active containers to reject cyclic YAML anchors, memoizes shared
-     * alias DAG nodes to prevent exponential expansion, enforces depth and node
-     * caps, and detects key collisions introduced by stringification.
+     * alias DAG nodes to prevent exponential expansion, enforces depth (including
+     * cached subtree height) and node caps, and detects key collisions introduced
+     * by stringification.
      */
-    private fun Any?.normalizeKeys(state: NormalizationState, depth: Int): Any? {
+    private fun Any?.normalizeKeys(state: NormalizationState, depth: Int): NormalizeResult {
         if (depth > MAX_NORMALIZE_DEPTH) {
             throw IllegalArgumentException("YAML document exceeds maximum nesting depth ($MAX_NORMALIZE_DEPTH)")
         }
@@ -60,19 +64,28 @@ object ConfigDocument {
                 if (state.inProgress.containsKey(this)) {
                     throw IllegalArgumentException("Cyclic YAML anchor")
                 }
-                state.memo[this]?.let { return it }
+                state.memo[this]?.let { entry ->
+                    if (depth + entry.subtreeHeight > MAX_NORMALIZE_DEPTH) {
+                        throw IllegalArgumentException("YAML document exceeds maximum nesting depth ($MAX_NORMALIZE_DEPTH)")
+                    }
+                    return NormalizeResult(entry.normalized, entry.subtreeHeight)
+                }
                 state.inProgress[this] = true
                 try {
                     val out = LinkedHashMap<String, Any?>(size)
+                    var maxChildHeight = 0
                     for ((k, v) in this) {
                         val key = k?.toString() ?: "null"
                         if (!state.allowDuplicateKeys && out.containsKey(key)) {
                             throw IllegalArgumentException("Duplicate key: $key")
                         }
-                        out[key] = v.normalizeKeys(state, depth + 1)
+                        val child = v.normalizeKeys(state, depth + 1)
+                        out[key] = child.value
+                        if (child.height > maxChildHeight) maxChildHeight = child.height
                     }
-                    state.memo[this] = out
-                    out
+                    val height = if (isEmpty()) 0 else 1 + maxChildHeight
+                    state.memo[this] = MemoEntry(out, height)
+                    NormalizeResult(out, height)
                 } finally {
                     state.inProgress.remove(this)
                 }
@@ -81,20 +94,29 @@ object ConfigDocument {
                 if (state.inProgress.containsKey(this)) {
                     throw IllegalArgumentException("Cyclic YAML anchor")
                 }
-                state.memo[this]?.let { return it }
+                state.memo[this]?.let { entry ->
+                    if (depth + entry.subtreeHeight > MAX_NORMALIZE_DEPTH) {
+                        throw IllegalArgumentException("YAML document exceeds maximum nesting depth ($MAX_NORMALIZE_DEPTH)")
+                    }
+                    return NormalizeResult(entry.normalized, entry.subtreeHeight)
+                }
                 state.inProgress[this] = true
                 try {
                     val out = ArrayList<Any?>(size)
+                    var maxChildHeight = 0
                     for (item in this) {
-                        out.add(item.normalizeKeys(state, depth + 1))
+                        val child = item.normalizeKeys(state, depth + 1)
+                        out.add(child.value)
+                        if (child.height > maxChildHeight) maxChildHeight = child.height
                     }
-                    state.memo[this] = out
-                    out
+                    val height = if (isEmpty()) 0 else 1 + maxChildHeight
+                    state.memo[this] = MemoEntry(out, height)
+                    NormalizeResult(out, height)
                 } finally {
                     state.inProgress.remove(this)
                 }
             }
-            else -> this
+            else -> NormalizeResult(this, 0)
         }
     }
 

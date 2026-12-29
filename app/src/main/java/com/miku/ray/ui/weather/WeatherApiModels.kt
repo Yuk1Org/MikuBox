@@ -5,6 +5,7 @@ import com.google.gson.annotations.SerializedName
 data class OpenMeteoForecastResponse(
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
+    val timezone: String? = null,
     val current: OpenMeteoCurrent? = null,
     val hourly: OpenMeteoHourly? = null,
     val daily: OpenMeteoDaily? = null

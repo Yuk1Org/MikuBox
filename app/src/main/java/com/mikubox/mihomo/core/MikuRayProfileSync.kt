@@ -25,6 +25,8 @@ import com.mikubox.mihomo.profile.MihomoTrafficStore
  */
 object MikuRayProfileSync {
 
+    private val delayProbeInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     @Synchronized
     fun sync(context: Context) {
         val profiles = MihomoProfileStore.profiles(context)
@@ -110,24 +112,35 @@ object MikuRayProfileSync {
         val testUrl = MihomoCoreSettings.testUrl(context)
         val connectionRevision = com.miku.ray.MikuCoreBridge.connectionRevision()
         val routingRevision = com.miku.ray.MikuCoreBridge.routingRevision()
+        if (!delayProbeInFlight.compareAndSet(false, true)) return
         // The measurement is a request through the core, so it stays off the
         // caller's thread — this is reached from the service's checkpoint handler.
-        Thread {
-            val delay = runCatching {
-                com.miku.ray.MikuCoreBridge.currentNodeDelay(testUrl)
-            }.getOrDefault(-1L)
-            if (delay > 0L &&
-                com.miku.ray.MikuCoreBridge.isRunning() &&
-                com.miku.ray.MikuCoreBridge.connectionRevision() == connectionRevision &&
-                com.miku.ray.MikuCoreBridge.routingRevision() == routingRevision &&
-                MikuRayRoutingMode.activeProfileId() == active
-            ) {
-                MmkvManager.encodeServerTestDelayMillis(active, delay)
-                // The row was bound before the number existed, so the list has to
-                // be told to read it again.
-                SettingsChangeManager.makeRefreshDisplayPrefs()
-            }
-        }.start()
+        var started = false
+        try {
+            Thread({
+                try {
+                    val delay = runCatching {
+                        com.miku.ray.MikuCoreBridge.currentNodeDelay(testUrl)
+                    }.getOrDefault(-1L)
+                    if (delay > 0L &&
+                        com.miku.ray.MikuCoreBridge.isRunning() &&
+                        com.miku.ray.MikuCoreBridge.connectionRevision() == connectionRevision &&
+                        com.miku.ray.MikuCoreBridge.routingRevision() == routingRevision &&
+                        MikuRayRoutingMode.activeProfileId() == active
+                    ) {
+                        MmkvManager.encodeServerTestDelayMillis(active, delay)
+                        // The row was bound before the number existed, so the list has to
+                        // be told to read it again.
+                        SettingsChangeManager.makeRefreshDisplayPrefs()
+                    }
+                } finally {
+                    delayProbeInFlight.set(false)
+                }
+            }, "mihomo-row-delay").start()
+            started = true
+        } finally {
+            if (!started) delayProbeInFlight.set(false)
+        }
     }
 
     /**

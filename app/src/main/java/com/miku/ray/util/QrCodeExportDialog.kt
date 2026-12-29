@@ -29,6 +29,17 @@ import kotlinx.coroutines.withContext
 object QrCodeExportDialog {
     private const val SHARED_QR_DIR = "shared_qr"
     private const val MAX_FILE_NAME_LENGTH = 48
+    @androidx.annotation.VisibleForTesting
+    const val SHARE_FILE_RETENTION_MS = 3_600_000L
+
+    internal fun pruneExpiredShareFiles(shareDir: File, nowMs: Long = System.currentTimeMillis()) {
+        val cutoff = nowMs - SHARE_FILE_RETENTION_MS
+        shareDir.listFiles()?.forEach { existing ->
+            if (existing.isFile && existing.lastModified() < cutoff) {
+                existing.delete()
+            }
+        }
+    }
 
     fun suggestedFileName(rawName: String): String {
         val safe = rawName.trim()
@@ -41,7 +52,7 @@ object QrCodeExportDialog {
 
     fun writeShareFile(context: Context, bitmap: Bitmap, rawName: String): File {
         val shareDir = File(context.cacheDir, SHARED_QR_DIR).apply { mkdirs() }
-        shareDir.listFiles()?.forEach { it.delete() }
+        pruneExpiredShareFiles(shareDir)
         val file = File(shareDir, suggestedFileName(rawName))
         file.outputStream().use { out ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {

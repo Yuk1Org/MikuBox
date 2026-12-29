@@ -58,12 +58,29 @@ object UpdateCheckerManager {
         } else {
             JsonUtil.fromJsonSafe(response, GitHubRelease::class.java)
         }
+        val (installedVersion, installedCode) = installedPackageVersion(context)
+        return@withContext evaluateRelease(
+            latestRelease = latestRelease,
+            installedVersion = installedVersion,
+            installedCode = installedCode,
+            abi = Build.SUPPORTED_ABIS.firstOrNull(),
+            fetchVersionJson = { assetUrl -> fetchAsset(assetUrl, proxyUsername, proxyPassword) },
+        )
+    }
+
+    @androidx.annotation.VisibleForTesting
+    fun evaluateRelease(
+        latestRelease: GitHubRelease?,
+        installedVersion: String,
+        installedCode: Long,
+        abi: String?,
+        fetchVersionJson: (String) -> String?,
+    ): CheckUpdateResult {
         if (latestRelease == null) {
-            return@withContext CheckUpdateResult(hasUpdate = false)
+            return CheckUpdateResult(hasUpdate = false)
         }
 
-        val latestVersion = latestRelease.tagName.removePrefix("v")
-        val (installedVersion, installedCode) = installedPackageVersion(context)
+        val latestVersion = latestRelease.tagName.orEmpty().removePrefix("v")
         LogUtil.i(
             AppConfig.TAG,
             "Found release: $latestVersion (current: $installedVersion/$installedCode)"
@@ -72,26 +89,30 @@ object UpdateCheckerManager {
         // Updates are decided by the release's version code (version.json),
         // not by parsing version names; the name compare is only the fallback
         // for a release published without the asset.
-        val latestCode = latestRelease.assets.firstOrNull { it.name == VERSION_ASSET }
-            ?.let { asset -> fetchAsset(asset.browserDownloadUrl, proxyUsername, proxyPassword) }
+        val assets = latestRelease.assets.orEmpty().filterNotNull()
+        val versionAssetUrl = assets.firstOrNull { it.name == VERSION_ASSET }
+            ?.browserDownloadUrl
+            ?.takeIf { it.isNotBlank() }
+        val latestCode = versionAssetUrl
+            ?.let(fetchVersionJson)
             ?.let { JsonUtil.fromJsonSafe(it, ReleaseVersionFile::class.java)?.versionCode }
         val hasUpdate = when (latestCode) {
-            null -> compareVersions(latestVersion, installedVersion) > 0
+            null -> latestVersion.isNotBlank() && compareVersions(latestVersion, installedVersion) > 0
             else -> latestCode > installedCode
         }
         if (!hasUpdate) {
-            return@withContext CheckUpdateResult(hasUpdate = false)
+            return CheckUpdateResult(hasUpdate = false)
         }
 
-        return@withContext CheckUpdateResult(
+        return CheckUpdateResult(
             hasUpdate = true,
             latestVersion = latestVersion,
-            releaseNotes = latestRelease.body,
-            releaseUrl = latestRelease.htmlUrl.ifBlank {
+            releaseNotes = latestRelease.body.orEmpty(),
+            releaseUrl = latestRelease.htmlUrl.orEmpty().ifBlank {
                 AppConfig.APP_API_URL.concatUrl("latest")
             },
-            downloadUrl = runCatching { getDownloadUrl(latestRelease, Build.SUPPORTED_ABIS[0]) }.getOrNull(),
-            isPreRelease = latestRelease.prerelease
+            downloadUrl = abi?.let { runCatching { getDownloadUrl(latestRelease, it) }.getOrNull() },
+            isPreRelease = latestRelease.prerelease == true
         )
     }
 
@@ -176,17 +197,17 @@ object UpdateCheckerManager {
     private fun getDownloadUrl(release: GitHubRelease, abi: String): String {
         val fDroid = "fdroid"
 
-        val assetsByAbi = release.assets.filter {
-            (it.name.contains(abi, true))
-        }
+        val assetsByAbi = release.assets.orEmpty()
+            .filterNotNull()
+            .filter { asset -> asset.name?.contains(abi, true) == true }
 
         val asset = if (BuildConfig.APPLICATION_ID.contains(fDroid, ignoreCase = true)) {
-            assetsByAbi.firstOrNull { it.name.contains(fDroid) }
+            assetsByAbi.firstOrNull { it.name?.contains(fDroid) == true }
         } else {
-            assetsByAbi.firstOrNull { !it.name.contains(fDroid) }
+            assetsByAbi.firstOrNull { it.name?.contains(fDroid) != true }
         }
 
-        return asset?.browserDownloadUrl
+        return asset?.browserDownloadUrl?.takeIf { it.isNotBlank() }
         ?: throw IllegalStateException("No compatible APK found")
     }
 }

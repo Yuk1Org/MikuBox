@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToInt
 
 data class DetailItem(
@@ -310,17 +311,30 @@ class WeatherForecastActivity : BaseActivity() {
         }
     }
 
-    private fun buildHourlyItems(entry: WeatherHelper.WeatherCacheEntry): List<HourlyForecastItem> {
+    @androidx.annotation.VisibleForTesting
+    fun buildHourlyItems(
+        entry: WeatherHelper.WeatherCacheEntry,
+        now: Date = Date()
+    ): List<HourlyForecastItem> {
         val times = entry.hourlyTimeIso
         if (times.isNullOrEmpty()) return emptyList()
 
-        val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:00", Locale.US).format(Date())
+        val zone = resolveTimeZone(entry.timezoneId)
+        val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:00", Locale.US).apply {
+            timeZone = zone
+        }.format(now)
         val startIndex = times.indexOfFirst { it >= nowIso }.let { if (it < 0) 0 else it }
         val endIndex = minOf(times.size, startIndex + 24)
 
-        val isoParser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
-        val timeFmt = SimpleDateFormat("HH.mm", Locale.getDefault())
-        val dayFmt = SimpleDateFormat("EEE", Locale.getDefault())
+        val isoParser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
+            timeZone = zone
+        }
+        val timeFmt = SimpleDateFormat("HH.mm", Locale.getDefault()).apply {
+            timeZone = zone
+        }
+        val dayFmt = SimpleDateFormat("EEE", Locale.getDefault()).apply {
+            timeZone = zone
+        }
 
         return (startIndex until endIndex).mapNotNull { i ->
             val iso = times.getOrNull(i) ?: return@mapNotNull null
@@ -381,6 +395,15 @@ class WeatherForecastActivity : BaseActivity() {
                 precipProbability = precip,
                 iconRes = WeatherHelper.iconResForCode(code, true)
             )
+        }
+    }
+
+    companion object {
+        @androidx.annotation.VisibleForTesting
+        fun resolveTimeZone(timezoneId: String?): TimeZone {
+            val id = timezoneId?.trim().takeIf { !it.isNullOrEmpty() } ?: return TimeZone.getDefault()
+            if (id == "GMT" || id == "UTC") return TimeZone.getTimeZone(id)
+            return if (id in TimeZone.getAvailableIDs()) TimeZone.getTimeZone(id) else TimeZone.getDefault()
         }
     }
 }

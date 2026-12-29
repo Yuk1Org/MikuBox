@@ -158,24 +158,32 @@ object MmkvManager {
     }
 
     fun encodeServerList(serverList: MutableList<String>, subscriptionId: String) {
+        withProfileIndexLock {
+            encodeServerListLocked(serverList, subscriptionId)
+        }
+    }
+
+    private fun encodeServerListLocked(serverList: MutableList<String>, subscriptionId: String) {
         val subId = getSubscriptionId(subscriptionId)
         val key = "$KEY_SUB_SERVER_PREFIX$subId"
         mainStorage.encode(key, JsonUtil.toJson(serverList))
     }
 
     fun saveOriginServerList(subscriptionId: String) {
-        val subId = getSubscriptionId(subscriptionId)
-        val current = decodeServerList(subId)
-        if (current.isNotEmpty()) {
-            mainStorage.encode("${KEY_SUB_SERVER_PREFIX}ORIGIN_$subId", JsonUtil.toJson(current))
+        withProfileIndexLock {
+            val subId = getSubscriptionId(subscriptionId)
+            val current = decodeServerList(subId)
+            if (current.isNotEmpty()) {
+                mainStorage.encode("${KEY_SUB_SERVER_PREFIX}ORIGIN_$subId", JsonUtil.toJson(current))
+            }
         }
     }
 
-    fun restoreOriginServerList(subscriptionId: String): Boolean {
+    fun restoreOriginServerList(subscriptionId: String): Boolean = withProfileIndexLock {
         val subId = getSubscriptionId(subscriptionId)
         val key = "${KEY_SUB_SERVER_PREFIX}ORIGIN_$subId"
-        val json = mainStorage.decodeString(key) ?: return false
-        val origin = JsonUtil.fromJsonSafe(json, Array<String>::class.java)?.toList() ?: return false
+        val json = mainStorage.decodeString(key) ?: return@withProfileIndexLock false
+        val origin = JsonUtil.fromJsonSafe(json, Array<String>::class.java)?.toList() ?: return@withProfileIndexLock false
         val current = decodeServerList(subId)
         val currentSet = current.toSet()
         // Keep only entries that still exist in the group, in their original order,
@@ -183,12 +191,19 @@ object MmkvManager {
         val keptOrigin = origin.filter { it in currentSet }.distinct()
         val keptSet = keptOrigin.toSet()
         val merged = (keptOrigin + current.filterNot { it in keptSet }).toMutableList()
-        encodeServerList(merged, subId)
+        encodeServerListLocked(merged, subId)
         mainStorage.remove(key)
-        return true
+        true
     }
 
     fun removeFromOriginServerList(guids: Collection<String>, subscriptionId: String) {
+        if (guids.isEmpty()) return
+        withProfileIndexLock {
+            removeFromOriginServerListLocked(guids, subscriptionId)
+        }
+    }
+
+    private fun removeFromOriginServerListLocked(guids: Collection<String>, subscriptionId: String) {
         if (guids.isEmpty()) return
         val subId = getSubscriptionId(subscriptionId)
         val key = "${KEY_SUB_SERVER_PREFIX}ORIGIN_$subId"
@@ -254,7 +269,7 @@ object MmkvManager {
 
             if (!serverList.contains(key)) {
                 serverList.add(0, key)
-                encodeServerList(serverList, subId)
+                encodeServerListLocked(serverList, subId)
                 if (getSelectServer().isNullOrBlank()) {
                     mainStorage.encode(KEY_SELECTED_SERVER, key)
                 }
@@ -335,7 +350,7 @@ object MmkvManager {
                     serverList.add(guid)
                 }
             }
-            encodeServerList(serverList, subscriptionId)
+            encodeServerListLocked(serverList, subscriptionId)
 
             replacementSelection?.let { guid ->
                 requireStorageWrite(
@@ -369,12 +384,12 @@ object MmkvManager {
 
             val serverList = decodeServerList(subId)
             serverList.remove(guid)
-            encodeServerList(serverList, subId)
+            encodeServerListLocked(serverList, subId)
 
             if (getSelectServer() == guid) {
                 mainStorage.remove(KEY_SELECTED_SERVER)
             }
-            removeFromOriginServerList(listOf(guid), subId)
+            removeFromOriginServerListLocked(listOf(guid), subId)
             profileFullStorage.remove(guid)
             withServerAffLock {
                 serverAffStorage.remove(guid)
@@ -391,7 +406,7 @@ object MmkvManager {
             val subId = getSubscriptionId(subscriptionId)
             val serverList = decodeServerList(subId)
             if (serverList.removeAll(guids)) {
-                encodeServerList(serverList, subId)
+                encodeServerListLocked(serverList, subId)
             }
             unpinServers(guids)
 
@@ -407,7 +422,7 @@ object MmkvManager {
                 }
                 serverRawStorage.remove(guid)
             }
-            removeFromOriginServerList(guids, subId)
+            removeFromOriginServerListLocked(guids, subId)
         }
     }
 
@@ -427,10 +442,10 @@ object MmkvManager {
                 serverRawStorage.remove(guid)
             }
             unpinServers(serverList)
-            removeFromOriginServerList(serverList, subId)
+            removeFromOriginServerListLocked(serverList, subId)
 
             serverList.clear()
-            encodeServerList(serverList, subId)
+            encodeServerListLocked(serverList, subId)
         }
     }
 
@@ -762,9 +777,9 @@ object MmkvManager {
                         }
                     }
                     removeProfilePayloads(removed)
-                    removeFromOriginServerList(removed, subId)
+                    removeFromOriginServerListLocked(removed, subId)
                     count += removed.size
-                    encodeServerList(kept.toMutableList(), subId)
+                    encodeServerListLocked(kept.toMutableList(), subId)
                 }
             }
             count
@@ -868,10 +883,12 @@ object MmkvManager {
     }
 
     fun removeSubscription(subid: String) {
-        subStorage.remove(subid)
-        val subsList = decodeSubsList()
-        subsList.remove(subid)
-        encodeSubsList(subsList)
+        withProfileIndexLock {
+            subStorage.remove(subid)
+            val subsList = decodeSubsList()
+            subsList.remove(subid)
+            encodeSubsList(subsList)
+        }
 
         removeServerViaSubid(subid)
 
@@ -884,12 +901,14 @@ object MmkvManager {
 
     fun encodeSubscription(guid: String, subItem: SubscriptionItem) {
         val key = guid.ifBlank { Utils.getUuid() }
-        subStorage.encode(key, JsonUtil.toJson(subItem))
+        withProfileIndexLock {
+            subStorage.encode(key, JsonUtil.toJson(subItem))
 
-        val subsList = decodeSubsList()
-        if (!subsList.contains(key)) {
-            subsList.add(key)
-            encodeSubsList(subsList)
+            val subsList = decodeSubsList()
+            if (!subsList.contains(key)) {
+                subsList.add(key)
+                encodeSubsList(subsList)
+            }
         }
     }
 

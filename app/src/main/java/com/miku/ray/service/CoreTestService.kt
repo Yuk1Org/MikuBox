@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Process
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.core.app.NotificationCompat
 import com.miku.ray.AppConfig
@@ -40,6 +41,7 @@ class CoreTestService : Service() {
     private var suppressWorkerEvents = false
 
     private val terminalLock = Any()
+    private val destroyed = AtomicBoolean(false)
     private var batchStarted = false
     private var myGeneration = 0
 
@@ -76,38 +78,42 @@ class CoreTestService : Service() {
 
     override fun onDestroy() {
         LogUtil.i(AppConfig.TAG, "CoreTestService is being destroyed")
-        suppressWorkerEvents = true
-        activeWorker?.cancel()
-        activeWorker = null
-        activeMessage = null
-        NotificationHelper.stopForeground(this)
-        com.miku.ray.MikuDiagnostics.impl?.detach(this)
-        super.onDestroy()
-
-        val destroyGeneration = myGeneration
-        val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
-        if (remainingActive == 0) {
-            val handler = Handler(Looper.getMainLooper())
-            val killRunnable = Runnable {
-                val shouldKill = synchronized(processLock) {
-                    if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
-                        pendingKillRunnable = null
-                        pendingKillHandler = null
-                        true
-                    } else {
-                        false
+        try {
+            suppressWorkerEvents = true
+            activeWorker?.cancel()
+            activeWorker = null
+            activeMessage = null
+            NotificationHelper.stopForeground(this)
+            com.miku.ray.MikuDiagnostics.impl?.detach(this)
+        } finally {
+            super.onDestroy()
+            if (destroyed.compareAndSet(false, true)) {
+                val destroyGeneration = myGeneration
+                val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
+                if (remainingActive == 0) {
+                    val handler = Handler(Looper.getMainLooper())
+                    val killRunnable = Runnable {
+                        val shouldKill = synchronized(processLock) {
+                            if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
+                                pendingKillRunnable = null
+                                pendingKillHandler = null
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (shouldKill) {
+                            Process.killProcess(Process.myPid())
+                        }
                     }
-                }
-                if (shouldKill) {
-                    Process.killProcess(Process.myPid())
-                }
-            }
-            synchronized(processLock) {
-                if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
-                    clearPendingKillLocked()
-                    pendingKillHandler = handler
-                    pendingKillRunnable = killRunnable
-                    handler.postDelayed(killRunnable, FINISH_BROADCAST_GRACE_MS)
+                    synchronized(processLock) {
+                        if (instanceGeneration.get() == destroyGeneration && activeInstances.get() == 0) {
+                            clearPendingKillLocked()
+                            pendingKillHandler = handler
+                            pendingKillRunnable = killRunnable
+                            handler.postDelayed(killRunnable, FINISH_BROADCAST_GRACE_MS)
+                        }
+                    }
                 }
             }
         }
@@ -127,7 +133,10 @@ class CoreTestService : Service() {
             cancelAction,
         )
         if (message == null) {
-            stopSelf(startId)
+            if (!batchStarted || activeMessage == null) {
+                NotificationHelper.stopForeground(this)
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
@@ -135,8 +144,10 @@ class CoreTestService : Service() {
             AppConfig.MSG_MEASURE_CONFIG_START -> handleMeasureStart(message, startId)
             AppConfig.MSG_MEASURE_CONFIG_CANCEL -> handleMeasureCancel(startId)
             else -> {
-                NotificationHelper.stopForeground(this)
-                stopSelf(startId)
+                if (!batchStarted || activeMessage == null) {
+                    NotificationHelper.stopForeground(this)
+                    stopSelf(startId)
+                }
                 START_NOT_STICKY
             }
         }

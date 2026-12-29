@@ -471,17 +471,22 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
 
         private val pickCustomBannerSettingsCharacter =
             registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-                if (uri == null) return@registerForActivityResult
+                if (uri == null || !isAdded) return@registerForActivityResult
+                val appContext = requireContext().applicationContext
                 lifecycleScope.launch {
-                    val savedUri = withContext(Dispatchers.IO) { saveCustomBannerCharacter(uri) }
+                    val savedUri = withContext(Dispatchers.IO) { saveCustomBannerCharacter(appContext, uri) }
                     if (savedUri != null) {
                         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_BANNER_SETTINGS_CHARACTER_URI, savedUri)
+                    }
+                    if (!isAdded) return@launch
+                    val ctx = context ?: return@launch
+                    if (savedUri != null) {
                         customBannerSettingsCharacter?.summary = getString(R.string.summary_banner_settings_character_custom_selected)
                         deleteCustomBannerSettingsCharacter?.isVisible = true
-                        requireContext().toastSuccess(getString(R.string.summary_banner_settings_character_custom_selected))
+                        ctx.toastSuccess(getString(R.string.summary_banner_settings_character_custom_selected))
                         bannerSettingsCard?.refreshBanner()
                     } else {
-                        requireContext().toastError(getString(R.string.toast_asset_copy_failed))
+                        ctx.toastError(getString(R.string.toast_asset_copy_failed))
                     }
                 }
             }
@@ -531,19 +536,22 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
                         .setIcon(RemixR.drawable.rmx_delete_bin_line)
                         .setMessage(R.string.summary_banner_settings_character_delete)
                         .setPositiveButton(android.R.string.ok) { _, _ ->
+                            val appContext = context?.applicationContext ?: return@setPositiveButton
                             lifecycleScope.launch {
                                 withContext(Dispatchers.IO) {
                                     ManagedAssetFiles.deleteManagedFile(
-                                        requireContext().applicationContext,
+                                        appContext,
                                         savedUri,
                                         ManagedAssetFiles.BANNERS,
                                     )
                                 }
                                 MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_BANNER_SETTINGS_CHARACTER_URI, "")
+                                if (!isAdded) return@launch
+                                val ctx = context ?: return@launch
                                 deleteCustomBannerSettingsCharacter?.isVisible = false
                                 customBannerSettingsCharacter?.summary = getString(R.string.summary_banner_settings_character_custom)
                                 bannerSettingsCard?.refreshBanner()
-                                requireContext().snackbarSuccess(
+                                ctx.snackbarSuccess(
                                     getString(R.string.summary_banner_settings_character_delete),
                                     title = getString(R.string.title_alerter_success)
                                 )
@@ -599,12 +607,15 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
             }
         }
 
-        private fun saveCustomBannerCharacter(uri: Uri): String? {
+        private fun saveCustomBannerCharacter(uri: Uri): String? =
+            saveCustomBannerCharacter(requireContext().applicationContext, uri)
+
+        private fun saveCustomBannerCharacter(appContext: Context, uri: Uri): String? {
             var staged: File? = null
             return try {
-                val directory = File(requireContext().filesDir, "banners").apply { mkdirs() }
+                val directory = File(appContext.filesDir, "banners").apply { mkdirs() }
                 staged = File(directory, ".settings_character_${System.nanoTime()}.tmp")
-                requireContext().contentResolver.openInputStream(uri)?.use { input ->
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
                     staged.outputStream().use { output ->
                         ManagedAssetFiles.copyBounded(
                             input,

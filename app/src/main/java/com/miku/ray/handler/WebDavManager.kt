@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -45,20 +46,26 @@ object WebDavManager {
         session = Session(cfg = config, client = client)
     }
 
+    private data class RemoteTarget(
+        val url: HttpUrl,
+        val baseSegmentCount: Int,
+    )
+
+    private const val MAX_PERCENT_DECODE_PASSES = 4
+
     /** Returns true when [config] has a valid http/https baseUrl and safe remoteBasePath. */
-    fun isValidConfig(config: WebDavConfig): Boolean = buildRemoteUrl(config, "probe") != null
+    fun isValidConfig(config: WebDavConfig): Boolean = buildRemoteTarget(config, "probe") != null
 
     suspend fun uploadFile(localFile: File, remoteFileName: String): Boolean = withContext(Dispatchers.IO) {
         val s = session ?: return@withContext false
-        val remote = buildRemoteUrl(s.cfg, remoteFileName) ?: run {
+        val target = buildRemoteTarget(s.cfg, remoteFileName) ?: run {
             LogUtil.e(AppConfig.TAG, "WebDAV upload rejected invalid remote URL or path")
             return@withContext false
         }
+        val remote = target.url
         val safeRemote = redactUrlForLog(remote)
         try {
-            if (remote.pathSegments.size > 1) {
-                ensureRemoteDirs(s, remote)
-            }
+            ensureRemoteDirs(s, remote, target.baseSegmentCount)
 
             val mediaType = when (localFile.extension.lowercase(Locale.ROOT)) {
                 "zip" -> "application/zip"
@@ -69,7 +76,7 @@ object WebDavManager {
 
             val body = localFile.asRequestBody(mediaType)
             val req = applyAuth(Request.Builder().url(remote).put(body), s.cfg).build()
-            executeWithSafeRedirects(s.client, req, allowCrossOrigin = false).use { resp ->
+            executeWithSafeRedirects(s.client, req, allowCrossOrigin = false, allowMethodSwitchToGet = false).use { resp ->
                 val success = resp.isSuccessful
                 if (success) {
                     LogUtil.i(AppConfig.TAG, "WebDAV upload success: $safeRemote")
@@ -86,14 +93,14 @@ object WebDavManager {
 
     suspend fun downloadFile(remoteFileName: String, destFile: File): Boolean = withContext(Dispatchers.IO) {
         val s = session ?: return@withContext false
-        val remote = buildRemoteUrl(s.cfg, remoteFileName) ?: run {
+        val remote = buildRemoteTarget(s.cfg, remoteFileName)?.url ?: run {
             LogUtil.e(AppConfig.TAG, "WebDAV download rejected invalid remote URL or path")
             return@withContext false
         }
         val safeRemote = redactUrlForLog(remote)
         try {
             val req = applyAuth(Request.Builder().url(remote).get(), s.cfg).build()
-            executeWithSafeRedirects(s.client, req, allowCrossOrigin = true).use { resp ->
+            executeWithSafeRedirects(s.client, req, allowCrossOrigin = true, allowMethodSwitchToGet = true).use { resp ->
                 if (!resp.isSuccessful) {
                     LogUtil.e(AppConfig.TAG, "WebDAV download failed: $safeRemote (HTTP ${resp.code})")
                     return@withContext false
@@ -128,8 +135,7 @@ object WebDavManager {
                         }
                     }
                     if (!tmpDest.renameTo(destFile)) {
-                        tmpDest.copyTo(destFile, overwrite = true)
-                        tmpDest.delete()
+                        throw IOException("Failed to move downloaded WebDAV file into place")
                     }
                 } finally {
                     if (tmpDest.exists()) tmpDest.delete()
@@ -144,9 +150,10 @@ object WebDavManager {
         }
     }
 
-    private fun buildRemoteUrl(cfg: WebDavConfig, remoteFileName: String): HttpUrl? {
+    private fun buildRemoteTarget(cfg: WebDavConfig, remoteFileName: String): RemoteTarget? {
         val baseUrl = cfg.baseUrl.trim().toHttpUrlOrNull() ?: return null
         if (baseUrl.scheme != "http" && baseUrl.scheme != "https") return null
+        if (baseUrl.fragment != null) return null
 
         val basePathConfigured = cfg.remoteBasePath.trim().trim('/').takeIf { it.isNotEmpty() }
         val basePath = basePathConfigured ?: AppConfig.WEBDAV_BACKUP_DIR.trim('/')
@@ -163,18 +170,54 @@ object WebDavManager {
         val fileSegments = rel.split('/')
         if (fileSegments.any { !isValidPathSegment(it) }) return null
 
+        val baseSegmentCount = baseUrl.pathSegments.count { it.isNotEmpty() }
         val builder = baseUrl.newBuilder()
         baseSegments.forEach(builder::addPathSegment)
         fileSegments.forEach(builder::addPathSegment)
-        return builder.build()
+        return RemoteTarget(url = builder.build(), baseSegmentCount = baseSegmentCount)
     }
 
     private fun isValidPathSegment(segment: String): Boolean {
-        if (segment.isEmpty() || segment == "." || segment == "..") return false
+        if (segment.isBlank() || segment == "." || segment == "..") return false
         if (segment.contains('\\') || segment.any { it.isISOControl() }) return false
         val lower = segment.lowercase(Locale.ROOT)
         if (lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")) return false
-        return true
+        if (lower.contains("%252e") || lower.contains("%252f") || lower.contains("%255c")) return false
+        var decoded = segment
+        repeat(MAX_PERCENT_DECODE_PASSES) {
+            val next = decodePercentOnce(decoded)
+            if (next == decoded) return true
+            decoded = next
+            if (decoded.isBlank() || decoded == "." || decoded == ".." ||
+                decoded.contains('/') || decoded.contains('\\') ||
+                decoded.any { it.code < 0x20 || it.code == 0x7f }
+            ) {
+                return false
+            }
+        }
+        return !decoded.contains('%')
+    }
+
+    private fun decodePercentOnce(input: String): String {
+        if ('%' !in input) return input
+        val out = ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < input.length) {
+                val hi = input[i + 1].digitToIntOrNull(16)
+                val lo = input[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+            out.write(bytes, 0, bytes.size)
+            i++
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     @androidx.annotation.VisibleForTesting
@@ -200,6 +243,7 @@ object WebDavManager {
         client: OkHttpClient,
         initialRequest: Request,
         allowCrossOrigin: Boolean,
+        allowMethodSwitchToGet: Boolean,
     ): okhttp3.Response {
         val initialOrigin = initialRequest.url
         var current = initialRequest
@@ -235,29 +279,38 @@ object WebDavManager {
                 nextBuilder.removeHeader("Authorization")
             }
             if (code == 303 && current.method != "GET" && current.method != "HEAD") {
+                if (!allowMethodSwitchToGet) {
+                    throw IOException("Refused HTTP 303 method downgrade for WebDAV ${current.method}")
+                }
                 nextBuilder.method("GET", null)
             }
             current = nextBuilder.build()
         }
     }
 
-    private fun ensureRemoteDirs(s: Session, remoteUrl: HttpUrl) {
+    private fun ensureRemoteDirs(s: Session, remoteUrl: HttpUrl, baseSegmentCount: Int) {
         try {
-            val dirSegments = remoteUrl.pathSegments.dropLast(1)
+            val allDirSegments = remoteUrl.pathSegments.dropLast(1).filter { it.isNotEmpty() }
+            if (allDirSegments.size <= baseSegmentCount) return
             val builder = remoteUrl.newBuilder()
                 .username("")
                 .password("")
                 .encodedPath("/")
                 .query(null)
                 .fragment(null)
-            for (seg in dirSegments) {
-                if (seg.isEmpty()) continue
+            allDirSegments.take(baseSegmentCount).forEach(builder::addPathSegment)
+            for (seg in allDirSegments.drop(baseSegmentCount)) {
                 builder.addPathSegment(seg)
                 val mkUrl = builder.build()
                 val safeMkUrl = redactUrlForLog(mkUrl)
                 try {
                     val req = applyAuth(Request.Builder().url(mkUrl).method("MKCOL", null), s.cfg).build()
-                    executeWithSafeRedirects(s.client, req, allowCrossOrigin = false).use { resp ->
+                    executeWithSafeRedirects(
+                        s.client,
+                        req,
+                        allowCrossOrigin = false,
+                        allowMethodSwitchToGet = false,
+                    ).use { resp ->
                         if (resp.code != 201 && resp.code != 405 && resp.code != 409) {
                             LogUtil.w(AppConfig.TAG, "WebDAV MKCOL $safeMkUrl returned ${resp.code}")
                         }

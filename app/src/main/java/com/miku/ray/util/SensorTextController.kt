@@ -24,13 +24,37 @@ object SensorTextController {
         val port = profile.serverPort
         if (server.isNullOrBlank() && port.isNullOrBlank()) return ""
 
-        val addrPart = server?.let {
-            if (it.contains(":"))
-            it.split(":").take(2).joinToString(":", postfix = ":***")
-            else
-            it.split('.').dropLast(1).joinToString(".", postfix = ".***")
-        } ?: ""
-
+        val addrPart = server?.let(::maskServer) ?: ""
         return "$addrPart : ${port ?: ""}"
+    }
+
+    private fun maskServer(raw: String): String {
+        val server = raw.trim()
+        if (server.isEmpty()) return ""
+        if (server.startsWith("[") && server.endsWith("]") && server.length > 2) {
+            val inner = server.substring(1, server.length - 1)
+            val masked = if (inner.contains(":")) maskIpv6(inner) else maskHostOrIpv4(inner)
+            return "[$masked]"
+        }
+        return if (server.contains(":")) maskIpv6(server) else maskHostOrIpv4(server)
+    }
+
+    private fun maskIpv6(addr: String): String {
+        val prefix = addr.split(":").take(2).dropLastWhile { it.isEmpty() }
+        return if (prefix.isEmpty() || prefix.all { it.isEmpty() }) {
+            "***"
+        } else {
+            prefix.joinToString(":", postfix = ":***")
+        }
+    }
+
+    private fun maskHostOrIpv4(host: String): String {
+        val trimmed = host.trimEnd('.')
+        val parts = trimmed.split('.')
+        return if (trimmed.isEmpty() || parts.size <= 1) {
+            "***"
+        } else {
+            parts.dropLast(1).joinToString(".", postfix = ".***")
+        }
     }
 }

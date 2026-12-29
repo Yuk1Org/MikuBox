@@ -134,9 +134,10 @@ class HomeSettingsActivity : BaseActivity() {
             }
 
             updateWeatherCustomLocationSummary(weatherCustomLocation?.text.orEmpty())
-            weatherCustomLocation?.setOnPreferenceChangeListener { _, newValue ->
+            weatherCustomLocation?.setOnPreferenceChangeListener { preference, newValue ->
                 val raw = (newValue as? String)?.trim().orEmpty()
                 MmkvManager.encodeSettings(AppConfig.PREF_WEATHER_CUSTOM_LOCATION, raw)
+                (preference as? EditTextPreference)?.text = raw
                 WeatherHelper.clearCustomLocationCache()
                 updateWeatherCustomLocationSummary(raw)
                 if (SearchBarChipMode.current() in setOf(
@@ -145,7 +146,7 @@ class HomeSettingsActivity : BaseActivity() {
                 )) {
                     WeatherHelper.scheduleBackgroundUpdates(requireContext(), forceReschedule = true)
                 }
-                true
+                false
             }
 
             updateChipPreferenceEnabledState()

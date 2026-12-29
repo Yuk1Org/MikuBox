@@ -14,6 +14,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.util.SelectedProfileBannerController
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 
 class SelectedBannerDimSliderDialog @JvmOverloads constructor(
@@ -45,7 +46,12 @@ class SelectedBannerDimSliderDialog @JvmOverloads constructor(
         val dialogView = LayoutInflater.from(context)
         .inflate(R.layout.dialog_selected_banner_dim_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_selected_banner_dim)
-        slider.value = current.toFloat()
+        slider.value = ThemeShareManager.snapToStep(
+            current.toFloat(),
+            AppConfig.SELECTED_BANNER_DIM_MIN.toFloat(),
+            AppConfig.SELECTED_BANNER_DIM_MAX.toFloat(),
+            5f
+        )
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.selected_banner_dim_title)

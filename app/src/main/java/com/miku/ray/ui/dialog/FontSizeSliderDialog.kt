@@ -15,6 +15,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 import kotlin.math.roundToInt
 
@@ -44,7 +45,12 @@ class FontSizeSliderDialog @JvmOverloads constructor(
         val slider = dialogView.findViewById<Slider>(R.id.slider_font_size)
         val preview = dialogView.findViewById<TextView>(R.id.text_font_size_preview)
 
-        slider.value = currentScale.coerceIn(AppConfig.FONT_SIZE_MIN, AppConfig.FONT_SIZE_MAX)
+        slider.value = ThemeShareManager.snapToStep(
+            currentScale,
+            AppConfig.FONT_SIZE_MIN,
+            AppConfig.FONT_SIZE_MAX,
+            0.05f
+        )
         preview.text = context.getString(R.string.pref_font_size_preview_format, formatPercent(slider.value))
         preview.textSize = 17f * slider.value
 

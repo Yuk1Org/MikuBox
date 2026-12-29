@@ -1,5 +1,6 @@
 package com.miku.ray.ui.preference.activity
 
+import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
@@ -100,11 +101,14 @@ class AlertSettingsActivity : BaseActivity() {
                 .setTitle(R.string.title_pref_delete_custom_sounds)
                 .setMessage(R.string.custom_sound_delete_confirm)
                 .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val appContext = context?.applicationContext ?: return@setPositiveButton
                     lifecycleScope.launch {
-                        deleteCustomSound(AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI)
-                        deleteCustomSound(AppConfig.PREF_CUSTOM_DISCONNECT_SOUND_URI)
+                        deleteCustomSound(appContext, AppConfig.PREF_CUSTOM_CONNECT_SOUND_URI)
+                        deleteCustomSound(appContext, AppConfig.PREF_CUSTOM_DISCONNECT_SOUND_URI)
+                        if (!isAdded) return@launch
+                        val ctx = context ?: return@launch
                         updateCustomSoundSummaries()
-                        requireContext().snackbarSuccess(
+                        ctx.snackbarSuccess(
                             getString(R.string.custom_sounds_removed),
                             title = getString(R.string.title_alerter_success)
                         )
@@ -140,17 +144,18 @@ class AlertSettingsActivity : BaseActivity() {
         }
 
         private fun saveCustomSound(sourceUri: Uri, preferenceKey: String, fileNamePrefix: String) {
+            val appContext = context?.applicationContext ?: return
             lifecycleScope.launch {
                 val savedUri = withContext(Dispatchers.IO) {
                     runCatching {
-                        val directory = File(requireContext().filesDir, "sounds").apply { mkdirs() }
-                        val name = queryDisplayName(sourceUri)?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val directory = File(appContext.filesDir, "sounds").apply { mkdirs() }
+                        val name = queryDisplayName(appContext, sourceUri)?.replace(Regex("[^A-Za-z0-9._-]"), "_")
                         ?.takeIf { it.isNotBlank() } ?: "sound.m4a"
                         val extension = name.substringAfterLast('.', "m4a").lowercase()
                         val destination = File(directory, "$fileNamePrefix${System.currentTimeMillis()}.$extension")
                         val staged = File(directory, ".$fileNamePrefix${System.nanoTime()}.tmp.$extension")
                         try {
-                            requireContext().contentResolver.openInputStream(sourceUri)?.use { input ->
+                            appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
                                 staged.outputStream().use { output ->
                                     ManagedAssetFiles.copyBounded(
                                         input,
@@ -162,7 +167,7 @@ class AlertSettingsActivity : BaseActivity() {
                             } ?: error("Unable to read audio")
                             val mediaPlayer = MediaPlayer()
                             try {
-                                mediaPlayer.setDataSource(requireContext(), Uri.fromFile(staged))
+                                mediaPlayer.setDataSource(appContext, Uri.fromFile(staged))
                                 mediaPlayer.prepare()
                             } finally {
                                 mediaPlayer.release()
@@ -179,30 +184,30 @@ class AlertSettingsActivity : BaseActivity() {
                     }.getOrNull()
                 }
                 if (savedUri == null) {
-                    requireContext().toastError(getString(R.string.custom_sound_invalid))
+                    if (isAdded) context?.toastError(getString(R.string.custom_sound_invalid))
                 } else {
-                    deleteCustomSound(preferenceKey)
+                    deleteCustomSound(appContext, preferenceKey)
                     MmkvManager.encodeSettings(preferenceKey, savedUri.toString())
+                    if (!isAdded) return@launch
                     updateCustomSoundSummaries()
-                    requireContext().toastSuccess(getString(R.string.custom_sound_added))
+                    context?.toastSuccess(getString(R.string.custom_sound_added))
                 }
             }
         }
 
-        private suspend fun deleteCustomSound(preferenceKey: String) {
+        private suspend fun deleteCustomSound(appContext: Context, preferenceKey: String) {
             val oldUri = MmkvManager.decodeSettingsString(preferenceKey)
-            deleteOldFile(oldUri)
+            deleteOldFile(appContext, oldUri)
             MmkvManager.encodeSettings(preferenceKey, "")
         }
 
-        private suspend fun deleteOldFile(uriString: String?) = withContext(Dispatchers.IO) {
-            val appContext = context?.applicationContext ?: return@withContext
+        private suspend fun deleteOldFile(appContext: Context, uriString: String?) = withContext(Dispatchers.IO) {
             ManagedAssetFiles.deleteManagedFile(appContext, uriString, ManagedAssetFiles.SOUNDS)
         }
 
-        private fun queryDisplayName(uri: Uri): String? {
+        private fun queryDisplayName(appContext: Context, uri: Uri): String? {
             return try {
-                requireContext().contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
                 }

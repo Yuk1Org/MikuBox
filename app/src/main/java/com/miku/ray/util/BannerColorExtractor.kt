@@ -14,19 +14,49 @@ import kotlinx.coroutines.withContext
 @android.annotation.SuppressLint("RestrictedApi")
 object BannerColorExtractor {
 
+    @androidx.annotation.VisibleForTesting
+    const val MAX_DECODE_DIMENSION = 512
+
+    @androidx.annotation.VisibleForTesting
+    fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int = MAX_DECODE_DIMENSION): Int {
+        if (width <= 0 || height <= 0 || maxDimension <= 0) return 0
+        var inSampleSize = 2
+        val longestSide = maxOf(width, height).toLong()
+        while (longestSide / inSampleSize > maxDimension && inSampleSize < (1 shl 30)) {
+            inSampleSize *= 2
+        }
+        return inSampleSize
+    }
+
     suspend fun extractAndSave(context: Context, uri: Uri, onDone: (colorChanged: Boolean) -> Unit = {}) {
         withContext(Dispatchers.IO) {
             try {
-                val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, boundsOptions)
+                } ?: run {
+                    withContext(Dispatchers.Main) { onDone(false) }
+                    return@withContext
+                }
+                val sampleSize = calculateInSampleSize(boundsOptions.outWidth, boundsOptions.outHeight)
+                if (sampleSize <= 0) {
+                    withContext(Dispatchers.Main) { onDone(false) }
+                    return@withContext
+                }
+
+                val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
                 val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
                     BitmapFactory.decodeStream(input, null, options)
                 }
 
                 if (bitmap != null) {
-                    val palette = Palette.from(bitmap)
-                    .maximumColorCount(32)
-                    .generate()
-                    bitmap.recycle()
+                    val palette = try {
+                        Palette.from(bitmap)
+                            .maximumColorCount(32)
+                            .generate()
+                    } finally {
+                        bitmap.recycle()
+                    }
 
                     val bestSwatch = palette.swatches
                     .filter { swatch ->

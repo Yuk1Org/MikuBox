@@ -43,6 +43,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -81,6 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+    private val activeRefreshCount = AtomicInteger(0)
 
     private val groupCache = ConcurrentHashMap<String, List<ServersCache>>()
     private val groupStates = ConcurrentHashMap<String, MutableStateFlow<List<ServersCache>>>()
@@ -204,13 +207,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
-    @Synchronized
     fun reloadServerList(notify: Boolean = true) {
-        val generation = reloadGeneration.incrementAndGet()
-        reloadServerListForGeneration(subscriptionId, generation, notify)
+        val generation: Long
+        val targetSubId: String
+        synchronized(this) {
+            generation = reloadGeneration.incrementAndGet()
+            targetSubId = subscriptionId
+        }
+        reloadServerListForGeneration(targetSubId, generation, notify)
     }
 
-    @Synchronized
     private fun reloadServerListForGeneration(
         targetSubId: String,
         generation: Long,
@@ -235,55 +241,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val snapshot = buildServerCache(targetSubId)
         if (reloadGeneration.get() != generation || subscriptionId != targetSubId) return
+        val otherGroupSnapshots = buildAllGroupCaches(excludeGroupId = targetSubId)
 
-        serverList = Collections.unmodifiableList(rawServerList.toList())
-        serversCache = snapshot
-        groupCache[targetSubId] = snapshot
-        groupStates.computeIfAbsent(targetSubId) { MutableStateFlow(emptyList()) }.value = snapshot
-        _serversState.value = snapshot
-        refreshAllGroupCaches()
-        serverCacheLoaded = true
-        if (notify) notifyListChanged(-1)
+        val shouldNotify = synchronized(this) {
+            if (reloadGeneration.get() != generation || subscriptionId != targetSubId) return
+            serverList = Collections.unmodifiableList(rawServerList.toList())
+            serversCache = snapshot
+            groupCache[targetSubId] = snapshot
+            groupStates.computeIfAbsent(targetSubId) { MutableStateFlow(emptyList()) }.value = snapshot
+            _serversState.value = snapshot
+            publishGroupCaches(otherGroupSnapshots)
+            serverCacheLoaded = true
+            notify
+        }
+        if (shouldNotify) notifyListChanged(-1)
     }
 
     fun refreshServerList(updateSubscription: Boolean = false): Job {
-        val generation = reloadGeneration.incrementAndGet()
+        val generation = synchronized(this) { reloadGeneration.incrementAndGet() }
         reloadJob?.cancel()
-        val job = viewModelScope.launch(Dispatchers.IO) {
-            _isRefreshing.value = true
-            try {
-                if (updateSubscription) {
-                    updateConfigViaSubAll()
-                    if (reloadGeneration.get() != generation) return@launch
-                    refreshAllGroupCaches()
-                }
-                val targetSubId = subscriptionId
-                reloadServerListForGeneration(targetSubId, generation, notify = false)
-                if (reloadGeneration.get() != generation) return@launch
-                withContext(Dispatchers.Main) {
-                    if (reloadGeneration.get() == generation) {
-                        notifyListChanged(-1)
-                    }
-                }
-            } finally {
-                if (reloadGeneration.get() == generation) {
+        val released = AtomicBoolean(false)
+        fun releaseRefresh() {
+            if (!released.compareAndSet(false, true)) return
+            synchronized(activeRefreshCount) {
+                if (activeRefreshCount.decrementAndGet() == 0) {
                     _isRefreshing.value = false
                 }
             }
         }
+        synchronized(activeRefreshCount) {
+            activeRefreshCount.incrementAndGet()
+            _isRefreshing.value = true
+        }
+        val job = try {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    if (updateSubscription) {
+                        updateConfigViaSubAll()
+                        if (reloadGeneration.get() != generation) return@launch
+                        refreshAllGroupCaches()
+                    }
+                    val targetSubId = subscriptionId
+                    reloadServerListForGeneration(targetSubId, generation, notify = false)
+                    if (reloadGeneration.get() != generation) return@launch
+                    withContext(Dispatchers.Main) {
+                        if (reloadGeneration.get() == generation) {
+                            notifyListChanged(-1)
+                        }
+                    }
+                } finally {
+                    releaseRefresh()
+                }
+            }
+        } catch (t: Throwable) {
+            releaseRefresh()
+            throw t
+        }
+        job.invokeOnCompletion { releaseRefresh() }
         reloadJob = job
         return job
     }
 
-    private fun refreshAllGroupCaches() {
+    private fun buildAllGroupCaches(excludeGroupId: String? = null): Map<String, List<ServersCache>> {
         val groupIds = buildList {
             add("")
             addAll(MmkvManager.decodeSubsList())
-        }.distinct()
-        groupIds.forEach { groupId ->
-            val snapshot = buildServerCache(groupId)
+        }.distinct().filterNot { it == excludeGroupId }
+        return buildMap(groupIds.size) {
+            groupIds.forEach { groupId ->
+                put(groupId, buildServerCache(groupId))
+            }
+        }
+    }
+
+    private fun publishGroupCaches(snapshots: Map<String, List<ServersCache>>) {
+        snapshots.forEach { (groupId, snapshot) ->
             groupCache[groupId] = snapshot
             groupStates.computeIfAbsent(groupId) { MutableStateFlow(emptyList()) }.value = snapshot
+        }
+    }
+
+    private fun refreshAllGroupCaches() {
+        val snapshots = buildAllGroupCaches()
+        synchronized(this) {
+            publishGroupCaches(snapshots)
         }
     }
 
@@ -497,6 +538,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
+            if (activeCountryCodeTestId != requestId) return@launch
             mainRepository.sendMsg2CountryCodeTestService(
                 CountryCodeTestMessage(
                     key = AppConfig.MSG_COUNTRY_CODE_START,
@@ -675,20 +717,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun subscriptionIdChanged(id: String) {
-        val generation = reloadGeneration.incrementAndGet()
+        val generation: Long
+        val changed: Boolean
+        synchronized(this) {
+            generation = reloadGeneration.incrementAndGet()
+            changed = subscriptionId != id
+            if (changed) {
+                subscriptionId = id
+            }
+        }
         reloadJob?.cancel()
-        if (subscriptionId != id) {
-            subscriptionId = id
+        if (changed) {
             MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
         reloadServerListForGeneration(id, generation, notify = true)
     }
 
     fun subscriptionIdChangedAsync(id: String) {
-        val generation = reloadGeneration.incrementAndGet()
+        val generation: Long
+        val changed: Boolean
+        synchronized(this) {
+            generation = reloadGeneration.incrementAndGet()
+            changed = subscriptionId != id
+            if (changed) {
+                subscriptionId = id
+            }
+        }
         reloadJob?.cancel()
-        if (subscriptionId != id) {
-            subscriptionId = id
+        if (changed) {
             MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
         reloadJob = viewModelScope.launch(Dispatchers.IO) {

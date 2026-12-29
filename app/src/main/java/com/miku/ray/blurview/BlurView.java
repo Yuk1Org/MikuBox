@@ -107,6 +107,11 @@ public class BlurView extends FrameLayout {
         return blurController.setBlurEnabled(enabled);
     }
 
+    public void destroy() {
+        blurController.destroy();
+        blurController = new NoOpController();
+    }
+
     @NonNull
     @RequiresApi(api = Build.VERSION_CODES.N)
     private BlurAlgorithm getBlurAlgorithm() {

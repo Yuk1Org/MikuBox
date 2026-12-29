@@ -117,7 +117,8 @@ AddConfigBottomSheet.OnAddConfigClickListener,
 MoreMenuBottomSheet.OnMoreOptionClickListener,
 ShareConfigBottomSheet.OnShareOptionClickListener {
 
-    private val binding by lazy { ActivityMainBinding.inflate(layoutInflater) }
+    private val bindingDelegate = lazy { ActivityMainBinding.inflate(layoutInflater) }
+    private val binding by bindingDelegate
     val mainViewModel: MainViewModel by viewModels()
 
     private lateinit var groupPagerAdapter: GroupPagerAdapter
@@ -2293,7 +2294,10 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
     }
 
     override fun onDestroy() {
-        pendingScrollRunnable?.let { binding.viewPager.removeCallbacks(it) }
+        val isBindingInitialized = bindingDelegate.isInitialized()
+        if (isBindingInitialized) {
+            pendingScrollRunnable?.let { binding.viewPager.removeCallbacks(it) }
+        }
         pendingScrollRunnable = null
         setupGroupTabJob?.cancel()
         setupGroupTabJob = null
@@ -2301,10 +2305,13 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         urlTestProgressDialog.dismiss()
         countryCodeProgressDialog.dismiss()
         tabMediator?.detach()
-        runCatching {
-            Glide.with(applicationContext).clear(binding.headerImage)
-            binding.headerImage.setImageDrawable(null)
-            binding.headerImage.tag = null
+        if (isBindingInitialized) {
+            BlurBottomStatusController.destroy(binding.blurBottomStatus, binding.routingMode)
+            runCatching {
+                Glide.with(applicationContext).clear(binding.headerImage)
+                binding.headerImage.setImageDrawable(null)
+                binding.headerImage.tag = null
+            }
         }
 
         super.onDestroy()

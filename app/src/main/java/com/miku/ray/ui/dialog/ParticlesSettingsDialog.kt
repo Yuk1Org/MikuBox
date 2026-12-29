@@ -14,6 +14,7 @@ import com.google.android.material.slider.Slider
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 import java.util.Locale
 
@@ -144,8 +145,12 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
     }
 
     private fun currentValue(param: SliderParam): Float {
-        return MmkvManager.decodeSettingsFloat(param.prefKey, param.default)
-        .coerceIn(param.min, param.max)
+        return ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsFloat(param.prefKey, param.default),
+            param.min,
+            param.max,
+            param.step
+        )
     }
 
     override fun onClick() {

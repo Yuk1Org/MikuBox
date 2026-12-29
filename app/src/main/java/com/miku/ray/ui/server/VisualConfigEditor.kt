@@ -43,8 +43,50 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
     }
 
     @Suppress("UNCHECKED_CAST")
+    private fun cloneIfAliasedAlongPath(): Any? {
+        val refCounts = java.util.IdentityHashMap<Any, Int>()
+        val visited = java.util.IdentityHashMap<Any, Boolean>()
+        fun countRefs(node: Any?) {
+            if (node !is Map<*, *> && node !is List<*>) return
+            refCounts[node] = (refCounts[node] ?: 0) + 1
+            if (visited.put(node, true) != null) return
+            when (node) {
+                is Map<*, *> -> node.values.forEach(::countRefs)
+                is List<*> -> node.forEach(::countRefs)
+            }
+        }
+        countRefs(document)
+
+        var parent: Any = document
+        var currentNode: Any? = document
+        var ancestorCloned = false
+        for (segment in path) {
+            val child = when (segment) {
+                is Int -> (currentNode as List<*>)[segment]
+                else -> (currentNode as Map<*, *>)[segment]
+            }
+            if ((child is Map<*, *> || child is List<*>) && (ancestorCloned || (refCounts[child] ?: 0) > 1)) {
+                val copy: Any = when (child) {
+                    is Map<*, *> -> LinkedHashMap<Any?, Any?>(child)
+                    else -> ArrayList<Any?>(child as List<*>)
+                }
+                when (segment) {
+                    is Int -> (parent as MutableList<Any?>)[segment] = copy
+                    else -> (parent as MutableMap<Any?, Any?>)[segment] = copy
+                }
+                ancestorCloned = true
+                currentNode = copy
+            } else {
+                currentNode = child
+            }
+            parent = currentNode ?: return null
+        }
+        return currentNode
+    }
+
+    @Suppress("UNCHECKED_CAST")
     private fun set(key: Any, value: Any?) {
-        when (val parent = current()) {
+        when (val parent = cloneIfAliasedAlongPath()) {
             is MutableMap<*, *> -> (parent as MutableMap<String, Any?>)[key as String] = value
             is MutableList<*> -> (parent as MutableList<Any?>)[key as Int] = value
         }
@@ -158,14 +200,15 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
             }
             menu.add(0, 3, 2, R.string.profile_editor_remove)
             setOnMenuItemClickListener { item ->
-                if (parent is MutableList<*>) {
-                    val list = parent as MutableList<Any?>
+                val targetParent = cloneIfAliasedAlongPath()
+                if (targetParent is MutableList<*>) {
+                    val list = targetParent as MutableList<Any?>
                     when (item.itemId) {
                         1 -> java.util.Collections.swap(list, key as Int, key - 1)
                         2 -> java.util.Collections.swap(list, key as Int, key + 1)
                         3 -> list.removeAt(key as Int)
                     }
-                } else (parent as? MutableMap<*, *>)?.remove(key)
+                } else (targetParent as? MutableMap<*, *>)?.remove(key)
                 changed(ConfigDocument.dump(document)); render(); true
             }
             show()
@@ -324,7 +367,7 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
     private fun addEntry() {
         if (path.lastOrNull() == "rules" && current() is MutableList<*>) {
             editRule("DOMAIN-SUFFIX,example.com,DIRECT") { rule ->
-                (current() as MutableList<Any?>).add(rule)
+                (cloneIfAliasedAlongPath() as MutableList<Any?>).add(rule)
                 changed(ConfigDocument.dump(document)); render()
             }
             return
@@ -342,7 +385,7 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
                     val parsed = ConfigDocument.parse("value: ${valueInput.text}")
                     require(parsed.size == 1 && parsed.containsKey("value")) { "值不能包含额外的 YAML 字段" }
                     val value = parsed["value"]
-                    when (val parent = current()) {
+                    when (val parent = cloneIfAliasedAlongPath()) {
                         is MutableMap<*, *> -> {
                             val key = keyInput.text.toString().trim()
                             require(key.isNotEmpty() && !parent.containsKey(key)) { "字段名为空或已存在" }

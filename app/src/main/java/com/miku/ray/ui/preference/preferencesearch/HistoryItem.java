@@ -1,5 +1,7 @@
 package com.miku.ray.ui.preference.preferencesearch;
 
+import java.util.Objects;
+
 class HistoryItem extends ListItem {
     static final int TYPE = 1;
     private String term;
@@ -20,9 +22,17 @@ class HistoryItem extends ListItem {
 
     @Override
     public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
         if (obj instanceof HistoryItem) {
-            return ((HistoryItem) obj).term.equals(term);
+            return Objects.equals(((HistoryItem) obj).term, term);
         }
         return false;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hashCode(term);
     }
 }

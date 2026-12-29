@@ -1,6 +1,7 @@
 package com.miku.ray.util
 
 import android.content.Context
+import android.content.res.Resources
 import android.net.Uri
 import android.util.Base64
 import com.miku.ray.AppConfig
@@ -12,6 +13,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.math.BigDecimal
+import java.math.MathContext
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 object ThemeShareManager {
     const val MIME_TYPE = "application/vnd.mikuray.theme+json"
@@ -22,7 +28,134 @@ object ThemeShareManager {
     private const val FORMAT_VERSION = 1
     const val MAX_THEME_FILE_BYTES = 50L * 1024L * 1024L
     private const val MAX_ASSET_BYTES = 12L * 1024L * 1024L
+    private const val FALLBACK_CUSTOM_DPI_MIN = 240
+    private const val FALLBACK_CUSTOM_DPI_MAX = 640
     private val SOUND_EXTENSION_REGEX = Regex("^[a-z0-9]{1,8}$")
+
+    fun snapToStep(value: Float, min: Float, max: Float, step: Float): Float {
+        if (!value.isFinite() || !min.isFinite() || !max.isFinite() || min > max) {
+            return if (min.isFinite()) min else 0f
+        }
+        val clamped = value.coerceIn(min, max)
+        if (!step.isFinite() || step <= 0f) {
+            return if (clamped == 0f) 0f else clamped
+        }
+        val minBd = BigDecimal(min.toString())
+        val maxBd = BigDecimal(max.toString())
+        val stepBd = BigDecimal(step.toString())
+        val clampedBd = BigDecimal(clamped.toString())
+        val maxSteps = floor(
+            maxBd.subtract(minBd).divide(stepBd, MathContext.DECIMAL64).toDouble() + 1e-9
+        ).toLong().coerceAtLeast(0L)
+        val rawSteps = clampedBd.subtract(minBd)
+            .divide(stepBd, MathContext.DECIMAL64)
+            .toDouble()
+            .roundToLong()
+        val steps = rawSteps.coerceIn(0L, maxSteps)
+        val snapped = minBd.add(stepBd.multiply(BigDecimal.valueOf(steps))).toFloat().coerceIn(min, max)
+        return if (snapped == 0f) 0f else snapped
+    }
+
+    internal fun clampCustomDpi(
+        dpi: Int,
+        systemDpi: Int = runCatching { Resources.getSystem().displayMetrics.densityDpi }.getOrDefault(0),
+    ): Int {
+        if (dpi <= 0) return 0
+        if (systemDpi <= 0) return dpi.coerceIn(FALLBACK_CUSTOM_DPI_MIN, FALLBACK_CUSTOM_DPI_MAX)
+        val minDpi = (systemDpi * 0.75f).roundToInt().coerceAtLeast(1)
+        val maxDpi = (systemDpi * 1.25f).roundToInt().coerceAtLeast(minDpi)
+        return dpi.coerceIn(minDpi, maxDpi)
+    }
+
+    internal fun clampFontScale(fontScale: Float): Float {
+        if (!fontScale.isFinite()) return AppConfig.FONT_SIZE_DEFAULT
+        return fontScale.coerceIn(AppConfig.FONT_SIZE_MIN, AppConfig.FONT_SIZE_MAX)
+    }
+
+    private fun snapIntToStep(value: Int, min: Int, max: Int, step: Int): Int =
+        snapToStep(value.toFloat(), min.toFloat(), max.toFloat(), step.toFloat()).toInt().coerceIn(min, max)
+
+    private fun sanitizeIntSetting(key: String, value: Int): Int = when (key) {
+        AppConfig.PREF_CUSTOM_DPI -> clampCustomDpi(value)
+        AppConfig.PREF_BLUR_RADIUS -> value.coerceIn(2, 100)
+        AppConfig.PREF_BLUR_ROUNDS -> value.coerceIn(1, 15)
+        AppConfig.PREF_BLUR_BOTTOM_ALPHA -> value.coerceIn(0, 100)
+        AppConfig.PREF_HOME_BANNER_HEIGHT -> snapIntToStep(
+            value, AppConfig.HOME_BANNER_HEIGHT_MIN, AppConfig.HOME_BANNER_HEIGHT_MAX, 5
+        )
+        AppConfig.PREF_HEADER_TOP_ROW_PADDING -> value.coerceIn(
+            AppConfig.HEADER_TOP_ROW_PADDING_MIN, AppConfig.HEADER_TOP_ROW_PADDING_MAX
+        )
+        AppConfig.PREF_SHEET_BANNER_DIM -> snapIntToStep(
+            value, AppConfig.SHEET_BANNER_DIM_MIN, AppConfig.SHEET_BANNER_DIM_MAX, 5
+        )
+        AppConfig.PREF_SELECTED_BANNER_DIM -> snapIntToStep(
+            value, AppConfig.SELECTED_BANNER_DIM_MIN, AppConfig.SELECTED_BANNER_DIM_MAX, 5
+        )
+        AppConfig.PREF_SNOWFLAKES_COUNT -> value.coerceIn(
+            AppConfig.SNOWFLAKES_COUNT_MIN, AppConfig.SNOWFLAKES_COUNT_MAX
+        )
+        else -> value
+    }
+
+    private fun sanitizeFloatSetting(key: String, value: Float): Float = when (key) {
+        AppConfig.PREF_APP_FONT_SIZE -> snapToStep(
+            value, AppConfig.FONT_SIZE_MIN, AppConfig.FONT_SIZE_MAX, 0.05f
+        )
+        AppConfig.PREF_BLUR_BOTTOM_RADIUS -> snapToStep(value, 0f, 25f, 0.5f)
+        AppConfig.PREF_SNOWFLAKES_SPEED -> snapToStep(
+            value, AppConfig.SNOWFLAKES_SPEED_MIN, AppConfig.SNOWFLAKES_SPEED_MAX, 0.25f
+        )
+        AppConfig.PREF_SNOWFLAKES_SIZE -> snapToStep(
+            value, AppConfig.SNOWFLAKES_SIZE_MIN, AppConfig.SNOWFLAKES_SIZE_MAX, 0.1f
+        )
+        AppConfig.PREF_SNOWFLAKES_OPACITY -> snapToStep(
+            value, AppConfig.SNOWFLAKES_OPACITY_MIN, AppConfig.SNOWFLAKES_OPACITY_MAX, 0.05f
+        )
+        AppConfig.PREF_SNOWFLAKES_WIND -> snapToStep(
+            value, AppConfig.SNOWFLAKES_WIND_MIN, AppConfig.SNOWFLAKES_WIND_MAX, 0.25f
+        )
+        AppConfig.PREF_SNOWFLAKES_LIFE -> snapToStep(
+            value, AppConfig.SNOWFLAKES_LIFE_MIN, AppConfig.SNOWFLAKES_LIFE_MAX, 0.5f
+        )
+        AppConfig.PREF_PARTICLES_FRAME_DELAY -> snapToStep(
+            value, AppConfig.PARTICLES_FRAME_DELAY_MIN, AppConfig.PARTICLES_FRAME_DELAY_MAX, 1f
+        )
+        AppConfig.PREF_PARTICLES_LINE_LENGTH -> snapToStep(
+            value, AppConfig.PARTICLES_LINE_LENGTH_MIN, AppConfig.PARTICLES_LINE_LENGTH_MAX, 1f
+        )
+        AppConfig.PREF_PARTICLES_LINE_THICKNESS -> snapToStep(
+            value, AppConfig.PARTICLES_LINE_THICKNESS_MIN, AppConfig.PARTICLES_LINE_THICKNESS_MAX, 0.5f
+        )
+        AppConfig.PREF_PARTICLES_RADIUS_MAX -> snapToStep(
+            value, AppConfig.PARTICLES_RADIUS_MAX_MIN, AppConfig.PARTICLES_RADIUS_MAX_MAX, 0.5f
+        )
+        AppConfig.PREF_PARTICLES_RADIUS_MIN -> snapToStep(
+            value, AppConfig.PARTICLES_RADIUS_MIN_MIN, AppConfig.PARTICLES_RADIUS_MIN_MAX, 0.5f
+        )
+        AppConfig.PREF_PARTICLES_DENSITY -> snapToStep(
+            value, AppConfig.PARTICLES_DENSITY_MIN, AppConfig.PARTICLES_DENSITY_MAX, 5f
+        )
+        AppConfig.PREF_PARTICLES_SPEED_FACTOR -> snapToStep(
+            value, AppConfig.PARTICLES_SPEED_FACTOR_MIN, AppConfig.PARTICLES_SPEED_FACTOR_MAX, 0.1f
+        )
+        AppConfig.PREF_BANNER_CHARACTER_WIDTH -> snapToStep(
+            value, AppConfig.BANNER_CHARACTER_WIDTH_MIN, AppConfig.BANNER_CHARACTER_WIDTH_MAX, 1f
+        )
+        AppConfig.PREF_BANNER_CHARACTER_HEIGHT -> snapToStep(
+            value, AppConfig.BANNER_CHARACTER_HEIGHT_MIN, AppConfig.BANNER_CHARACTER_HEIGHT_MAX, 1f
+        )
+        AppConfig.PREF_BANNER_CHARACTER_MARGIN_TOP -> snapToStep(
+            value, AppConfig.BANNER_CHARACTER_MARGIN_TOP_MIN, AppConfig.BANNER_CHARACTER_MARGIN_TOP_MAX, 1f
+        )
+        AppConfig.PREF_BANNER_CHARACTER_MARGIN_BOTTOM -> snapToStep(
+            value, AppConfig.BANNER_CHARACTER_MARGIN_BOTTOM_MIN, AppConfig.BANNER_CHARACTER_MARGIN_BOTTOM_MAX, 1f
+        )
+        AppConfig.PREF_BANNER_CHARACTER_MARGIN_END -> snapToStep(
+            value, AppConfig.BANNER_CHARACTER_MARGIN_END_MIN, AppConfig.BANNER_CHARACTER_MARGIN_END_MAX, 1f
+        )
+        else -> value
+    }
 
     private data class AssetSpec(
         val id: String,
@@ -478,22 +611,33 @@ object ThemeShareManager {
         }
         intKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)
-            val value = if (typedValue != null && typedValue.optString("type") == "int") {
+            val raw = if (typedValue != null && typedValue.optString("type") == "int") {
                 parseTypedInt(typedValue.opt("value"), defaultIntValue(key))
             } else {
                 defaultIntValue(key)
             }
-            MmkvManager.encodeSettings(key, value)
+            MmkvManager.encodeSettings(key, sanitizeIntSetting(key, raw))
         }
         floatKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)
-            val value = if (typedValue != null && typedValue.optString("type") == "float") {
+            val raw = if (typedValue != null && typedValue.optString("type") == "float") {
                 (typedValue.opt("value") as? Number)?.toFloat()?.takeIf { it.isFinite() }
                     ?: defaultFloatValue(key)
             } else {
                 defaultFloatValue(key)
             }
-            MmkvManager.encodeSettings(key, value)
+            MmkvManager.encodeSettings(key, sanitizeFloatSetting(key, raw))
+        }
+        val particleRadiusMin = MmkvManager.decodeSettingsFloat(
+            AppConfig.PREF_PARTICLES_RADIUS_MIN,
+            AppConfig.PARTICLES_RADIUS_MIN_DEFAULT
+        )
+        val particleRadiusMax = MmkvManager.decodeSettingsFloat(
+            AppConfig.PREF_PARTICLES_RADIUS_MAX,
+            AppConfig.PARTICLES_RADIUS_MAX_DEFAULT
+        )
+        if (particleRadiusMin > particleRadiusMax) {
+            MmkvManager.encodeSettings(AppConfig.PREF_PARTICLES_RADIUS_MIN, particleRadiusMax)
         }
         stringKeys.forEach { key ->
             val typedValue = settings.optJSONObject(key)

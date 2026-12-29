@@ -26,13 +26,14 @@ internal object LifecycleSmoke {
             check(condition()) { message }
         }
         fun stopped() = ConnectionStatus.phase.value == ConnectionStatus.Phase.DISCONNECTED
+        fun hasVpn() = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
         test.runOnMainSync { VpnController.disconnect(context) }
         waitUntil("previous tunnel didn't stop", ::stopped)
+        waitUntil("previous VPN interface was not released") { !hasVpn() }
         MmkvManager.encodeSettings(AppConfig.PREF_VPN_BYPASS_LAN, "2")
         MihomoCoreSettings.setMode(context, MihomoCoreSettings.ProxyMode.FOLLOW)
         val physical = cm.getNetworkCapabilities(cm.activeNetwork)
         val wasWifi = physical?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        fun hasVpn() = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
         fun echo() {
             val completed = CountDownLatch(1)
             var result: Bundle? = null

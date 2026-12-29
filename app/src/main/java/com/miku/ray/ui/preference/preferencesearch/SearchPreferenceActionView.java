@@ -4,6 +4,7 @@ import android.content.Context;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SearchView;
 import android.util.AttributeSet;
+import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 
 public class SearchPreferenceActionView extends SearchView {
@@ -36,18 +37,43 @@ public class SearchPreferenceActionView extends SearchView {
 
                 @Override
                 public boolean onQueryTextChange(String newText) {
-                    if (searchFragment != null) {
-                        searchFragment.setSearchTerm(newText);
+                    SearchPreferenceFragment target = searchFragment != null ? searchFragment : findExistingFragment();
+                    if (target != null) {
+                        target.setSearchTerm(newText);
                     }
                     return true;
                 }
         });
         setOnQueryTextFocusChangeListener((v, hasFocus) -> {
-                if (hasFocus && (searchFragment == null || !searchFragment.isVisible())) {
-                    searchFragment = searchConfiguration.showSearchFragment();
-                    searchFragment.setHistoryClickListener(entry -> setQuery(entry, false));
+                if (!hasFocus || activity == null) {
+                    return;
                 }
+                SearchPreferenceFragment existing = findExistingFragment();
+                if (existing != null) {
+                    existing.setHistoryClickListener(entry -> setQuery(entry, false));
+                    return;
+                }
+                if (searchFragment != null && !searchFragment.isRemoving() && searchFragment.isVisible()) {
+                    return;
+                }
+                if (activity.getSupportFragmentManager().isStateSaved()) {
+                    return;
+                }
+                searchFragment = searchConfiguration.showSearchFragment();
+                searchFragment.setHistoryClickListener(entry -> setQuery(entry, false));
         });
+    }
+
+    private SearchPreferenceFragment findExistingFragment() {
+        if (activity != null) {
+            Fragment found = activity.getSupportFragmentManager()
+                .findFragmentByTag(SearchPreferenceFragment.TAG);
+            if (found instanceof SearchPreferenceFragment && !found.isRemoving()) {
+                searchFragment = (SearchPreferenceFragment) found;
+                return searchFragment;
+            }
+        }
+        return null;
     }
 
     public SearchConfiguration getSearchConfiguration() {
@@ -62,7 +88,12 @@ public class SearchPreferenceActionView extends SearchView {
             setIconified(true);
             didSomething = true;
         }
-        if (searchFragment != null && searchFragment.isVisible()) {
+        SearchPreferenceFragment target = findExistingFragment();
+        if (target == null) {
+            target = searchFragment;
+        }
+        if (target != null && target.isVisible()) {
+            searchFragment = target;
             removeFragment();
 
             didSomething = true;
@@ -71,15 +102,23 @@ public class SearchPreferenceActionView extends SearchView {
     }
 
     protected void removeFragment() {
-        if (searchFragment.isVisible()) {
+        SearchPreferenceFragment target = searchFragment != null ? searchFragment : findExistingFragment();
+        if (target != null && target.isVisible() && activity != null) {
             FragmentManager fm = activity.getSupportFragmentManager();
-            fm.beginTransaction().remove(searchFragment).commit();
-            fm.popBackStack(SearchPreferenceFragment.TAG, FragmentManager.POP_BACK_STACK_INCLUSIVE);
+            if (!fm.isStateSaved()) {
+                fm.beginTransaction().remove(target).commit();
+                fm.popBackStack(SearchPreferenceFragment.TAG, FragmentManager.POP_BACK_STACK_INCLUSIVE);
+            }
+            searchFragment = null;
         }
     }
 
     public void setActivity(AppCompatActivity activity) {
         searchConfiguration.setActivity(activity);
         this.activity = activity;
+        SearchPreferenceFragment existing = findExistingFragment();
+        if (existing != null) {
+            existing.setHistoryClickListener(entry -> setQuery(entry, false));
+        }
     }
 }

@@ -13,6 +13,7 @@ static void miku_log_write(int prio, const char* tag, const char* msg) {
 import "C"
 
 import (
+	"errors"
 	"io"
 	"os"
 	"unsafe"
@@ -62,10 +63,22 @@ func init() {
 // to the descriptor rather than through os.Stderr, so the file has to be dup'd
 // over fd 2.
 func setStderrFile(path string) {
-	if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
-		_ = os.Rename(path, path+coreLogBackupSuffix)
+	if info, err := os.Lstat(path); err == nil {
+		if info.IsDir() {
+			return
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(path); err != nil {
+				return
+			}
+		} else if info.Size() > 0 {
+			_ = os.Rename(path, path+coreLogBackupSuffix)
+		}
 	}
-	fd, err := unix.Open(path, unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	fd, err := unix.Open(path, unix.O_CREAT|unix.O_WRONLY|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return
 	}

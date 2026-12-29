@@ -108,8 +108,10 @@ final class ParticleGenerator {
             endAngle += 360;
         }
 
-        final float randomAngleInRange = startAngle + (random
-            .nextInt((int) Math.abs(endAngle - startAngle)));
+        final int angleBound = (int) Math.abs(endAngle - startAngle);
+        final float randomAngleInRange = angleBound <= 0
+            ? startAngle
+            : startAngle + random.nextInt(angleBound);
         final double direction = Math.toRadians(randomAngleInRange);
 
         final float dCos = (float) Math.cos(direction);
@@ -142,9 +144,15 @@ final class ParticleGenerator {
     }
 
     private float newRandomIndividualParticleRadius(@NonNull final SceneConfiguration scene) {
-        return scene.getParticleRadiusMin() == scene.getParticleRadiusMax() ?
-        scene.getParticleRadiusMin() : scene.getParticleRadiusMin() + (random.nextInt(
-                (int) ((scene.getParticleRadiusMax() - scene.getParticleRadiusMin()) * 100f)))
-        / 100f;
+        final float min = scene.getParticleRadiusMin();
+        final float max = scene.getParticleRadiusMax();
+        if (min >= max) {
+            return min;
+        }
+        final int bound = (int) ((max - min) * 100f);
+        if (bound <= 0) {
+            return min;
+        }
+        return min + (random.nextInt(bound)) / 100f;
     }
 }

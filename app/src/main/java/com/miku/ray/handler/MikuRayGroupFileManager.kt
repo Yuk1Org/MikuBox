@@ -131,7 +131,7 @@ object MikuRayGroupFileManager {
             throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikubox/.mikuray payload")
         }
         for (entry in payload.profiles) {
-            if (isNull(entry) || isNull(entry.profile) || isNull(entry.profile.remarks)) {
+            if (isNull(entry) || isNull(entry.profile) || isNull(entry.profile.remarks) || isNull(entry.profile.configType)) {
                 throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikubox/.mikuray payload")
             }
         }

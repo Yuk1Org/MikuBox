@@ -100,17 +100,22 @@ class LogcatViewModel : ViewModel() {
         val refYear = refCal.get(Calendar.YEAR)
         val maxFutureMillis = referenceTimeMillis + ONE_DAY_MS
 
-        fun candidateMillis(year: Int): Long = Calendar.getInstance(utc).apply {
-            clear()
-            set(year, month, day, hour, minute, second)
-            set(Calendar.MILLISECOND, millis)
-        }.timeInMillis
+        fun candidateMillis(year: Int): Long? = try {
+            Calendar.getInstance(utc).apply {
+                isLenient = false
+                clear()
+                set(year, month, day, hour, minute, second)
+                set(Calendar.MILLISECOND, millis)
+            }.timeInMillis
+        } catch (_: IllegalArgumentException) {
+            null
+        }
 
-        val nextYear = candidateMillis(refYear + 1)
-        if (nextYear <= maxFutureMillis) return nextYear
-        val thisYear = candidateMillis(refYear)
-        if (thisYear <= maxFutureMillis) return thisYear
-        return candidateMillis(refYear - 1)
+        for (year in refYear + 1 downTo refYear - 4) {
+            val candidate = candidateMillis(year) ?: continue
+            if (candidate <= maxFutureMillis) return candidate
+        }
+        return Long.MIN_VALUE
     }
 
     private fun tryLogcatProcessBuilder(): List<String>? {

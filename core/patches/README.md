@@ -48,7 +48,9 @@ the underlying endpoint receives a real nil dispatcher.
 - `dns_resolver.go` (`dns/resolver.go`): binds background singleflight fetches,
   stale-cache refreshes, retries, and async AAAA lookups to a per-resolver
   context and exposes `Shutdown()` so `shutdownCore()` cancels and drains them
-  before clearing resolver globals.
+  before clearing resolver globals. Retry checks guard `!r.isShutdown() && ret != nil`
+  before reading `ret.Opcode` so shutdown racing singleflight entry cannot panic
+  the caller or monitor goroutine.
 - `doh.go` (`dns/doh.go`) and `doq.go` (`dns/doq.go`): avoid blocking
   `ResetConnection()` behind an in-flight H3/TLS probe (`clientMu`), active
   HTTP/3 requests (`http3Transport.mu` via `closeClient`), or a DoQ handshake
@@ -61,6 +63,12 @@ the underlying endpoint receives a real nil dispatcher.
 - `queue.go` (`common/queue/queue.go`): moves `len(q.items)` checks inside the
   lock in `Pop()` and `Last()`, zeroes popped slots and compacts the backing
   slice so drained entries are released to GC.
-- `mixed.go` (`listener/mixed/mixed.go`): makes `Listener.closed` an
-  `atomic.Bool` to eliminate the data race between `Close()` and the accept
-  goroutine.
+- `mixed.go` (`listener/mixed/mixed.go`), `http_server.go`
+  (`listener/http/server.go`), `socks_tcp.go` (`listener/socks/tcp.go`),
+  `socks_udp.go` (`listener/socks/udp.go`), and `redir_tcp.go`
+  (`listener/redir/tcp.go`): make `closed` an `atomic.Bool` to eliminate the
+  data race between `Close()` and the accept/read goroutine, and close the bound
+  TCP listener on post-`Listen` error paths in `mixed`, `http`, and `socks` TCP.
+- `nat_table.go` (`component/nat/table.go`): adds `CompareAndDelete(key, sender)`
+  using `xsync.Map.Compute` so stale UDP dial error/cancel paths in `tunnel.go`
+  never evict a newer session's NAT entry for the same `key`.

@@ -571,7 +571,7 @@ class Round4ServicesStorageTest {
             }
             if (path.startsWith("/serverA")) {
                 serverAAuthHeaders.add(decodedAuth)
-                if (method == "MKCOL" && path == "/serverA") {
+                if (method == "MKCOL" && path == "/serverA/backups") {
                     enteredServerA.countDown()
                     switchedToServerB.await(3, TimeUnit.SECONDS)
                 }
@@ -599,7 +599,7 @@ class Round4ServicesStorageTest {
                 uploadResult.set(runBlocking { WebDavManager.uploadFile(tempFile, "backup.mikubackup") })
             }
             uploadThread.start()
-            assertTrue("Upload should reach MKCOL /serverA", enteredServerA.await(5, TimeUnit.SECONDS))
+            assertTrue("Upload should reach MKCOL /serverA/backups", enteredServerA.await(5, TimeUnit.SECONDS))
             WebDavManager.init(
                 WebDavConfig(
                     baseUrl = baseB,
@@ -722,7 +722,7 @@ class Round4ServicesStorageTest {
             val path = rawUri.substringBefore('?')
             originPaths.add("$method $path")
             when {
-                method == "MKCOL" && path == "/mkcol-redir" ->
+                method == "MKCOL" && path == "/mkcol-redir/backups" ->
                     DavResponse(302, headers = mapOf("Location" to "http://127.0.0.1:${otherServer.port}/mkcol-target"))
                 method == "MKCOL" -> DavResponse(201)
                 method == "PUT" && path.startsWith("/put-redir/") ->
@@ -1282,7 +1282,7 @@ class Round4ServicesStorageTest {
             // but leaves lastForegroundNotificationId set, proving startForeground ran first.
             assertEquals(
                 "startForeground must run before stopForeground",
-                NotificationChannelType.CORE_TEST.notificationId,
+                NotificationChannelType.COUNTRY_CODE_TEST.notificationId,
                 shadowOf(nullService).lastForegroundNotificationId,
             )
             assertTrue(shadowOf(nullService).isForegroundStopped)
@@ -1305,7 +1305,7 @@ class Round4ServicesStorageTest {
                 2,
             )
             assertEquals(
-                NotificationChannelType.CORE_TEST.notificationId,
+                NotificationChannelType.COUNTRY_CODE_TEST.notificationId,
                 shadowOf(cancelService).lastForegroundNotificationId,
             )
             assertTrue(shadowOf(cancelService).isForegroundStopped)
@@ -1335,7 +1335,7 @@ class Round4ServicesStorageTest {
                 3,
             )
             assertEquals(
-                NotificationChannelType.CORE_TEST.notificationId,
+                NotificationChannelType.COUNTRY_CODE_TEST.notificationId,
                 shadowOf(unknownService).lastForegroundNotificationId,
             )
             assertTrue(shadowOf(unknownService).isForegroundStopped)

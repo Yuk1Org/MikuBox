@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
 import com.miku.ray.util.getColorAttr
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -51,8 +52,7 @@ class SnowflakesView @JvmOverloads constructor(
     private var windTimeMs = 0f
     @Volatile
     private var running = false
-    @Volatile
-    private var animationGeneration = 0L
+    private val animationGeneration = AtomicLong(0L)
     private var animationThread: HandlerThread? = null
     private var animationHandler: Handler? = null
     private var animationRunnable: Runnable? = null
@@ -71,7 +71,7 @@ class SnowflakesView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         refreshColor()
-        startAnimation()
+        if (visibility == VISIBLE) startAnimation()
     }
 
     override fun onDetachedFromWindow() {
@@ -82,7 +82,7 @@ class SnowflakesView @JvmOverloads constructor(
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (changedView === this) {
-            if (visibility == VISIBLE) startAnimation() else stopAnimation()
+            if (visibility == VISIBLE && isAttachedToWindow) startAnimation() else stopAnimation()
         }
     }
 
@@ -134,8 +134,7 @@ class SnowflakesView @JvmOverloads constructor(
     private fun startAnimation() {
         if (running) return
 
-        val generation = animationGeneration + 1L
-        animationGeneration = generation
+        val generation = animationGeneration.incrementAndGet()
         running = true
         lastFrameTime = SystemClock.uptimeMillis()
 
@@ -145,7 +144,7 @@ class SnowflakesView @JvmOverloads constructor(
         val runnable = object : Runnable {
             override fun run() {
 
-                if (!running || generation != animationGeneration) return
+                if (!running || generation != animationGeneration.get()) return
 
                 val now = SystemClock.uptimeMillis()
                 val dt = if (lastFrameTime == 0L) {
@@ -159,7 +158,7 @@ class SnowflakesView @JvmOverloads constructor(
                 }
                 postInvalidateOnAnimation()
 
-                if (running && generation == animationGeneration) {
+                if (running && generation == animationGeneration.get()) {
                     handler.postDelayed(this, FRAME_INTERVAL_MS)
                 }
             }
@@ -173,7 +172,7 @@ class SnowflakesView @JvmOverloads constructor(
 
     private fun stopAnimation() {
         running = false
-        animationGeneration += 1L
+        animationGeneration.incrementAndGet()
         animationHandler?.removeCallbacksAndMessages(null)
         animationThread?.quitSafely()
         animationRunnable = null

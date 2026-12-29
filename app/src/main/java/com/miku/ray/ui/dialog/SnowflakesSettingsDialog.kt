@@ -12,6 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.remixicon.R as RemixR
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 import java.util.Locale
 
@@ -24,18 +25,30 @@ class SnowflakesSettingsDialog @JvmOverloads constructor(
     private fun formatPercent(value: Float): String = "${(value * 100f).toInt()}%"
 
     private fun values(): FloatArray = floatArrayOf(
-        MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SPEED, AppConfig.SNOWFLAKES_SPEED_DEFAULT)
-        .coerceIn(AppConfig.SNOWFLAKES_SPEED_MIN, AppConfig.SNOWFLAKES_SPEED_MAX),
-        MmkvManager.decodeSettingsInt(AppConfig.PREF_SNOWFLAKES_COUNT, AppConfig.SNOWFLAKES_COUNT_DEFAULT)
-        .coerceIn(AppConfig.SNOWFLAKES_COUNT_MIN, AppConfig.SNOWFLAKES_COUNT_MAX).toFloat(),
-        MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SIZE, AppConfig.SNOWFLAKES_SIZE_DEFAULT)
-        .coerceIn(AppConfig.SNOWFLAKES_SIZE_MIN, AppConfig.SNOWFLAKES_SIZE_MAX),
-        MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_OPACITY, AppConfig.SNOWFLAKES_OPACITY_DEFAULT)
-        .coerceIn(AppConfig.SNOWFLAKES_OPACITY_MIN, AppConfig.SNOWFLAKES_OPACITY_MAX),
-        MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_WIND, AppConfig.SNOWFLAKES_WIND_DEFAULT)
-        .coerceIn(AppConfig.SNOWFLAKES_WIND_MIN, AppConfig.SNOWFLAKES_WIND_MAX),
-        MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_LIFE, AppConfig.SNOWFLAKES_LIFE_DEFAULT)
-        .coerceIn(AppConfig.SNOWFLAKES_LIFE_MIN, AppConfig.SNOWFLAKES_LIFE_MAX)
+        ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SPEED, AppConfig.SNOWFLAKES_SPEED_DEFAULT),
+            AppConfig.SNOWFLAKES_SPEED_MIN, AppConfig.SNOWFLAKES_SPEED_MAX, 0.25f
+        ),
+        ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsInt(AppConfig.PREF_SNOWFLAKES_COUNT, AppConfig.SNOWFLAKES_COUNT_DEFAULT).toFloat(),
+            AppConfig.SNOWFLAKES_COUNT_MIN.toFloat(), AppConfig.SNOWFLAKES_COUNT_MAX.toFloat(), 1f
+        ),
+        ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SIZE, AppConfig.SNOWFLAKES_SIZE_DEFAULT),
+            AppConfig.SNOWFLAKES_SIZE_MIN, AppConfig.SNOWFLAKES_SIZE_MAX, 0.1f
+        ),
+        ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_OPACITY, AppConfig.SNOWFLAKES_OPACITY_DEFAULT),
+            AppConfig.SNOWFLAKES_OPACITY_MIN, AppConfig.SNOWFLAKES_OPACITY_MAX, 0.05f
+        ),
+        ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_WIND, AppConfig.SNOWFLAKES_WIND_DEFAULT),
+            AppConfig.SNOWFLAKES_WIND_MIN, AppConfig.SNOWFLAKES_WIND_MAX, 0.25f
+        ),
+        ThemeShareManager.snapToStep(
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_LIFE, AppConfig.SNOWFLAKES_LIFE_DEFAULT),
+            AppConfig.SNOWFLAKES_LIFE_MIN, AppConfig.SNOWFLAKES_LIFE_MAX, 0.5f
+        )
     )
 
     private fun updateSummary() {

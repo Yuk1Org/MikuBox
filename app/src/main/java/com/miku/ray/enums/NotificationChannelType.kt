@@ -14,5 +14,10 @@ enum class NotificationChannelType(
         channelId = "core_test_channel",
         channelName = "Core Test Service",
         notificationId = 12
+    ),
+    COUNTRY_CODE_TEST(
+        channelId = "country_code_test_channel",
+        channelName = "Country Code Test Service",
+        notificationId = 14
     )
 }

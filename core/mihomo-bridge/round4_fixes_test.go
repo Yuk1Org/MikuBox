@@ -1041,11 +1041,16 @@ func TestRound4DohResetCoalescingAndClose(t *testing.T) {
 				}(c)
 			}
 		}()
+		udpReceived := make(chan struct{}, 1)
 		go func() {
 			buf := make([]byte, 1500)
 			for {
 				if _, _, err := udpPC.ReadFrom(buf); err != nil {
 					return
+				}
+				select {
+				case udpReceived <- struct{}{}:
+				default:
 				}
 			}
 		}()
@@ -1072,6 +1077,11 @@ func TestRound4DohResetCoalescingAndClose(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("DoH H3/TLS probe never dialed the stalling endpoint")
 		}
+		select {
+		case <-udpReceived:
+		case <-time.After(2 * time.Second):
+			t.Fatal("DoH H3/QUIC probe never sent packet to stalling endpoint")
+		}
 
 		before := runtime.NumGoroutine()
 		const callers = 64
@@ -1093,7 +1103,19 @@ func TestRound4DohResetCoalescingAndClose(t *testing.T) {
 		case <-time.After(500 * time.Millisecond):
 			t.Fatal("concurrent DoH ResetConnection calls blocked behind H3 probe")
 		}
-		if delta := runtime.NumGoroutine() - before; delta > 8 {
+		// Allow caller goroutines to finish returning after wg.Done() while
+		// the H3/TLS probe is still blocked on release; any uncoalesced
+		// ResetConnection goroutines would stay permanently parked on clientMu.
+		var delta int
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for {
+			delta = runtime.NumGoroutine() - before
+			if delta <= 8 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if delta > 8 {
 			t.Fatalf("DoH ResetConnection calls were not coalesced: goroutine delta=%d (callers=%d)", delta, callers)
 		}
 
@@ -1153,7 +1175,16 @@ func TestRound4DohResetCoalescingAndClose(t *testing.T) {
 		case <-time.After(500 * time.Millisecond):
 			t.Fatal("concurrent DoQ ResetConnection calls blocked behind QUIC dial")
 		}
-		if delta := runtime.NumGoroutine() - before; delta > 8 {
+		var delta int
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for {
+			delta = runtime.NumGoroutine() - before
+			if delta <= 8 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if delta > 8 {
 			t.Fatalf("DoQ ResetConnection calls were not coalesced: goroutine delta=%d (callers=%d)", delta, callers)
 		}
 

@@ -13,8 +13,12 @@ import com.mikubox.mihomo.profile.MihomoProfileStore
 /** Offline state is scoped to the complete profile, never to a node's display name. */
 object MikuRayRoutingMode : MikuRouting.Impl {
     private val context get() = checkNotNull(MikuRayBridgeContext.application)
+    private val stateLock = Any()
     @Volatile private var activeProfileId: String? = null
+    @Volatile private var coreReady = false
     internal var selectProxyFn: (String, String) -> Boolean = { group, member -> MihomoCore.selectProxy(group, member) }
+    internal var setModeFn: (String) -> Boolean = { mode -> MihomoCore.setMode(mode) }
+    internal var selectGlobalExitFn: (String) -> Boolean = { name -> RoutingMode.selectGlobalExit(name) }
     private fun prefs(context: Context) = context.getSharedPreferences("mihomo_routing_choices", 0)
 
     fun configuredOptions(config: String): List<MikuRouting.Exit> {
@@ -140,15 +144,15 @@ object MikuRayRoutingMode : MikuRouting.Impl {
         // group can honour: a selector always has a chosen member.
         if (member.isEmpty() && !known.automatic) return false
         if (member.isNotEmpty() && known.members.isNotEmpty() && known.members.none { it.name == member }) return false
-        val runningAtCheck = target.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning()
-        if (runningAtCheck && !selectProxyFn(group, member)) return false
         val key = groupKey(target.id, group)
-        val stored = if (member.isEmpty()) prefs(context).edit().remove(key).commit()
-        else prefs(context).edit().putString(key, member).commit()
-        // Same connect race as mode()/exit(): if the tunnel came up while we
-        // were committing to prefs, apply the just-persisted choice once.
-        val applied = runningAtCheck ||
-            (target.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning() && selectProxyFn(group, member))
+        var applied = false
+        val stored = synchronized(stateLock) {
+            val live = target.id == activeProfileId && (coreReady || com.miku.ray.MikuCoreBridge.isRunning())
+            if (live && !selectProxyFn(group, member)) return false
+            applied = live
+            if (member.isEmpty()) prefs(context).edit().remove(key).commit()
+            else prefs(context).edit().putString(key, member).commit()
+        }
         if (applied) notifyTunnelRechosen(context)
         // Live the core already carries the change; otherwise the stored choice
         // is the whole of it and the service applies it when this profile starts.
@@ -190,7 +194,8 @@ object MikuRayRoutingMode : MikuRouting.Impl {
             .also { saveCache(profile.id, config, it) } else {
             val cached = runCatching { JSONObject(prefs(context).getString("cache:${profile?.id}", "{}")!!) }.getOrDefault(JSONObject())
             // Provider nodes are usable offline only when discovered for this exact config.
-            val cachedOptions = if (cached.optString("config") == config) {
+            val expectedHash = configHash(config)
+            val cachedOptions = if (cached.optString("configHash") == expectedHash) {
                 runCatching {
                     val array = cached.getJSONArray("options")
                     (0 until array.length()).map { i ->
@@ -208,26 +213,33 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     }
 
     private fun saveCache(id: String, config: String, options: List<MikuRouting.Exit>) {
-        val value = JSONObject().put("config", config).put("options", JSONArray().apply {
+        val value = JSONObject().put("configHash", configHash(config)).put("options", JSONArray().apply {
             options.forEach { put(JSONObject().put("name", it.name).put("group", it.group)) }
         }).toString()
         val prefs = prefs(context)
         if (prefs.getString("cache:$id", null) != value) prefs.edit().putString("cache:$id", value).apply()
     }
 
+    private fun configHash(config: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(config.toByteArray(Charsets.UTF_8))
+        return buildString(digest.size * 2) {
+            for (byte in digest) {
+                val value = byte.toInt() and 0xff
+                append(HEX_CHARS[value ushr 4])
+                append(HEX_CHARS[value and 0x0f])
+            }
+        }
+    }
+
     override fun mode(value: String): Boolean {
         val mode = MihomoCoreSettings.ProxyMode.entries.firstOrNull { it.value == value } ?: return false
-        val runningAtCheck = com.miku.ray.MikuCoreBridge.isRunning()
-        val appliedLive = runningAtCheck && MihomoCore.setMode(value)
-        if (runningAtCheck && !appliedLive) return false
-        MihomoCoreSettings.setMode(context, mode)
-        // Connect race: onStarted (executor thread) can read the stored value
-        // before the persist above lands, and the live-apply check ran while
-        // the core was still down. If the core is up now, apply the
-        // just-persisted value once or the core keeps the previous mode until
-        // the next reconnect.
-        val applied = appliedLive ||
-            (com.miku.ray.MikuCoreBridge.isRunning() && MihomoCore.setMode(value))
+        val applied = synchronized(stateLock) {
+            val live = coreReady || com.miku.ray.MikuCoreBridge.isRunning()
+            if (live && !setModeFn(value)) return false
+            MihomoCoreSettings.setMode(context, mode)
+            live
+        }
         if (applied) notifyTunnelRechosen(context)
         return true
     }
@@ -235,13 +247,13 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     override fun exit(name: String): Boolean {
         val profile = MihomoProfileStore.selected(context) ?: return false
         if (state().options.none { it.name == name }) return false
-        val runningAtCheck = profile.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning()
-        if (runningAtCheck && !RoutingMode.selectGlobalExit(name)) return false
-        val stored = prefs(context).edit().putString("exit:${profile.id}", name).commit()
-        // Same connect race as mode(): re-select once when the core is up now
-        // but the live selection above did not happen.
-        val applied = runningAtCheck ||
-            (profile.id == activeProfileId && com.miku.ray.MikuCoreBridge.isRunning() && RoutingMode.selectGlobalExit(name))
+        var applied = false
+        val stored = synchronized(stateLock) {
+            val live = profile.id == activeProfileId && (coreReady || com.miku.ray.MikuCoreBridge.isRunning())
+            if (live && !selectGlobalExitFn(name)) return false
+            applied = live
+            prefs(context).edit().putString("exit:${profile.id}", name).commit()
+        }
         if (applied) notifyTunnelRechosen(context)
         return stored
     }
@@ -259,23 +271,36 @@ object MikuRayRoutingMode : MikuRouting.Impl {
     }
 
     /** Called on the service's serialized core executor, before publishing connected state. */
-    fun onStarted(context: Context, profileId: String?) {
-        MihomoCoreSettings.mode(context).value?.let { MihomoCore.setMode(it) }
-        activeProfileId = profileId
-        if (profileId == null) return
-        applyStoredGroupChoices(profileId)
-        val name = prefs(context).getString("exit:$profileId", null) ?: return
-        if (!RoutingMode.selectGlobalExit(name)) {
-            // Removed/changed provider nodes must not leave a stale apparent selection.
-            prefs(context).edit().remove("exit:$profileId").apply()
-            LogUtil.w(message = "Saved global exit is no longer available: $name")
+    fun onStarted(
+        context: Context,
+        profileId: String?,
+        isStillCurrent: () -> Boolean = { true },
+    ) {
+        synchronized(stateLock) {
+            if (!isStillCurrent()) return
+            MihomoCoreSettings.mode(context).value?.let { setModeFn(it) }
+            activeProfileId = profileId
+            coreReady = true
+            if (profileId == null) return
+            applyStoredGroupChoices(profileId)
+            val name = prefs(context).getString("exit:$profileId", null) ?: return
+            if (!selectGlobalExitFn(name)) {
+                // Removed/changed provider nodes must not leave a stale apparent selection.
+                prefs(context).edit().remove("exit:$profileId").apply()
+                LogUtil.w(message = "Saved global exit is no longer available: $name")
+            }
         }
     }
 
     /** Clears the active running profile once the tunnel stops. */
     fun onStopped() {
-        activeProfileId = null
+        synchronized(stateLock) {
+            coreReady = false
+            activeProfileId = null
+        }
     }
+
+    private const val HEX_CHARS = "0123456789abcdef"
 
     /** Groups whose member is chosen by the core unless it is pinned. */
     private val AUTOMATIC_TYPES = setOf("url-test", "fallback", "load-balance", "relay")

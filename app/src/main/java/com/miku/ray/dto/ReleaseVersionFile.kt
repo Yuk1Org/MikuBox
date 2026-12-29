@@ -6,7 +6,7 @@ import com.google.gson.annotations.SerializedName
  *  its versionCode is what the updater compares against the installed one. */
 data class ReleaseVersionFile(
     @SerializedName("versionCode")
-    val versionCode: Long,
+    val versionCode: Long? = null,
     @SerializedName("versionName")
-    val versionName: String = ""
+    val versionName: String? = null
 )

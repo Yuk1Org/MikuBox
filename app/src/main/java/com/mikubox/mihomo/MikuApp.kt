@@ -17,6 +17,9 @@ import kotlinx.coroutines.launch
  */
 class MikuApp : com.miku.ray.AngApplication() {
 
+    override fun isMainProcess(): Boolean =
+        !com.mikubox.mihomo.core.NativeProfileProbe.isProbeProcess(this)
+
     override fun onCreate() {
         super.onCreate()
         // Hands the vendored MikuRay layer the mihomo side of its core seam, so

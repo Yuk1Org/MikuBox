@@ -11,6 +11,7 @@ import com.google.android.material.slider.Slider
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 
 class SheetBannerDimSliderDialog @JvmOverloads constructor(
@@ -31,7 +32,12 @@ class SheetBannerDimSliderDialog @JvmOverloads constructor(
         val dialogView = LayoutInflater.from(context)
         .inflate(R.layout.dialog_sheet_banner_dim_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_sheet_banner_dim)
-        slider.value = current.toFloat()
+        slider.value = ThemeShareManager.snapToStep(
+            current.toFloat(),
+            AppConfig.SHEET_BANNER_DIM_MIN.toFloat(),
+            AppConfig.SHEET_BANNER_DIM_MAX.toFloat(),
+            5f
+        )
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.sheet_banner_dim_title)

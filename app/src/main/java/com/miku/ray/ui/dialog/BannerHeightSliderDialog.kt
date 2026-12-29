@@ -12,6 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
+import com.miku.ray.util.ThemeShareManager
 import com.miku.ray.util.WindowBlurUtils
 
 class BannerHeightSliderDialog @JvmOverloads constructor(
@@ -32,7 +33,12 @@ class BannerHeightSliderDialog @JvmOverloads constructor(
         val dialogView = LayoutInflater.from(context)
         .inflate(R.layout.dialog_banner_height_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_banner_height)
-        slider.value = current.toFloat()
+        slider.value = ThemeShareManager.snapToStep(
+            current.toFloat(),
+            AppConfig.HOME_BANNER_HEIGHT_MIN.toFloat(),
+            AppConfig.HOME_BANNER_HEIGHT_MAX.toFloat(),
+            5f
+        )
 
         val dialog = MaterialAlertDialogBuilder(context)
         .setTitle(R.string.pref_home_banner_height_title)

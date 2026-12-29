@@ -70,3 +70,9 @@ Spec-axis acceptance passed; Standards-axis acceptance reported 4 `WEAK_OR_FAKE_
 - `ThemeShareManager.sanitizeIntSetting` bypassed: fails `Imported custom DPI must clamp to the UiPrefSpecs upper bound expected:<200> but was:<99999>`.
 
 **Verification (final, after restoring all production files):** `./gradlew :app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5ThemeWeatherTest" --tests "com.mikubox.mihomo.BackupAndThemeSafetyTest" --console=plain` — `Round5ThemeWeatherTest` 12 tests / 0 failures, `BackupAndThemeSafetyTest` 11 tests / 0 failures. Only `app/src/test/java/com/mikubox/mihomo/Round5ThemeWeatherTest.kt` (plus this Comments section) changed; no production files modified, no push/tag.
+
+### 2026-12-29 — Final acceptance fix (branch `Hill-1024/fix-ticket-02-final`, base `f4c7b1a`)
+
+Remaining standards finding fixed: `scenarioBaseActivityAndDpiSpecs` no longer uses `BaseActivity::class.java.getDeclaredMethod("attachBaseContext", …)` reflection (nor `isAccessible = true`); `TestClampedBaseActivity` now exposes `attachForTest(base: Context) = attachBaseContext(base)` and the scenario invokes it directly on each bare activity instance. The same helper replaces the reflective `attach` invocation in `baseActivityClampsExtremeDpiAndFontScaleBeforeApplyingConfiguration`. All `Configuration` assertions (`densityDpi`, `fontScale`, override `Configuration`, off-step `1.234 -> 1.25`) and the Robolectric `buildActivity(...).setup().pause().stop().destroy()` lifecycle check are unchanged and pass.
+
+Verification: `./gradlew :app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5ThemeWeatherTest" --tests "com.mikubox.mihomo.BackupAndThemeSafetyTest" --console=plain` — `Round5ThemeWeatherTest` 12 tests / 0 failures, `BackupAndThemeSafetyTest` 11 tests / 0 failures. Only `app/src/test/java/com/mikubox/mihomo/Round5ThemeWeatherTest.kt` and this Comments section changed; no production files modified, no push/tag.

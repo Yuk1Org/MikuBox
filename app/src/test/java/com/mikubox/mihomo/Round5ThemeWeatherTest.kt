@@ -84,7 +84,9 @@ import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
 
-class TestClampedBaseActivity : BaseActivity()
+class TestClampedBaseActivity : BaseActivity() {
+    fun attachForTest(base: Context) = attachBaseContext(base)
+}
 
 class SliderDialogHostActivity : android.app.Activity()
 
@@ -275,9 +277,7 @@ class Round5ThemeWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 1)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 10000f)
         val highFontActivity = TestClampedBaseActivity()
-        val attach = BaseActivity::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-            .apply { isAccessible = true }
-        attach.invoke(highFontActivity, context)
+        highFontActivity.attachForTest(context)
         assertEquals(expectedMinDpi, highFontActivity.baseContext.resources.configuration.densityDpi)
         assertEquals(AppConfig.FONT_SIZE_MAX, highFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
 
@@ -289,7 +289,7 @@ class Round5ThemeWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 99999)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 0.01f)
         val lowFontActivity = TestClampedBaseActivity()
-        attach.invoke(lowFontActivity, context)
+        lowFontActivity.attachForTest(context)
         assertEquals(expectedMaxDpi, lowFontActivity.baseContext.resources.configuration.densityDpi)
         assertEquals(AppConfig.FONT_SIZE_MIN, lowFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
     }
@@ -925,13 +925,10 @@ class Round5ThemeWeatherTest {
         )
         // Real BaseActivity.attachBaseContext/applyOverrideConfiguration path with extreme
         // stored values: the applied Configuration must carry the clamped/snapped DPI and font.
-        val attach = BaseActivity::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-            .apply { isAccessible = true }
-
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 1)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 10000f)
         val highFontActivity = TestClampedBaseActivity()
-        attach.invoke(highFontActivity, context)
+        highFontActivity.attachForTest(context)
         assertEquals(expectedMin, highFontActivity.baseContext.resources.configuration.densityDpi)
         assertEquals(
             UiPrefSpecs.FONT_SIZE.max,
@@ -946,7 +943,7 @@ class Round5ThemeWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 99999)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 0.01f)
         val lowFontActivity = TestClampedBaseActivity()
-        attach.invoke(lowFontActivity, context)
+        lowFontActivity.attachForTest(context)
         assertEquals(expectedMax, lowFontActivity.baseContext.resources.configuration.densityDpi)
         assertEquals(
             UiPrefSpecs.FONT_SIZE.min,
@@ -962,7 +959,7 @@ class Round5ThemeWeatherTest {
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 0)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 1.234f)
         val offStepFontActivity = TestClampedBaseActivity()
-        attach.invoke(offStepFontActivity, context)
+        offStepFontActivity.attachForTest(context)
         assertEquals(1.25f, offStepFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
 
         val controller = Robolectric.buildActivity(TestClampedBaseActivity::class.java).setup()

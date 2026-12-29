@@ -1,7 +1,7 @@
 # Ticket 01: Redesign QR Export as a `uwu_*` BottomSheet
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Spec: `.scratch/embedded-ui-polish/spec.md`
 Wave: 1
 
@@ -34,3 +34,13 @@ Do NOT touch `strings.xml` in Wave 1 (reuse existing `title_qr_code`, `qr_code_d
 1. `QRCodeDecoder.createQRCode` quiet-zone test: assert border modules are white for at least 4-module quiet zone and decode still matches input.
 2. `QrCodeExportDialog.show` opens `QrCodeExportBottomSheet` (not AlertDialog), displays config name, white quiet-zone QR container, `fitCenter` responsive `iv_qcode` (not fixed `336dp`, fits `320dp` screen), `NestedScrollView`, and Save/Share actions that invoke save callback and share intent cleanly without leaking activity references on dismiss/recreate.
 3. Keep all existing `QrCodeExportTest` assertions green (PNG file naming, pruning, save URI result, TooLarge/Unavailable snackbars).
+
+## Comments
+
+Resolved by replacing the QR `AlertDialog` with `QrCodeExportBottomSheet` and raising `QRCodeDecoder` quiet zone from `MARGIN=2` to `MARGIN=4`.
+
+Red proof: `createQrCodeKeepsFourModuleQuietZoneAndStillDecodes` failed against the old encoder with `Quiet zone must be at least 4 modules, measured 2.1666667 (module=24.0px)`. New sheet tests failed to compile until `QrCodeExportBottomSheet` and the `uwu_bottom_sheet_qr_export` layout existed.
+
+Green proof: `./gradlew :app:testDebugUnitTest --tests 'com.mikubox.mihomo.QrCodeExportTest' --tests 'com.mikubox.mihomo.MainActionsAndDedupTest' --rerun-tasks` passed `QrCodeExportTest` 7/7 and `MainActionsAndDedupTest` 12/12. `Round5ThemeWeatherTest.qrCodeExportPrunesOnlyFilesOlderThanOneHour` and `UiFeedbackAndWeatherTest` 21/21 also passed. `git diff --check` was clean. `strings.xml` was not changed.
+
+Screenshot notes for ticket 09: check short and long profile names, blank name hidden, light/dark/AMOLED contrast of the white quiet-zone frame, `320dp` width, and landscape scrolling.

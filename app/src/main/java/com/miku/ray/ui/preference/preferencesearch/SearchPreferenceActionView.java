@@ -108,8 +108,8 @@ public class SearchPreferenceActionView extends SearchView {
             if (!fm.isStateSaved()) {
                 fm.beginTransaction().remove(target).commit();
                 fm.popBackStack(SearchPreferenceFragment.TAG, FragmentManager.POP_BACK_STACK_INCLUSIVE);
+                searchFragment = null;
             }
-            searchFragment = null;
         }
     }
 

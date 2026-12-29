@@ -550,11 +550,6 @@ class UiSettingsActivity : BaseActivity() {
             }
         }
 
-        private suspend fun queryDisplayName(uri: Uri): String? {
-            val appContext = context?.applicationContext ?: return null
-            return queryDisplayName(appContext, uri)
-        }
-
         private suspend fun queryDisplayName(appContext: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
             try {
                 appContext.contentResolver.query(

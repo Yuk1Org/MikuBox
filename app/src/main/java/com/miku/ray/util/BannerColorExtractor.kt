@@ -32,11 +32,13 @@ object BannerColorExtractor {
         withContext(Dispatchers.IO) {
             try {
                 val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    BitmapFactory.decodeStream(input, null, boundsOptions)
-                } ?: run {
+                val stream = context.contentResolver.openInputStream(uri)
+                if (stream == null) {
                     withContext(Dispatchers.Main) { onDone(false) }
                     return@withContext
+                }
+                stream.use { input ->
+                    BitmapFactory.decodeStream(input, null, boundsOptions)
                 }
                 val sampleSize = calculateInSampleSize(boundsOptions.outWidth, boundsOptions.outHeight)
                 if (sampleSize <= 0) {

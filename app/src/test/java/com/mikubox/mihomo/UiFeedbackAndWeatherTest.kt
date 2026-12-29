@@ -884,11 +884,11 @@ class UiFeedbackAndWeatherTest {
         )
         val missing = Uri.parse("file:///missing-${System.nanoTime()}.png")
         val saveMethod = com.miku.ray.ui.preference.activity.SettingsActivity.SettingsFragment::class.java
-            .getDeclaredMethod("saveCustomBannerCharacter", Uri::class.java)
+            .getDeclaredMethod("saveCustomBannerCharacter", Context::class.java, Uri::class.java)
             .apply { isAccessible = true }
 
         val saved = try {
-            saveMethod.invoke(fragment, missing) as? String
+            saveMethod.invoke(fragment, settingsActivity.applicationContext, missing) as? String
         } catch (error: java.lang.reflect.InvocationTargetException) {
             throw error.cause ?: error
         }

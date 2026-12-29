@@ -91,7 +91,8 @@ class BannerSettingsActivity : BaseActivity() {
                     saveGifBannerDirectly(uri, AppConfig.PREF_CUSTOM_HOME_BANNER_URI, "home_banner_") {
                         extractAndSaveBannerColor(it)
                         broadcastHomeBannerChanged()
-                        requireContext().toastSuccess(getString(R.string.home_banner_updated))
+                        val ctx = context ?: return@saveGifBannerDirectly
+                        ctx.toastSuccess(getString(R.string.home_banner_updated))
                     }
                 } else {
                     startCropHomeBannerActivity(uri)
@@ -104,7 +105,8 @@ class BannerSettingsActivity : BaseActivity() {
             if (uri != null) {
                 if (isGif(uri)) {
                     saveGifBannerDirectly(uri, AppConfig.PREF_CUSTOM_SHEET_BANNER_URI, "sheet_banner_") {
-                        requireContext().toastSuccess(getString(R.string.sheet_banner_updated))
+                        val ctx = context ?: return@saveGifBannerDirectly
+                        ctx.toastSuccess(getString(R.string.sheet_banner_updated))
                     }
                 } else {
                     startCropSheetBannerActivity(uri)
@@ -137,7 +139,8 @@ class BannerSettingsActivity : BaseActivity() {
                         if (!isUiAlive()) return@launch
                         extractAndSaveBannerColor(savedUri)
                         broadcastHomeBannerChanged()
-                        requireContext().toastSuccess(getString(R.string.home_banner_updated))
+                        val ctx = context ?: return@launch
+                        ctx.toastSuccess(getString(R.string.home_banner_updated))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -168,7 +171,8 @@ class BannerSettingsActivity : BaseActivity() {
                         SettingsManager.preloadBanner(appContext, savedUri.toString())
                         if (!isUiAlive()) return@launch
                         broadcastProfileChanged()
-                        requireContext().toastSuccess(getString(R.string.custom_banner_profile_set))
+                        val ctx = context ?: return@launch
+                        ctx.toastSuccess(getString(R.string.custom_banner_profile_set))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -198,7 +202,8 @@ class BannerSettingsActivity : BaseActivity() {
                         }
                         SettingsManager.preloadBanner(appContext, savedUri.toString())
                         if (!isUiAlive()) return@launch
-                        requireContext().toastSuccess(getString(R.string.sheet_banner_updated))
+                        val ctx = context ?: return@launch
+                        ctx.toastSuccess(getString(R.string.sheet_banner_updated))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -230,7 +235,8 @@ class BannerSettingsActivity : BaseActivity() {
                         if (!isUiAlive()) return@launch
                         updateIndicatorStyleEnabledState()
                         broadcastSelectedBannerChanged()
-                        requireContext().toastSuccess(getString(R.string.selected_banner_updated))
+                        val ctx = context ?: return@launch
+                        ctx.toastSuccess(getString(R.string.selected_banner_updated))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -271,8 +277,9 @@ class BannerSettingsActivity : BaseActivity() {
         }
 
         private fun extractAndSaveBannerColor(uri: Uri) {
+            val appContext = context?.applicationContext ?: return
             lifecycleScope.launch {
-                BannerColorExtractor.extractAndSave(requireContext(), uri) { colorChanged ->
+                BannerColorExtractor.extractAndSave(appContext, uri) { colorChanged ->
                     if (colorChanged && MmkvManager.decodeSettingsBool(AppConfig.PREF_DYNAMIC_COLOR_BANNER, false)) {
                         SettingsChangeManager.requestRecreate()
                     }
@@ -296,10 +303,13 @@ class BannerSettingsActivity : BaseActivity() {
                     .setIcon(RemixR.drawable.rmx_delete_bin_line)
                     .setMessage(R.string.sheet_banner_delete_summary)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val appContext = context?.applicationContext ?: return@setPositiveButton
                         lifecycleScope.launch {
-                            deleteOldFile(savedUri)
+                            deleteOldFile(appContext, savedUri)
                             MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_SHEET_BANNER_URI, "")
-                            requireContext().snackbarSuccess(getString(R.string.sheet_banner_delete_summary), title = getString(R.string.title_alerter_success))
+                            if (!isAdded) return@launch
+                            val ctx = context ?: return@launch
+                            ctx.snackbarSuccess(getString(R.string.sheet_banner_delete_summary), title = getString(R.string.title_alerter_success))
                         }
                     }
                     .setNegativeButton(android.R.string.cancel, null)
@@ -345,12 +355,15 @@ class BannerSettingsActivity : BaseActivity() {
                     .setIcon(RemixR.drawable.rmx_delete_bin_line)
                     .setMessage(R.string.selected_banner_delete_summary)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val appContext = context?.applicationContext ?: return@setPositiveButton
                         lifecycleScope.launch {
-                            deleteOldFile(savedUri)
+                            deleteOldFile(appContext, savedUri)
                             MmkvManager.encodeSettings(AppConfig.PREF_SELECTED_BANNER_URI, "")
+                            if (!isAdded) return@launch
+                            val ctx = context ?: return@launch
                             updateIndicatorStyleEnabledState()
                             broadcastSelectedBannerChanged()
-                            requireContext().snackbarSuccess(getString(R.string.selected_banner_delete_summary), title = getString(R.string.title_alerter_success))
+                            ctx.snackbarSuccess(getString(R.string.selected_banner_delete_summary), title = getString(R.string.title_alerter_success))
                         }
                     }
                     .setNegativeButton(android.R.string.cancel, null)
@@ -417,11 +430,14 @@ class BannerSettingsActivity : BaseActivity() {
                     .setIcon(RemixR.drawable.rmx_delete_bin_line)
                     .setMessage(R.string.delete_custom_banner_profile_summary)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val appContext = context?.applicationContext ?: return@setPositiveButton
                         lifecycleScope.launch {
-                            deleteOldFile(savedUri)
+                            deleteOldFile(appContext, savedUri)
                             MmkvManager.encodeSettings(AppConfig.PREF_PROFILE_BANNER_URI, "")
+                            if (!isAdded) return@launch
+                            val ctx = context ?: return@launch
                             broadcastProfileChanged()
-                            requireContext().snackbarSuccess(getString(R.string.delete_custom_banner_profile_summary), title = getString(R.string.title_alerter_success))
+                            ctx.snackbarSuccess(getString(R.string.delete_custom_banner_profile_summary), title = getString(R.string.title_alerter_success))
                         }
                     }
                     .setNegativeButton(android.R.string.cancel, null)
@@ -471,16 +487,19 @@ class BannerSettingsActivity : BaseActivity() {
                     .setIcon(RemixR.drawable.rmx_delete_bin_line)
                     .setMessage(R.string.home_banner_delete_summary)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val appContext = context?.applicationContext ?: return@setPositiveButton
                         lifecycleScope.launch {
-                            deleteOldFile(savedUri)
+                            deleteOldFile(appContext, savedUri)
                             MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_HOME_BANNER_URI, "")
                             MmkvManager.encodeSettings(AppConfig.PREF_BANNER_COLOR, 0)
 
                             if (MmkvManager.decodeSettingsBool(AppConfig.PREF_DYNAMIC_COLOR_BANNER, false)) {
                                 SettingsChangeManager.requestRecreate()
                             }
+                            if (!isAdded) return@launch
+                            val ctx = context ?: return@launch
                             broadcastHomeBannerChanged()
-                            requireContext().snackbarSuccess(getString(R.string.home_banner_delete_summary), title = getString(R.string.title_alerter_success))
+                            ctx.snackbarSuccess(getString(R.string.home_banner_delete_summary), title = getString(R.string.title_alerter_success))
                         }
                     }
                     .setNegativeButton(android.R.string.cancel, null)

@@ -607,9 +607,6 @@ com.miku.ray.ui.preference.preferencesearch.SummaryResolver {
             }
         }
 
-        private fun saveCustomBannerCharacter(uri: Uri): String? =
-            saveCustomBannerCharacter(requireContext().applicationContext, uri)
-
         private fun saveCustomBannerCharacter(appContext: Context, uri: Uri): String? {
             var staged: File? = null
             return try {

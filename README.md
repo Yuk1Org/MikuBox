@@ -12,13 +12,13 @@ An Android universal proxy toolchain powered by **Mihomo**.
 
 [![Banner](https://raw.githubusercontent.com/HatsuneMikuUwU/MikuBoxForAndroid/main/image/uwu_banner.png)]()
 
-## v0.2.13 入口修复、二维码导出与品牌统一
+## v0.2.14 VPN 路由就绪门禁与核心稳定性加固
 
-- **二维码导出与分享**：补齐单节点、YAML 配置与订阅 URL 的二维码 PNG 保存与系统分享（`MikuBox_qr_*.png`），按 2953 字节容量显式提示超限；`share_clipboard` 仅在有真实单节点 URI/订阅 URL 时显示。
-- **死入口与交互全面修复**：接线服务器指示器样式选择面板、恢复「从最近任务中隐藏」与全部 182 个启动器静态快捷方式、注册桌面开关/流量详情小组件（内部广播隔离到非导出接收器）、修复暗色/纯黑/动态取色/ISP 摘要/确认删除/“All” 标签页范围/小数超时/Hysteria2 带宽与端口跳跃往返，并清理死 XML 与不受支持的 Xray 表单控件。
-- **品牌与导出统一**：配置归档导出扩展名切换为 `.mikubox`（保留 `MKRY` 魔数与旧 `.mikuray` 导入兼容），同步更新备份/主题错误文案、默认主题名、`WeatherHelper` User-Agent、维护者卡片与测试构建提示为 `MikuBox` / `Yuk1Org`。
+- **VPN 路由就绪门禁（R5RC-08）**：`MikuVpnService` 在本轮 VPN `Network`、接口名、链路地址及 `TunSpec` 期望单播路由全部就绪后，才统一发布 `running`、`ConnectionStatus.Phase.CONNECTED` 与 `MSG_STATE_START_SUCCESS`（支持默认路由、`bypassLan="1"` 拆分公网路由与自定义路由），消除真实主界面刚显示“已连接”时外部应用新建连接命中物理网络并发生 `Connection reset` 的竞态。
+- **核心生命周期与深度审计加固**：合入退出 IP 探测直连隔离与退避、核心关闭准入排空与本地日志时区、48 项深度审计修复（隧道/解析器/Mixed/DoH/DoQ/Goja 沙箱/JNI、跨进程 MMKV 锁、WebDAV 重定向、导入/YAML 防护及不可变 UI 快照）。
+- **Round-5 根因修复（01–07）**：窗口模糊按 attach 生命周期驱动、滑块规格统一与越界钳制、天气缓存与时区一致性、UI 并发/掩码/搜索状态修复、Go Bridge 构造清理与 NAT socket 归属修复、Kotlin 核心与服务序列化/DNS 前缀校验，以及设备端探针跨轮结果隔离。
 
-详见 [v0.2.13 更新说明](docs/releases/v0.2.13.md) 与 [v0.2.12 更新说明](docs/releases/v0.2.12.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
+详见 [v0.2.14 更新说明](docs/releases/v0.2.14.md) 与 [v0.2.13 更新说明](docs/releases/v0.2.13.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
 
 ## 配置与连接管理
 

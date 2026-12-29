@@ -1,7 +1,7 @@
 # Ticket 04: Align Font & Indicator Picker Sheet Chrome
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Spec: `.scratch/embedded-ui-polish/spec.md`
 Wave: 1
 
@@ -22,3 +22,11 @@ Files owned:
 ## TDD Slices (Red → Green)
 1. `FontPickerBottomSheet` uses `BaseBottomSheetFragment`, has `wrap_content` root height (not `match_parent`), applies window blur + bottom inset, caps max height cleanly, and preserves font selection callback.
 2. `IndicatorStyleBottomSheet` uses `BaseBottomSheetFragment`, has `wrap_content` root height, applies window blur + bottom inset, caps max height cleanly, and preserves indicator selection callback.
+
+## Comments
+
+- Resolved by converting both picker sheets to `BaseBottomSheetFragment` while keeping the existing `Context` constructor + `show()` call sites.
+- Both layouts now use a `wrap_content` ConstraintLayout root with `id/bottom_sheet`, 16dp header padding, and a wrap-content RecyclerView with `layout_constrainedHeight`. `onStart()` restores wrap-content height after the dialog framework overwrites the content LayoutParams to `match_parent`.
+- Banner/particles helpers are not called; those views are absent and the base helpers already no-op on missing IDs.
+- Red: `PickerBottomSheetChromeTest` failed 6/6 on inheritance, `match_parent` roots, and shown-sheet height.
+- Green: `./gradlew :app:testDebugUnitTest --tests 'com.mikubox.mihomo.PickerBottomSheetChromeTest' --tests 'com.mikubox.mihomo.IndicatorStyleAndUiSettingsTest' --no-daemon --console=plain` → PickerBottomSheetChromeTest 6/6, IndicatorStyleAndUiSettingsTest 8/8. `git diff --check` clean.

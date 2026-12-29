@@ -1,6 +1,7 @@
 package com.mikubox.mihomo
 
 import android.app.Application
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -98,6 +99,61 @@ class ExitPickerPanelTest {
     }
 
     @Test
+    fun allPillsKeepHorizontalBreathingRoomInsideFortyEightDpTouchTargets() {
+        val context = RuntimeEnvironment.getApplication().apply { setTheme(R.style.AppThemeBase) }
+        val panel = ExitPickerPanel(context, mixedRegionState(), emptyMap()) {}
+        layoutPanel(panel)
+
+        val density = context.resources.displayMetrics.density
+        val minTouchPx = (48 * density).toInt()
+        val minPadPx = (12 * density).toInt()
+        val allLabel = context.getString(R.string.mihomo_exit_filter_all)
+
+        val categoryRow = panel.getChildAt(1) as LinearLayout
+        val regionScroll = panel.getChildAt(2) as HorizontalScrollView
+        val regionRow = regionScroll.getChildAt(0) as LinearLayout
+        val allPills = listOf(
+            findPill(categoryRow, allLabel),
+            findPill(regionRow, allLabel),
+        )
+
+        allPills.forEach { pill ->
+            val targetHeight = maxOf(pill.height, pill.minimumHeight, pill.layoutParams.height)
+            assertTrue(
+                "All pill '${pill.text}' touch height must be >= 48dp, was ${targetHeight}px (min ${minTouchPx}px)",
+                targetHeight >= minTouchPx,
+            )
+            assertTrue(
+                "All pill '${pill.text}' minWidth must be >= 48dp, was ${pill.minimumWidth}px (min ${minTouchPx}px)",
+                pill.minimumWidth >= minTouchPx,
+            )
+            assertTrue(
+                "All pill '${pill.text}' paddingStart must be >= 12dp, was ${pill.paddingStart}px (min ${minPadPx}px)",
+                pill.paddingStart >= minPadPx,
+            )
+            assertTrue(
+                "All pill '${pill.text}' paddingEnd must be >= 12dp, was ${pill.paddingEnd}px (min ${minPadPx}px)",
+                pill.paddingEnd >= minPadPx,
+            )
+
+            val drawablePadding = Rect()
+            assertTrue(
+                "All pill '${pill.text}' background must report a visual inset",
+                pill.background.getPadding(drawablePadding),
+            )
+            val visualHeight = targetHeight - drawablePadding.top - drawablePadding.bottom
+            assertTrue(
+                "All pill '${pill.text}' visual height must be inset below the ${targetHeight}px touch target, was ${visualHeight}px",
+                visualHeight < targetHeight && visualHeight > 0,
+            )
+            assertTrue(
+                "All pill '${pill.text}' must stay wider than its ${visualHeight}px visual height, was ${pill.width}px",
+                pill.width > visualHeight,
+            )
+        }
+    }
+
+    @Test
     fun searchInputUsesOutlinedMaterialStyleAndStillFiltersExits() {
         val context = RuntimeEnvironment.getApplication().apply { setTheme(R.style.AppThemeBase) }
         val panel = ExitPickerPanel(context, mixedRegionState(), emptyMap()) {}
@@ -164,4 +220,10 @@ class ExitPickerPanelTest {
         }
         return null
     }
+
+    private fun findPill(row: LinearLayout, label: String): TextView =
+        (0 until row.childCount)
+            .map { row.getChildAt(it) as TextView }
+            .firstOrNull { it.text.toString() == label }
+            ?: throw AssertionError("Missing '$label' pill in ${(0 until row.childCount).map { (row.getChildAt(it) as TextView).text }}")
 }

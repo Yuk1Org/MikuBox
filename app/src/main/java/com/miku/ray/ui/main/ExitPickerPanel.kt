@@ -236,20 +236,23 @@ class ExitPickerPanel(
             text = label
             textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(dp(14), 0, dp(14), 0)
+            maxLines = 1
+            setSingleLine()
             isClickable = true
             isFocusable = true
             minimumHeight = dp(48)
+            minimumWidth = dp(56)
             applyPillSelection(selected)
             val visual = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_selected), fill(accent, 17))
-                addState(intArrayOf(), fill(fieldColor, 17))
+                addState(intArrayOf(android.R.attr.state_selected), fill(accent, 18))
+                addState(intArrayOf(), fill(fieldColor, 18))
             }
             background = RippleDrawable(
                 ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, 31)),
-                InsetDrawable(visual, 0, dp(7), 0, dp(7)),
+                InsetDrawable(visual, 0, dp(6), 0, dp(6)),
                 null,
             )
+            setPadding(dp(16), 0, dp(16), 0)
             setOnClickListener { onClick() }
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { marginEnd = dp(8) }
         }

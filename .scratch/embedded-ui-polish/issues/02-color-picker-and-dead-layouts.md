@@ -1,7 +1,7 @@
 # Ticket 02: Upgrade Live Custom Color Picker & Remove Dead Layouts
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Spec: `.scratch/embedded-ui-polish/spec.md`
 Wave: 1
 
@@ -29,3 +29,10 @@ Do NOT touch `strings.xml` (use existing strings/labels like `android.R.string.o
 ## TDD Slices (Red → Green)
 1. Assert dead layouts `dialog_custom_color` and `dialog_config_filter` do not exist in resources / repo.
 2. Inflate/show `CustomColorPickerDialog`: assert `NestedScrollView` root, `?attr/dialogPreferredPadding`-equivalent horizontal/top padding, visible HEX readout `#RRGGBB` updating when color changes, preview swatch matching selected color, attached `BrightnessSlideBar`, capped picker height (`<= 240dp`), and Apply / Reset / Cancel callbacks + `WindowBlurUtils` blur applied.
+
+## Comments
+
+- Re-grepped the repo before deletion: `dialog_custom_color.xml` and `dialog_config_filter.xml` had no inflate, include, or binding references outside historical docs/spec notes. Both dead layouts were removed.
+- Upgraded the live picker to a capped `NestedScrollView` root with `?attr/dialogPreferredPadding`, an 18dp tonal preview card, live `#RRGGBB` readout, `232dp` `ColorPickerView`, and an attached `BrightnessSlideBar`. Apply / Cancel / Reset and `showBlur()` semantics are unchanged.
+- Red: `./gradlew :app:testDebugUnitTest --tests 'com.mikubox.mihomo.CustomColorPickerDialogTest' --no-daemon --console=plain` failed 4/5 (`missing view id view_color_preview`, dead layouts still present, dialog content root was not a `NestedScrollView`).
+- Green: the same command passed 5/5. `Round5UiLifecycleTest` also passed. `git diff --check` was clean.

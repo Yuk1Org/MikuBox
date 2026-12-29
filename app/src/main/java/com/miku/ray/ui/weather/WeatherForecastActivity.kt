@@ -142,6 +142,7 @@ class WeatherForecastActivity : BaseActivity() {
 
     private fun render(entry: WeatherHelper.WeatherCacheEntry) {
         val useCelsius = WeatherHelper.isCelsius()
+        val zone = resolveTimeZone(entry.timezoneId)
         tvError.isVisible = false
         cardCurrent.isVisible = true
 
@@ -164,18 +165,18 @@ class WeatherForecastActivity : BaseActivity() {
             )
         }
 
-        val detailItems = buildDetailItems(entry, useCelsius)
+        val detailItems = buildDetailItems(entry, useCelsius, zone)
         cardDetails.isVisible = detailItems.isNotEmpty()
         recyclerDetails.adapter = WeatherDetailAdapter(this, detailItems)
 
         cardSummary.isVisible = true
         tvSummary.text = buildDaySummary(entry, useCelsius)
 
-        val hourlyItems = buildHourlyItems(entry)
+        val hourlyItems = buildHourlyItems(entry, zone = zone)
         cardHourly.isVisible = hourlyItems.isNotEmpty()
         recyclerHourly.adapter = WeatherHourlyAdapter(this, hourlyItems)
 
-        val dailyItems = buildDailyItems(entry)
+        val dailyItems = buildDailyItems(entry, zone)
         cardDaily.isVisible = dailyItems.isNotEmpty()
         recyclerDaily.adapter = WeatherDailyAdapter(this, dailyItems)
     }
@@ -209,7 +210,11 @@ class WeatherForecastActivity : BaseActivity() {
         return parts.joinToString(" ")
     }
 
-    private fun buildDetailItems(entry: WeatherHelper.WeatherCacheEntry, useCelsius: Boolean): List<DetailItem> {
+    private fun buildDetailItems(
+        entry: WeatherHelper.WeatherCacheEntry,
+        useCelsius: Boolean,
+        zone: TimeZone,
+    ): List<DetailItem> {
         val items = mutableListOf<DetailItem>()
 
         items += DetailItem(
@@ -259,10 +264,10 @@ class WeatherForecastActivity : BaseActivity() {
                 String.format(Locale.getDefault(), "%.1f", uv)
             )
         }
-        formatTimeOfDay(entry.dailySunriseIso.getOrNull(0))?.let { sunrise ->
+        formatTimeOfDay(entry.dailySunriseIso.getOrNull(0), zone)?.let { sunrise ->
             items += DetailItem(RemixR.drawable.rmx_weather_shining_2_line, getString(R.string.weather_detail_sunrise), sunrise)
         }
-        formatTimeOfDay(entry.dailySunsetIso.getOrNull(0))?.let { sunset ->
+        formatTimeOfDay(entry.dailySunsetIso.getOrNull(0), zone)?.let { sunset ->
             items += DetailItem(RemixR.drawable.rmx_weather_shining_line, getString(R.string.weather_detail_sunset), sunset)
         }
         entry.dailyPrecipitationSumMm.getOrNull(0)?.let { mm ->
@@ -301,11 +306,22 @@ class WeatherForecastActivity : BaseActivity() {
         getString(R.string.weather_visibility_m_format, Math.round(meters))
     }
 
-    private fun formatTimeOfDay(iso: String?): String? {
+    @androidx.annotation.VisibleForTesting
+    fun formatTimeOfDay(
+        iso: String?,
+        zone: TimeZone? = null,
+    ): String? {
         if (iso.isNullOrBlank()) return null
         return try {
-            val parsed = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).parse(iso)
-            parsed?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(it) }
+            val resolvedZone = zone ?: resolveTimeZone(null)
+            val parsed = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
+                timeZone = resolvedZone
+            }.parse(iso)
+            parsed?.let {
+                SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+                    timeZone = resolvedZone
+                }.format(it)
+            }
         } catch (e: Exception) {
             null
         }
@@ -314,12 +330,12 @@ class WeatherForecastActivity : BaseActivity() {
     @androidx.annotation.VisibleForTesting
     fun buildHourlyItems(
         entry: WeatherHelper.WeatherCacheEntry,
-        now: Date = Date()
+        now: Date = Date(),
+        zone: TimeZone = resolveTimeZone(entry.timezoneId),
     ): List<HourlyForecastItem> {
         val times = entry.hourlyTimeIso
         if (times.isNullOrEmpty()) return emptyList()
 
-        val zone = resolveTimeZone(entry.timezoneId)
         val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:00", Locale.US).apply {
             timeZone = zone
         }.format(now)
@@ -363,12 +379,20 @@ class WeatherForecastActivity : BaseActivity() {
         }
     }
 
-    private fun buildDailyItems(entry: WeatherHelper.WeatherCacheEntry): List<DailyForecastItem> {
+    @androidx.annotation.VisibleForTesting
+    fun buildDailyItems(
+        entry: WeatherHelper.WeatherCacheEntry,
+        zone: TimeZone = resolveTimeZone(entry.timezoneId),
+    ): List<DailyForecastItem> {
         val dates = entry.dailyDateIso
         if (dates.isNullOrEmpty()) return emptyList()
 
-        val dateParser = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val dayFmt = SimpleDateFormat("EEE", Locale.getDefault())
+        val dateParser = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = zone
+        }
+        val dayFmt = SimpleDateFormat("EEE", Locale.getDefault()).apply {
+            timeZone = zone
+        }
 
         return dates.indices.mapNotNull { i ->
             val dateStr = dates.getOrNull(i) ?: return@mapNotNull null

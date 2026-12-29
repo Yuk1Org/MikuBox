@@ -1,6 +1,7 @@
 package com.mikubox.mihomo
 
 import android.app.Application
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -10,6 +11,7 @@ import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.FragmentActivity
@@ -270,6 +272,113 @@ class CustomColorPickerDialogTest {
             scroll.height in 1 until screenHeight,
         )
     }
+
+    @Test
+    @Config(qualifiers = "land")
+    fun landscapeColorPickerInflatesSideBySideAndFitsShortViewport() {
+        val shown = showPicker(Color.parseColor("#6750A4"))
+        assertEquals(
+            "Color picker landscape test must run in landscape",
+            Configuration.ORIENTATION_LANDSCAPE,
+            shown.activity.resources.configuration.orientation,
+        )
+
+        val dialog = shown.dialog
+        val scroll = requireScrollRoot(dialog)
+        assertEquals(requireId("color_picker_scroll"), scroll.id)
+
+        val previewCard = dialog.findViewById<View>(requireId("card_color_preview"))
+        val preview = dialog.findViewById<View>(requireId("view_color_preview"))
+        val hex = dialog.findViewById<TextView>(requireId("tv_color_hex"))
+        val picker = dialog.findViewById<ColorPickerView>(R.id.color_picker_view)
+        val brightness = dialog.findViewById<BrightnessSlideBar>(requireId("brightness_slide_bar"))
+        assertNotNull("Landscape picker must keep card_color_preview", previewCard)
+        assertNotNull("Landscape picker must keep view_color_preview", preview)
+        assertNotNull("Landscape picker must keep tv_color_hex", hex)
+        assertNotNull("Landscape picker must keep color_picker_view", picker)
+        assertNotNull("Landscape picker must keep brightness_slide_bar", brightness)
+
+        val columns = scroll.getChildAt(0) as? LinearLayout
+        assertNotNull("Landscape picker content must be a column row", columns)
+        assertEquals(
+            "Landscape picker must place the wheel and controls side by side",
+            LinearLayout.HORIZONTAL,
+            columns!!.orientation,
+        )
+
+        val density = shown.activity.resources.displayMetrics.density
+        val viewportHeight = (360 * density).toInt()
+        val viewportWidth = shown.activity.resources.displayMetrics.widthPixels.coerceAtLeast((640 * density).toInt())
+        scroll.measure(
+            View.MeasureSpec.makeMeasureSpec(viewportWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(viewportHeight, View.MeasureSpec.AT_MOST),
+        )
+        scroll.layout(0, 0, scroll.measuredWidth, scroll.measuredHeight)
+
+        val content = scroll.getChildAt(0)
+        assertTrue(
+            "Landscape picker content must fit a 360dp viewport, content=${content.height}px viewport=$viewportHeight",
+            content.height in 1..viewportHeight,
+        )
+        assertTrue(
+            "Landscape picker scroll root must fit a 360dp viewport, height=${scroll.measuredHeight}px viewport=$viewportHeight",
+            scroll.measuredHeight in 1..viewportHeight,
+        )
+        assertTrue(
+            "Landscape picker content must fit inside the capped scroll view, content=${content.height}px scroll=${scroll.measuredHeight}px",
+            content.height in 1..scroll.measuredHeight,
+        )
+        assertFalse(
+            "Landscape picker must not need vertical scrolling on a 360dp viewport",
+            scroll.canScrollVertically(1) || scroll.canScrollVertically(-1),
+        )
+
+        val minPickerPx = (160 * density).toInt()
+        val maxPickerPx = (172 * density).toInt()
+        val pickerHeight = if (picker!!.height > 0) picker.height else picker.layoutParams.height
+        val pickerWidth = if (picker.width > 0) picker.width else picker.layoutParams.width
+        assertTrue(
+            "Landscape ColorPickerView must stay compact, height=${pickerHeight}px",
+            pickerHeight in minPickerPx..maxPickerPx,
+        )
+        assertEquals("Landscape ColorPickerView must stay square", pickerWidth, pickerHeight)
+        assertEquals(
+            "BrightnessSlideBar must stay 36dp tall",
+            (36 * density).toInt(),
+            if (brightness!!.height > 0) brightness.height else brightness.layoutParams.height,
+        )
+
+        assertTrue(
+            "Preview card must sit to the right of the compact wheel",
+            screenLeft(previewCard!!) >= screenRight(picker),
+        )
+        assertTrue(
+            "Brightness slider must sit below the preview card",
+            brightness.top >= previewCard.bottom || screenTop(brightness) >= screenBottom(previewCard),
+        )
+        assertTrue(
+            "Wheel, preview, and brightness must all fit inside the landscape picker content",
+            screenBottom(picker) - screenTop(content) <= content.height &&
+                screenBottom(previewCard) - screenTop(content) <= content.height &&
+                screenBottom(brightness) - screenTop(content) <= content.height,
+        )
+    }
+
+    private fun screenLeft(view: View): Int {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return location[0]
+    }
+
+    private fun screenRight(view: View): Int = screenLeft(view) + view.width
+
+    private fun screenTop(view: View): Int {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return location[1]
+    }
+
+    private fun screenBottom(view: View): Int = screenTop(view) + view.height
 
     private data class ShownPicker(
         val activity: CustomColorPickerHostActivity,

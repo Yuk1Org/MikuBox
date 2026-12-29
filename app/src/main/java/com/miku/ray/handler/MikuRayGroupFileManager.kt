@@ -120,25 +120,9 @@ object MikuRayGroupFileManager {
 
     fun decryptPayloadFromFile(bytes: ByteArray, password: String): MikuRayExportPayload {
         val json = MikuRayFileCrypto.decrypt(bytes, password)
-        val payload = JsonUtil.fromJsonSafe(json, MikuRayExportPayload::class.java)
+        return JsonUtil.fromJsonSafe(json, MikuRayExportPayload::class.java)
             ?: throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikubox/.mikuray payload")
-        validatePayload(payload)
-        return payload
     }
-
-    private fun validatePayload(payload: MikuRayExportPayload) {
-        if (isNull(payload.type) || isNull(payload.name) || isNull(payload.profiles)) {
-            throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikubox/.mikuray payload")
-        }
-        for (entry in payload.profiles) {
-            if (isNull(entry) || isNull(entry.profile) || isNull(entry.profile.remarks) || isNull(entry.profile.configType)) {
-                throw MikuRayFileCrypto.MikuRayCryptoException("Malformed .mikubox/.mikuray payload")
-            }
-        }
-    }
-
-    // Separate helper prevents the Kotlin compiler from eliding null checks on Gson-deserialized non-null fields.
-    private fun isNull(value: Any?): Boolean = value == null
 
     fun importPayload(payload: MikuRayExportPayload, targetSubscriptionId: String): Int {
         val impl = MikuProfiles.impl ?: return importLegacyPayload(payload, targetSubscriptionId)

@@ -148,6 +148,13 @@ class MikuVpnService : VpnService(), ServiceControl {
 
     internal var foregroundNotificationStarter: (() -> Boolean)? = null
 
+    /** Seams for establishing/closing the TUN descriptor without a real platform VpnService. */
+    internal var tunnelEstablisher: (String) -> Int? = { config -> establishTun(config) }
+    internal var tunnelCloser: (Int) -> Unit = { fd -> runCatching { ParcelFileDescriptor.adoptFd(fd).close() } }
+
+    /** Exit-IP probe source; replaceable in tests without network access. */
+    internal var exitIpProbe: suspend () -> ExitIpSnapshot.Outcome = { SpeedtestManager.getRemoteIPInfoOutcome(direct = false) }
+
     internal val trafficListener = object : TrafficController.Listener {
         override fun onTraffic(
             proxyUplink: Long,
@@ -451,7 +458,7 @@ class MikuVpnService : VpnService(), ServiceControl {
                     runCatching {
                         com.mikubox.mihomo.core.AndroidNetworkBridge.start(this)
                         // Parse, load providers and make DNS ready before taking over device traffic.
-                        MihomoCore.start(
+                        CoreServiceRuntime.startCore(
                             this, config, MihomoCore.DEFERRED_TUN,
                             MihomoDnsSettings.effectiveOverride(this, config),
                             MihomoCoreSettings.overridesJson(
@@ -460,15 +467,16 @@ class MikuVpnService : VpnService(), ServiceControl {
                                 if (AndroidVpnSettings.ipv6Inbound(this)) "${AndroidVpnSettings.interfaceAddress(this).ipv6Client}/$PRIVATE_VLAN6_PREFIX" else null,
                                 profileId = profile?.id,
                             ),
+                            "mihomo",
                         ).getOrThrow()
                         val coreReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
                         LogUtil.d(message = "[VPN] core prepared gen=$request elapsedMs=$coreReadyMs")
                         check(generation.get() == request) { "VPN startup cancelled" }
-                        fd = establishTun(config) ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
+                        fd = tunnelEstablisher(config) ?: throw (lastTunError ?: IllegalStateException("VPN permission was revoked"))
                         com.mikubox.mihomo.core.AndroidNetworkBridge.applyUnderlyingNetwork(this)
                         val tunReadyMs = (System.nanoTime() - startupAt) / 1_000_000L
                         LogUtil.d(message = "[VPN] tun established gen=$request fd=$fd elapsedMs=$tunReadyMs")
-                        MihomoCore.attachTun(fd).getOrThrow()
+                        CoreServiceRuntime.attachTun(fd).getOrThrow()
                     }.onFailure { MihomoCore.stop() }
                 }
                 if (fd != MihomoCore.NO_TUN) closeDetachedTun(fd)
@@ -622,7 +630,7 @@ class MikuVpnService : VpnService(), ServiceControl {
             startExecutor.execute {
                 if (generation.get() != request) return@execute
                 runCatching {
-                    val traffic = MihomoCore.traffic()
+                    val traffic = CoreServiceRuntime.traffic()
                     maybeRefreshExitIp(request)
                     checkpointHandler.post {
                         if (generation.get() != request || !running) return@post
@@ -656,7 +664,7 @@ class MikuVpnService : VpnService(), ServiceControl {
             // it already knows how to race endpoints and tolerate one hanging.
             // A failed probe keeps the previous reading instead of blanking it.
             val outcome = try {
-                SpeedtestManager.getRemoteIPInfoOutcome(direct = false)
+                exitIpProbe()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -1019,7 +1027,7 @@ class MikuVpnService : VpnService(), ServiceControl {
      * far as fdsan is concerned.
      */
     private fun closeDetachedTun(fd: Int) {
-        runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+        tunnelCloser(fd)
     }
 
     // region notification

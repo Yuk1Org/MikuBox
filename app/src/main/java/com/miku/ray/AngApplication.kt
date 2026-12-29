@@ -12,6 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.extension.ForegroundActivityTracker
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsManager
+import com.miku.ray.handler.AppProcessIdentity
 import com.miku.ray.util.ThemeManager
 import com.miku.ray.util.CustomFontManager
 import com.miku.ray.util.AppFontResolver
@@ -44,7 +45,13 @@ open class AngApplication : Application(), Application.ActivityLifecycleCallback
     private val workManagerConfiguration: Configuration = Configuration.Builder()
         .build()
 
-    protected open fun isMainProcess(): Boolean = true
+    /**
+     * The process this app instance runs in is main only when the platform
+     * reports our own package name. Probe services (`:probe_delay`,
+     * `:probe_country`) and any unresolved process name fail closed: they must
+     * not initialise WorkManager, settings, lifecycle callbacks or schedules.
+     */
+    fun isMainProcess(): Boolean = AppProcessIdentity.isMainProcess(this)
 
     override fun onCreate() {
         super.onCreate()
@@ -56,7 +63,9 @@ open class AngApplication : Application(), Application.ActivityLifecycleCallback
 
         ForegroundActivityTracker.register(this)
         registerActivityLifecycleCallbacks(this)
-        WorkManager.initialize(this, workManagerConfiguration)
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(this, workManagerConfiguration)
+        }
         SettingsManager.setNightMode()
     }
 

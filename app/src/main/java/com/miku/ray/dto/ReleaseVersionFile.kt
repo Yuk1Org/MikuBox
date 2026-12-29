@@ -8,5 +8,5 @@ data class ReleaseVersionFile(
     @SerializedName("versionCode")
     val versionCode: Long? = null,
     @SerializedName("versionName")
-    val versionName: String? = null
+    val versionName: String = ""
 )

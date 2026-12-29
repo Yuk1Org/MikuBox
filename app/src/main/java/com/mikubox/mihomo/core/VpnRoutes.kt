@@ -8,6 +8,18 @@ import com.miku.ray.util.Utils
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
+/**
+ * The one delimiter rule for user-entered address lists (CIDR routes, DNS
+ * fallback CIDRs): whitespace (spaces, tabs, newlines) and commas separate
+ * entries, in any mix and repeated.
+ */
+object AddressList {
+    private val DELIMITERS = Regex("[\\s,]+")
+
+    fun split(value: String): List<String> =
+        value.split(DELIMITERS).map(String::trim).filter(String::isNotEmpty)
+}
+
 /** Android owns the routes, since mihomo receives an already established VPN FD. */
 object VpnRoutes {
     fun custom(context: Context): String = context.getSharedPreferences("miku_android_routes", 0).getString("addresses", "").orEmpty()
@@ -49,8 +61,7 @@ object VpnRoutes {
         return bytes.size == 4
     }
 
-    fun parse(value: String): List<String> = value.split(Regex("[\\s,]+"))
-        .filter(String::isNotBlank)
+    fun parse(value: String): List<String> = AddressList.split(value)
         .map { parseEntry(it, maskHostBits = false) }
 
     fun selected(context: Context, config: String, ipv6: Boolean): List<String> {

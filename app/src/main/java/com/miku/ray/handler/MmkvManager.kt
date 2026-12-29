@@ -426,27 +426,25 @@ object MmkvManager {
         }
     }
 
-    fun removeServerViaSubid(subscriptionId: String?) {
-        withProfileIndexLock {
-            val subId = getSubscriptionId(subscriptionId)
-            val serverList = decodeServerList(subId)
+    private fun removeServerViaSubidLocked(subscriptionId: String?) {
+        val subId = getSubscriptionId(subscriptionId)
+        val serverList = decodeServerList(subId)
 
-            serverList.forEach { guid ->
-                if (getSelectServer() == guid) {
-                    mainStorage.remove(KEY_SELECTED_SERVER)
-                }
-                profileFullStorage.remove(guid)
-                withServerAffLock {
-                    serverAffStorage.remove(guid)
-                }
-                serverRawStorage.remove(guid)
+        serverList.forEach { guid ->
+            if (getSelectServer() == guid) {
+                mainStorage.remove(KEY_SELECTED_SERVER)
             }
-            unpinServers(serverList)
-            removeFromOriginServerListLocked(serverList, subId)
-
-            serverList.clear()
-            encodeServerListLocked(serverList, subId)
+            profileFullStorage.remove(guid)
+            withServerAffLock {
+                serverAffStorage.remove(guid)
+            }
+            serverRawStorage.remove(guid)
         }
+        unpinServers(serverList)
+        mainStorage.remove("${KEY_SUB_SERVER_PREFIX}ORIGIN_$subId")
+
+        serverList.clear()
+        encodeServerListLocked(serverList, subId)
     }
 
     fun decodeServerAffiliationInfo(guid: String): ServerAffiliationInfo? {
@@ -858,14 +856,15 @@ object MmkvManager {
     }
 
     private fun initSubsList() {
-        val subsList = decodeSubsList()
-        if (subsList.isNotEmpty()) {
-            return
+        decodeSubsList().takeIf { it.isNotEmpty() }?.let { return }
+        withProfileIndexLock {
+            val subsList = decodeSubsList()
+            if (subsList.isNotEmpty()) return@withProfileIndexLock
+            subStorage.allKeys()?.forEach { key ->
+                subsList.add(key)
+            }
+            encodeSubsListLocked(subsList)
         }
-        subStorage.allKeys()?.forEach { key ->
-            subsList.add(key)
-        }
-        encodeSubsList(subsList)
     }
 
     fun decodeSubscriptions(): List<SubscriptionCache> {
@@ -887,15 +886,13 @@ object MmkvManager {
             subStorage.remove(subid)
             val subsList = decodeSubsList()
             subsList.remove(subid)
-            encodeSubsList(subsList)
-        }
-
-        removeServerViaSubid(subid)
-
-        val subId = getSubscriptionId(subid)
-        withServerAffLock {
-            serverAffStorage.remove(groupTrafficUpKey(subId))
-            serverAffStorage.remove(groupTrafficDownKey(subId))
+            encodeSubsListLocked(subsList)
+            removeServerViaSubidLocked(subid)
+            val subId = getSubscriptionId(subid)
+            withServerAffLock {
+                serverAffStorage.remove(groupTrafficUpKey(subId))
+                serverAffStorage.remove(groupTrafficDownKey(subId))
+            }
         }
     }
 
@@ -907,7 +904,7 @@ object MmkvManager {
             val subsList = decodeSubsList()
             if (!subsList.contains(key)) {
                 subsList.add(key)
-                encodeSubsList(subsList)
+                encodeSubsListLocked(subsList)
             }
         }
     }
@@ -917,8 +914,29 @@ object MmkvManager {
         return JsonUtil.fromJsonSafe(json, SubscriptionItem::class.java)
     }
 
+    @androidx.annotation.VisibleForTesting
     fun encodeSubsList(subsList: MutableList<String>) {
+        withProfileIndexLock {
+            encodeSubsListLocked(subsList)
+        }
+    }
+
+    private fun encodeSubsListLocked(subsList: List<String>) {
         mainStorage.encode(KEY_SUB_IDS, JsonUtil.toJson(subsList))
+    }
+
+    /**
+     * Reorders the subscription index inside one profile-index transaction, so
+     * a concurrent [encodeSubscription] or [removeSubscription] can neither be
+     * dropped by the reorder nor land between its read and write.
+     */
+    internal fun reorderSubscriptions(transform: (MutableList<String>) -> Unit) {
+        withProfileIndexLock {
+            val subsList = decodeSubsList()
+            if (subsList.isEmpty()) return@withProfileIndexLock
+            transform(subsList)
+            encodeSubsListLocked(subsList)
+        }
     }
 
     fun decodeSubsList(): MutableList<String> {

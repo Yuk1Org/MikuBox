@@ -43,7 +43,6 @@ class CoreTestService : Service() {
     private val terminalLock = Any()
     private val destroyed = AtomicBoolean(false)
     private var batchStarted = false
-    private var myGeneration = 0
 
     private val cancelAction by lazy {
         val intent = Intent(this, CoreTestService::class.java).putExtra(
@@ -67,7 +66,7 @@ class CoreTestService : Service() {
         super.onCreate()
         synchronized(processLock) {
             clearPendingKillLocked()
-            myGeneration = instanceGeneration.incrementAndGet()
+            instanceGeneration.incrementAndGet()
             activeInstances.incrementAndGet()
         }
         com.miku.ray.MikuDiagnostics.impl?.attach(this)
@@ -88,9 +87,11 @@ class CoreTestService : Service() {
         } finally {
             super.onDestroy()
             if (destroyed.compareAndSet(false, true)) {
-                val destroyGeneration = myGeneration
-                val remainingActive = activeInstances.updateAndGet { maxOf(0, it - 1) }
-                if (remainingActive == 0) {
+                // The last surviving instance can be older than the most recently created one.
+                val destroyGeneration = synchronized(processLock) {
+                    if (activeInstances.decrementAndGet() == 0) instanceGeneration.get() else null
+                }
+                if (destroyGeneration != null) {
                     val handler = Handler(Looper.getMainLooper())
                     val killRunnable = Runnable {
                         val shouldKill = synchronized(processLock) {

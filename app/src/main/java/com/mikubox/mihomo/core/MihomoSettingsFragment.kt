@@ -129,7 +129,7 @@ private class MihomoPreferenceBindings(private val fragment: PreferenceFragmentC
 
         text("hosts", CoreOverrides.extra(ctx, "hosts"), { it.isBlank() || CoreOverrides.parseStringOrStringListMap(it) != null }) { CoreOverrides.setExtra(ctx, "hosts", it) }
         text("dns.nameserver-policy", CoreOverrides.extra(ctx, "dns.nameserver-policy"), { it.isBlank() || CoreOverrides.parseStringOrStringListMap(it) != null }) { CoreOverrides.setExtra(ctx, "dns.nameserver-policy", it) }
-        text("dns.fallback-filter.ipcidr", DnsOverrides.fallbackIpCidr(ctx), { runCatching { VpnRoutes.parse(it) }.isSuccess }) { DnsOverrides.setFallbackIpCidr(ctx, it) }
+        text("dns.fallback-filter.ipcidr", DnsOverrides.fallbackIpCidr(ctx), { it.isBlank() || DnsOverrides.isValidDnsCidrList(it) }) { DnsOverrides.setFallbackIpCidr(ctx, it) }
         triState("dns.fallback-filter.geoip", DnsOverrides.fallbackGeoIp(ctx)) { DnsOverrides.setFallbackGeoIp(ctx, it) }
         text("global-ua", CoreOverrides.extra(ctx, "global-ua"), { !it.contains('\n') && !it.contains('\r') }) { CoreOverrides.setExtra(ctx, "global-ua", it) }
         text("authentication", CoreOverrides.extra(ctx, "authentication"), { it.isBlank() || it.lines().filter(String::isNotBlank).all { ':' in it && it.substringBefore(':').isNotBlank() && it.substringAfter(':').isNotBlank() } }) { CoreOverrides.setExtra(ctx, "authentication", it) }

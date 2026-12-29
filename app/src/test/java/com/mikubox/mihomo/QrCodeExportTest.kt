@@ -1,6 +1,7 @@
 package com.mikubox.mihomo
 
 import android.app.Application
+import android.content.res.Configuration
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,6 +12,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.widget.NestedScrollView
@@ -453,6 +455,127 @@ class QrCodeExportTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    @Config(qualifiers = "land")
+    fun landscapeQrExportSheetInflatesSideBySideAndFitsShortViewport() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            assertEquals(
+                "QR export landscape test must run in landscape",
+                Configuration.ORIENTATION_LANDSCAPE,
+                activity.resources.configuration.orientation,
+            )
+
+            val bitmap = QRCodeDecoder.createQRCode("landscape-qr-payload")!!
+            QrCodeExportDialog.show(activity, bitmap, "Landscape Profile", onSaveRequested = { _, _ -> })
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            activity.supportFragmentManager.executePendingTransactions()
+
+            val sheet = activity.supportFragmentManager
+                .findFragmentByTag(QrCodeExportBottomSheet.TAG) as? QrCodeExportBottomSheet
+            assertNotNull("Landscape QR export sheet must open", sheet)
+            val root = sheet!!.requireView()
+            assertEquals(R.id.bottom_sheet, root.id)
+
+            val nameView = root.findViewById<TextView>(R.id.tv_qr_name)
+            val quietZone = root.findViewById<View>(R.id.qr_quiet_zone)
+            val qrView = root.findViewById<ImageView>(R.id.iv_qcode)
+            val saveView = root.findViewById<View>(R.id.qr_save_image)
+            val shareView = root.findViewById<View>(R.id.qr_share_image)
+            assertNotNull("Landscape QR sheet must keep tv_qr_name", nameView)
+            assertNotNull("Landscape QR sheet must keep qr_quiet_zone", quietZone)
+            assertNotNull("Landscape QR sheet must keep iv_qcode", qrView)
+            assertNotNull("Landscape QR sheet must keep qr_save_image", saveView)
+            assertNotNull("Landscape QR sheet must keep qr_share_image", shareView)
+            assertEquals("Landscape Profile", nameView!!.text.toString())
+
+            val scroll = findDescendant(root, NestedScrollView::class.java) as? NestedScrollView
+            assertNotNull("Landscape QR sheet must keep NestedScrollView", scroll)
+            val columns = scroll!!.getChildAt(0) as? LinearLayout
+            assertNotNull("Landscape QR content must be a column row", columns)
+            assertEquals(
+                "Landscape QR sheet must place QR and actions side by side",
+                LinearLayout.HORIZONTAL,
+                columns!!.orientation,
+            )
+
+            val density = activity.resources.displayMetrics.density
+            val viewportHeight = (360 * density).toInt()
+            val viewportWidth = activity.resources.displayMetrics.widthPixels.coerceAtLeast((640 * density).toInt())
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(viewportWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(viewportHeight, View.MeasureSpec.AT_MOST),
+            )
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+
+            val content = scroll.getChildAt(0)
+            assertTrue(
+                "Landscape QR content must fit a 360dp viewport, content=${content.height}px viewport=$viewportHeight",
+                content.height in 1..viewportHeight,
+            )
+            assertTrue(
+                "Landscape QR sheet must fit a 360dp viewport without clipping, height=${root.measuredHeight}px viewport=$viewportHeight",
+                root.measuredHeight in 1..viewportHeight,
+            )
+            assertFalse(
+                "Landscape QR sheet must not need vertical scrolling on a 360dp viewport",
+                scroll.canScrollVertically(1) || scroll.canScrollVertically(-1),
+            )
+
+            assertEquals("Landscape QR preview must stay square", qrView!!.width, qrView.height)
+            val maxQrPx = (200 * density).toInt()
+            val minQrPx = (180 * density).toInt()
+            assertTrue(
+                "Landscape QR preview must stay compact, width=${qrView.width}px",
+                qrView.width in minQrPx..maxQrPx,
+            )
+            assertTrue("QR ImageView must live inside the quiet-zone frame", isDescendant(quietZone!!, qrView))
+            assertEquals(
+                "Quiet-zone frame must stay white for scan contrast",
+                Color.WHITE,
+                quietZoneBackgroundColor(quietZone),
+            )
+
+            val quietRight = screenRight(quietZone)
+            assertTrue(
+                "Save PNG must sit to the right of the compact QR",
+                screenLeft(saveView!!) >= quietRight,
+            )
+            assertTrue(
+                "Share image must sit to the right of the compact QR",
+                screenLeft(shareView!!) >= quietRight,
+            )
+            assertTrue(
+                "Save PNG and Share image must both fit inside the 360dp landscape viewport",
+                screenBottom(saveView) - screenTop(root) <= viewportHeight &&
+                    screenBottom(shareView) - screenTop(root) <= viewportHeight,
+            )
+            assertTrue(
+                "Config name must sit above the landscape action cards",
+                nameView.bottom <= saveView.top || screenBottom(nameView) <= screenTop(saveView),
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun screenLeft(view: View): Int {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return location[0]
+    }
+
+    private fun screenRight(view: View): Int = screenLeft(view) + view.width
+
+    private fun screenTop(view: View): Int {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return location[1]
+    }
+
+    private fun screenBottom(view: View): Int = screenTop(view) + view.height
 
     private fun estimateModuleSizePx(bitmap: Bitmap): Float {
         val start = firstBlackPixel(bitmap) ?: return 0f

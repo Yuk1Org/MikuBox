@@ -377,18 +377,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val expectedVisible = buildServerCache(groupId).map { it.guid }
         if (visibleGuids != rawGuids || expectedVisible != rawGuids) return false
 
-        Collections.swap(rawGuids, fromPosition, toPosition)
-        MmkvManager.encodeServerList(rawGuids, groupId)
+        val swapped = MmkvManager.swapServerIfCurrent(groupId, rawGuids, fromPosition, toPosition)
 
         val updated = buildServerCache(groupId)
         groupCache[groupId] = updated
         groupStates.computeIfAbsent(groupId) { MutableStateFlow(emptyList()) }.value = updated
         if (subscriptionId == groupId) {
-            serverList = Collections.unmodifiableList(rawGuids.toList())
+            serverList = Collections.unmodifiableList(updated.map { it.guid })
             serversCache = updated
             _serversState.value = updated
         }
-        return true
+        return swapped
     }
 
     @Synchronized

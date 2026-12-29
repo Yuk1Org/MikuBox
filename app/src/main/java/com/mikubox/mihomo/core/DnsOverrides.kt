@@ -208,16 +208,36 @@ object DnsOverrides {
         val slash = token.indexOf('/')
         if (slash <= 0 || slash != token.lastIndexOf('/')) return false
         val ip = token.substring(0, slash)
-        val prefix = token.substring(slash + 1).toIntOrNull() ?: return false
-        if ('[' in ip || ']' in ip || '%' in ip) return false
-        if (!com.miku.ray.util.Utils.isPureIpAddress(ip)) return false
-        val isIpv4 = ':' !in ip
-        val bytes = runCatching { java.net.InetAddress.getByName(ip).address }.getOrNull() ?: return false
-        if (isIpv4 != (bytes.size == 4)) return false
-        val maxBits = if (bytes.size == 4) 32 else 128
-        // Host bits are allowed: Go's net.ParseCIDR (which mihomo uses for
-        // dns.fallback-filter.ipcidr) accepts them and masks them itself.
-        return prefix in 0..maxBits
+        val bits = decimal(token.substring(slash + 1)) ?: return false
+        if (':' !in ip) return bits <= 32 && validIpv4(ip)
+        if (bits > 128) return false
+
+        // netip counts a final dotted quad as two IPv6 words, even for mapped addresses.
+        val address = if ('.' in ip) {
+            if (!validIpv4(ip.substringAfterLast(':'))) return false
+            ip.substringBeforeLast(':') + ":0:0"
+        } else ip
+        val halves = address.split("::", limit = 2)
+        var words = 0
+        for (half in halves) {
+            if (half.isEmpty()) continue
+            for (word in half.split(':')) {
+                if (word.length !in 1..4 || word.any { it !in "0123456789abcdefABCDEF" }) return false
+                words++
+            }
+        }
+        return if (halves.size == 2) words < 8 else words == 8
+    }
+
+    private fun decimal(value: String): Int? {
+        if (value.length !in 1..3 || value.any { it !in '0'..'9' }) return null
+        if (value.length > 1 && value.startsWith('0')) return null
+        return value.toInt()
+    }
+
+    private fun validIpv4(address: String): Boolean {
+        val octets = address.split('.')
+        return octets.size == 4 && octets.all { decimal(it) in 0..255 }
     }
 
     /** Entries of a list option, split on newlines and commas. */

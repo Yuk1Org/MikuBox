@@ -284,7 +284,75 @@ class Round5CoreServicesTest {
         assertNull("WorkManager defaultProcessName must not target nonexistent :bg process", wmConfig?.defaultProcessName)
     }
 
+    @Test
+    fun staleDragCannotOverwriteSyncedProfile() {
+        val group = com.mikubox.mihomo.profile.ProfileGroups.create(context, "Drag").id
+        val a = MihomoProfileStore.create(context, "A", "rules: []", group)
+        val b = MihomoProfileStore.create(context, "B", "rules: []", group)
+        MikuRayProfileSync.sync(context)
+        val model = com.miku.ray.ui.main.MainViewModel(context)
+        val rows = model.serversForGroup(group)
+        val before = rows.value.map { it.guid }
+        assertEquals(setOf(a.id, b.id), before.toSet())
+        val c = MihomoProfileStore.create(context, "C", "rules: []", group)
+        val sync = java.util.concurrent.FutureTask { MikuRayProfileSync.sync(context) }
+        val writer = Thread(sync)
+        // The view model has read the index when it compares the adapter snapshot.
+        val visible = object : AbstractList<String>() {
+            override val size = before.size
+            override fun get(index: Int): String {
+                if (writer.state == Thread.State.NEW) writer.start()
+                sync.get(5, TimeUnit.SECONDS)
+                return before[index]
+            }
+        }
+        val swapped = try {
+            model.swapServer(group, 0, 1, visible)
+        } finally {
+            writer.join(5_000)
+            assertFalse(writer.isAlive)
+        }
+        val expected = listOf(c.id) + before
+        assertEquals("C", MmkvManager.decodeServerConfig(c.id)?.remarks)
+        val index = MmkvManager.decodeServerList(group)
+        val displayed = rows.value.map { it.guid }
+        assertEquals("swap=$swapped index=$index visible=$displayed", expected, index)
+        assertFalse(swapped)
+        assertEquals(expected, displayed)
+        assertTrue(model.swapServer(group, 0, 1, expected))
+        val reordered = listOf(before.first(), c.id, before.last())
+        assertEquals(reordered, rows.value.map { it.guid })
+        assertEquals(reordered, MmkvManager.decodeServerList(group))
+
+        val target = com.mikubox.mihomo.profile.ProfileGroups.create(context, "Target").id
+        MihomoProfileStore.moveToGroup(context, c.id, target)
+        MikuRayProfileSync.sync(context)
+        assertEquals(before, MmkvManager.decodeServerList(group))
+        assertEquals(listOf(c.id), MmkvManager.decodeServerList(target))
+        assertEquals(target, MmkvManager.decodeServerConfig(c.id)?.subscriptionId)
+    }
+
     // ── P-02 ───────────────────────────────────────────────────────────────
+
+    @Test
+    fun dnsPrefixesMatchMihomo() {
+        val valid = listOf(
+            "10.0.0.1/8", "2001:db8::1/64", "64:ff9b::192.0.2.0/120", "::ffff:192.0.2.1/120",
+            "::/0", "1:2:3:4:5:6:7:8/128", "1:2:3:4:5:6:192.0.2.1/128", "255.255.255.255/32",
+        )
+        val invalid = listOf(
+            "10.0.0.0/+8", "10.0.0.0/08", "10.0.0.0/-0", "::/129", "example.org/8",
+            "::ffff:192.0.02.1/120", "1::2::3/64", "1:2:3:4:5:6:7:192.0.2.1/128",
+            "::ffff:256.0.0.1/128", "::/064", "1:2:3:4:5:6:7::8/128", "fe80::1%eth0/64",
+        )
+        val mixed = (valid.take(2) + invalid + valid.drop(2)).joinToString(", ")
+        DnsOverrides.setFallbackIpCidr(context, mixed)
+        val actual = DnsOverrides.json(context).getJSONObject("fallback-filter").getJSONArray("ipcidr")
+        assertEquals(valid, (0 until actual.length()).map { actual.getString(it) })
+        assertTrue(DnsOverrides.isValidDnsCidrList(valid.joinToString(" ")))
+        assertFalse(DnsOverrides.isValidDnsCidrList(mixed))
+        invalid.forEach { assertFalse(it, DnsOverrides.isValidDnsCidrList(it)) }
+    }
 
     @Test
     fun p02_dnsOverridesSerializesFallbackIpCidrWithVpnRoutesDelimiters() {
@@ -300,7 +368,7 @@ class Round5CoreServicesTest {
             assertEquals("Failed for raw=$raw", expected, actual)
         }
 
-        // A DNS CIDR with host bits set is accepted by mihomo (Go net.ParseCIDR masks it);
+        // A DNS CIDR with host bits set is accepted by mihomo (Go netip.ParsePrefix accepts it);
         // it must not be rejected by Android VPN route canonicalisation rules.
         DnsOverrides.setFallbackIpCidr(context, "198.18.0.1/15")
         val hostBitsArr = DnsOverrides.json(context).getJSONObject("fallback-filter").getJSONArray("ipcidr")
@@ -922,59 +990,62 @@ class Round5CoreServicesTest {
         val callCount = AtomicInteger(0)
         val firstEntered = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
-        var delayValue = 55L
+        val pendingEntered = CountDownLatch(1)
+        val releasePending = CountDownLatch(1)
+        val laterEntered = CountDownLatch(1)
+        val workers = CopyOnWriteArrayList<Thread>()
+        fun joinWorkers() {
+            workers.distinct().forEach {
+                it.join(5_000)
+                assertFalse("Delay probe must exit", it.isAlive)
+            }
+        }
         var routingRevision = 1L
         MikuCoreBridge.install(object : MikuCoreBridge.Impl by RunningBridge {
             override fun routingRevision(): Long = routingRevision
             override fun currentNodeDelay(testUrl: String): Long {
-                if (callCount.incrementAndGet() == 1) {
-                    firstEntered.countDown()
-                    releaseFirst.await(5, TimeUnit.SECONDS)
+                workers.add(Thread.currentThread())
+                return when (callCount.incrementAndGet()) {
+                    1 -> {
+                        firstEntered.countDown()
+                        check(releaseFirst.await(10, TimeUnit.SECONDS))
+                        55L
+                    }
+                    2 -> {
+                        pendingEntered.countDown()
+                        check(releasePending.await(10, TimeUnit.SECONDS))
+                        66L
+                    }
+                    else -> {
+                        laterEntered.countDown()
+                        77L
+                    }
                 }
-                return delayValue
             }
         })
+        try {
+            MikuRayProfileSync.refreshRowDetails(context)
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+            repeat(4) { MikuRayProfileSync.refreshRowDetails(context) }
+            assertEquals(1, callCount.get())
+            releaseFirst.countDown()
+            assertTrue(pendingEntered.await(5, TimeUnit.SECONDS))
+            assertEquals(55L, MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis)
+            releasePending.countDown()
+            joinWorkers()
+            assertEquals(2, callCount.get())
+            assertEquals(66L, MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis)
 
-        MikuRayProfileSync.refreshRowDetails(context)
-        assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
-        repeat(4) { MikuRayProfileSync.refreshRowDetails(context) }
-        assertEquals("Overlapping refreshRowDetails calls must not stack probe threads", 1, callCount.get())
-
-        releaseFirst.countDown()
-        val deadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < deadline &&
-            MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis != 55L
-        ) {
-            Thread.yield()
+            MikuRayProfileSync.refreshRowDetails(context)
+            assertTrue(laterEntered.await(5, TimeUnit.SECONDS))
+            joinWorkers()
+            assertEquals(3, callCount.get())
+            assertEquals(77L, MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis)
+        } finally {
+            releaseFirst.countDown()
+            releasePending.countDown()
+            joinWorkers()
         }
-        assertEquals(55L, MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis)
-
-        // The pending follow-up for the refresh that arrived during flight runs
-        // once with the refreshed state, publishes the new delay, and then the
-        // in-flight flag clears so later refreshes are not dead.
-        val followUpDeadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < followUpDeadline && callCount.get() < 2) {
-            Thread.yield()
-        }
-        assertEquals("A refresh during flight must schedule exactly one follow-up probe", 2, callCount.get())
-        val settle = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < settle &&
-            MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis != 55L
-        ) {
-            Thread.yield()
-        }
-        // After completion, a later refresh still triggers a new probe.
-        delayValue = 77L
-        MikuRayProfileSync.refreshRowDetails(context)
-        val later = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < later &&
-            MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis != 77L
-        ) {
-            Thread.yield()
-        }
-        assertEquals("Later refreshRowDetails must probe again once the flag cleared", 77L,
-            MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis)
-        assertTrue("Post-completion refresh must start a new probe", callCount.get() >= 3)
 
         // A refresh arriving during a probe whose routing revision changed must
         // re-probe and publish the current node's delay instead of dropping it.
@@ -984,6 +1055,7 @@ class Round5CoreServicesTest {
         MikuCoreBridge.install(object : MikuCoreBridge.Impl by RunningBridge {
             override fun routingRevision(): Long = routingRevision
             override fun currentNodeDelay(testUrl: String): Long {
+                workers.add(Thread.currentThread())
                 return if (routedCalls.incrementAndGet() == 1) {
                     secondEntered.countDown()
                     releaseSecond.await(5, TimeUnit.SECONDS)
@@ -994,16 +1066,14 @@ class Round5CoreServicesTest {
             }
         })
         MmkvManager.encodeServerTestDelayMillis(profile.id, 0L)
-        MikuRayProfileSync.refreshRowDetails(context)
-        assertTrue(secondEntered.await(5, TimeUnit.SECONDS))
-        routingRevision = 2L // live mode/exit switch while probe in flight
-        MikuRayProfileSync.refreshRowDetails(context)
-        releaseSecond.countDown()
-        val routedDeadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < routedDeadline &&
-            MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis != 88L
-        ) {
-            Thread.yield()
+        try {
+            MikuRayProfileSync.refreshRowDetails(context)
+            assertTrue(secondEntered.await(5, TimeUnit.SECONDS))
+            routingRevision = 2L
+            MikuRayProfileSync.refreshRowDetails(context)
+        } finally {
+            releaseSecond.countDown()
+            joinWorkers()
         }
         assertEquals("Stale probe must not publish; follow-up must publish current delay", 88L,
             MmkvManager.decodeServerAffiliationInfo(profile.id)?.testDelayMillis)
@@ -1739,13 +1809,12 @@ class Round5CoreServicesTest {
         // Drive the real public updater entrypoint with a local HTTP server
         // serving sparse release JSON, missing version.json and null asset entries.
         val requests = CopyOnWriteArrayList<String>()
-        val releaseBody: () -> String = {
-            """{"tag_name":"v2.0.0","assets":[null,{"name":"version.json","browser_download_url":"URL_PLACEHOLDER"},{"name":null}]}"""
-        }
+        val versionBody = java.util.concurrent.atomic.AtomicReference("")
         val server = LocalHttpServer { method, rawUri ->
             val path = rawUri.substringBefore('?')
             requests.add("$method $path")
             when {
+                path == "/valid/version.json" -> HttpReply(200, body = versionBody.get().toByteArray())
                 path.endsWith("/version.json") -> HttpReply(404)
                 else -> HttpReply(200, body = releaseBodies.get().toByteArray(Charsets.UTF_8))
             }
@@ -1804,6 +1873,18 @@ class Round5CoreServicesTest {
             } finally {
                 missingCodeServer.close()
             }
+
+            requests.clear()
+            versionBody.set("""{"versionCode":${installedCode + 1}}""")
+            releaseBodies.set(
+                """{"assets":[null,{"name":null},{"name":""},{"name":"version.json","browser_download_url":"http://127.0.0.1:${server.port}/valid/version.json"}]}""",
+            )
+            val versionDriven = UpdateCheckerManager.checkForUpdate(context, includePreRelease = false)
+            assertTrue(requests.contains("GET /valid/version.json"))
+            assertTrue("Higher versionCode must update without a tag", versionDriven.hasUpdate)
+            assertEquals("", versionDriven.latestVersion)
+            assertEquals("", versionDriven.releaseNotes)
+            assertFalse(versionDriven.isPreRelease)
 
             // 4. Pre-release listing (array) with sparse first entry.
             releaseBodies.set("""[{"tag_name":"v99.0.1-beta"}]""")

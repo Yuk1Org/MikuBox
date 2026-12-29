@@ -1,7 +1,6 @@
 package com.mikubox.mihomo.core
 
 import android.content.Context
-import com.miku.ray.AppConfig
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.handler.MmkvManager
@@ -65,10 +64,6 @@ object MikuRayProfileSync {
                 existing.subscriptionId != entry.subscriptionId ||
                 existing.insecure != entry.insecure
             ) {
-                if (existing != null && existing.subscriptionId != entry.subscriptionId) {
-                    val oldGroup = existing.subscriptionId ?: AppConfig.DEFAULT_SUBSCRIPTION_ID
-                    MmkvManager.encodeServerList(MmkvManager.decodeServerList(oldGroup).filterNot { it == profile.id }.toMutableList(), oldGroup)
-                }
                 MmkvManager.encodeServerConfig(profile.id, entry)
             }
             MmkvManager.encodeServerRaw(profile.id, profile.config)

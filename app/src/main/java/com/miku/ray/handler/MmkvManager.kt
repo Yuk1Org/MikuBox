@@ -163,6 +163,21 @@ object MmkvManager {
         }
     }
 
+    internal fun swapServerIfCurrent(
+        groupId: String,
+        expected: List<String>,
+        from: Int,
+        to: Int,
+    ): Boolean = withProfileIndexLock {
+        val current = decodeServerList(groupId)
+        if (current != expected || from !in current.indices || to !in current.indices) {
+            return@withProfileIndexLock false
+        }
+        java.util.Collections.swap(current, from, to)
+        encodeServerListLocked(current, groupId)
+        true
+    }
+
     private fun encodeServerListLocked(serverList: MutableList<String>, subscriptionId: String) {
         val subId = getSubscriptionId(subscriptionId)
         val key = "$KEY_SUB_SERVER_PREFIX$subId"
@@ -262,9 +277,13 @@ object MmkvManager {
     fun encodeServerConfig(guid: String, config: ProfileItem): String {
         val key = guid.ifBlank { Utils.getUuid() }
         withProfileIndexLock {
-            profileFullStorage.encode(key, JsonUtil.toJson(config))
-
             val subId = getSubscriptionId(config.subscriptionId)
+            val previous = decodeServerConfig(key)?.let { getSubscriptionId(it.subscriptionId) }
+            if (previous != null && previous != subId) {
+                val oldList = decodeServerList(previous)
+                if (oldList.removeAll { it == key }) encodeServerListLocked(oldList, previous)
+            }
+            profileFullStorage.encode(key, JsonUtil.toJson(config))
             val serverList = decodeServerList(subId)
 
             if (!serverList.contains(key)) {

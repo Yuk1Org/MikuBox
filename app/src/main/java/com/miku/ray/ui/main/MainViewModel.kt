@@ -298,8 +298,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             throw t
         }
         job.invokeOnCompletion { releaseRefresh() }
-        reloadJob.getAndSet(job)?.cancel()
+        publishReloadJob(generation, job)
         return job
+    }
+
+    // Launch can interleave with another refresh. Only the current generation owns the slot.
+    private fun publishReloadJob(generation: Long, job: Job) {
+        val obsolete = synchronized(this) {
+            if (reloadGeneration.get() == generation) reloadJob.getAndSet(job) else job
+        }
+        obsolete?.cancel()
     }
 
     private fun buildAllGroupCaches(excludeGroupId: String? = null): Map<String, List<ServersCache>> {
@@ -722,14 +730,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun subscriptionIdChanged(id: String) {
         val generation: Long
         val changed: Boolean
+        val previousJob: Job?
         synchronized(this) {
             generation = reloadGeneration.incrementAndGet()
+            previousJob = reloadJob.getAndSet(null)
             changed = subscriptionId != id
             if (changed) {
                 subscriptionId = id
             }
         }
-        reloadJob.getAndSet(null)?.cancel()
+        previousJob?.cancel()
         if (changed) {
             MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
@@ -752,7 +762,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val job = viewModelScope.launch(Dispatchers.IO) {
             reloadServerListForGeneration(id, generation, notify = true)
         }
-        reloadJob.getAndSet(job)?.cancel()
+        publishReloadJob(generation, job)
     }
 
     fun getSubscriptions(context: Context): List<GroupMapItem> {

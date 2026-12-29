@@ -10,15 +10,14 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.viewModelScope
-import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.blurview.BlurAlgorithm
 import com.miku.ray.blurview.BlurView
-import com.miku.ray.blurview.NoOpController
-import com.miku.ray.blurview.PreDrawBlurController
 import com.miku.ray.dto.entities.ProfileItem
 import com.miku.ray.enums.EConfigType
 import com.miku.ray.handler.MmkvManager
@@ -28,7 +27,9 @@ import com.miku.ray.util.BannerColorExtractor
 import com.miku.ray.util.BlurBottomStatusController
 import com.miku.ray.util.WindowBlurUtils
 import com.miku.ray.util.showBlur
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,7 +48,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
-import java.lang.reflect.Proxy
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
@@ -487,6 +487,69 @@ class Round5UiLifecycleTest {
         }
     }
 
+    // R-02: an older refreshServerList that loses the publish race must cancel only its own
+    // stale job, never the newer caller's job; the newer generation must complete and reload.
+    @Test
+    fun olderRefreshServerListPublishDoesNotCancelNewerReloadJob() {
+        MmkvManager.encodeSubsList(mutableListOf("group-a"))
+        seedProfile("old-1", "group-a")
+        seedProfile("new-1", "group-a")
+        MmkvManager.encodeServerList(mutableListOf("old-1"), "group-a")
+
+        val viewModel = MainViewModel(app)
+        viewModel.subscriptionIdChanged("group-a")
+        assertEquals(listOf("old-1"), viewModel.serversCache.map { it.guid })
+
+        val newerParked = CountDownLatch(1)
+        val releaseNewer = CountDownLatch(1)
+        val parkedNewerOnce = AtomicBoolean(false)
+        Round4ShadowMmkv.onDecodeString = { id, key ->
+            if (id == "PROFILE_FULL_CONFIG" && key == "new-1" && parkedNewerOnce.compareAndSet(false, true)) {
+                newerParked.countDown()
+                releaseNewer.await(5, TimeUnit.SECONDS)
+            }
+        }
+
+        MmkvManager.encodeServerList(mutableListOf("new-1"), "group-a")
+        // Unconfined resumes inline on the first true emission, before the outer refresh
+        // launches. The nested refresh publishes its job first and blocks in MMKV.
+        lateinit var newerJob: Job
+        val observer = viewModel.viewModelScope.launch(Dispatchers.Unconfined) {
+            viewModel.isRefreshing.first { it }
+            newerJob = viewModel.refreshServerList()
+        }
+        val olderJob = viewModel.refreshServerList()
+        try {
+            assertTrue("Nested refresh must publish first", observer.isCompleted)
+            assertFalse("Older publish must not cancel the newer reload job", newerJob.isCancelled)
+            assertTrue("Newer refresh must park inside decode", newerParked.await(5, TimeUnit.SECONDS))
+            awaitJob(olderJob)
+
+            assertTrue("Newer reload must still be active", newerJob.isActive)
+
+            releaseNewer.countDown()
+            awaitJob(newerJob)
+            assertFalse("Newer job must complete without cancellation", newerJob.isCancelled)
+            assertEquals(
+                "Newer reload must publish its list snapshot after the stale caller unwinds",
+                listOf("new-1"),
+                viewModel.serversState.value.map { it.guid },
+            )
+            assertEquals(
+                "Newer reload must publish its cache snapshot after the stale caller unwinds",
+                listOf("new-1"),
+                viewModel.serversCache.map { it.guid },
+            )
+            assertFalse("isRefreshing must be false after all jobs finish", viewModel.isRefreshing.value)
+        } finally {
+            releaseNewer.countDown()
+            Round4ShadowMmkv.onDecodeString = null
+            observer.cancel()
+            awaitJob(olderJob)
+            awaitJob(newerJob)
+        }
+    }
+
     // N-13: leap-day 02-29 in non-leap year 2025 must resolve to 2024 and sort behind 03-01 and 02-28.
     @Test
     fun logcatMergeByTimestampPlacesLeapDayBehindCurrentYearDates() {
@@ -577,76 +640,6 @@ class Round5UiLifecycleTest {
         assertEquals("Missing stream must report false", false, missingDone.get())
     }
 
-    // O-06: HistoryItem.equals is null-safe and SearchPreferenceAdapter ignores NO_POSITION clicks.
-    @Test
-    fun preferenceSearchHistoryEqualsNullSafeAndAdapterGuardsNoPosition() {
-        val historyClass = Class.forName("com.miku.ray.ui.preference.preferencesearch.HistoryItem")
-        val historyCtor = historyClass.getDeclaredConstructor(String::class.java).apply { isAccessible = true }
-        val normal = historyCtor.newInstance("vpn")
-        val other = historyCtor.newInstance("vpn")
-        val nullItem = historyCtor.newInstance(null)
-        val nullItem2 = historyCtor.newInstance(null)
-
-        assertFalse(normal.equals(nullItem))
-        assertFalse(nullItem.equals(normal))
-        assertTrue(nullItem.equals(nullItem2))
-        assertTrue(normal.equals(other))
-        assertEquals(normal.hashCode(), other.hashCode())
-        assertEquals(nullItem.hashCode(), nullItem2.hashCode())
-        assertNotEquals(normal, "vpn")
-
-        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setTheme(R.style.AppThemeBase)
-
-            val adapterClass = Class.forName("com.miku.ray.ui.preference.preferencesearch.SearchPreferenceAdapter")
-            val listenerClass = Class.forName(
-                "com.miku.ray.ui.preference.preferencesearch.SearchPreferenceAdapter\$SearchClickListener",
-            )
-            val viewHolderClass = Class.forName(
-                "com.miku.ray.ui.preference.preferencesearch.SearchPreferenceAdapter\$ViewHolder",
-            )
-
-            val adapter = adapterClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
-            val clicks = AtomicInteger(0)
-            val listener = Proxy.newProxyInstance(
-                listenerClass.classLoader,
-                arrayOf(listenerClass),
-            ) { _, _, _ ->
-                clicks.incrementAndGet()
-                null
-            }
-            adapterClass.getDeclaredMethod("setOnItemClickListener", listenerClass)
-                .apply { isAccessible = true }
-                .invoke(adapter, listener)
-            adapterClass.getDeclaredMethod("setContent", List::class.java)
-                .apply { isAccessible = true }
-                .invoke(adapter, listOf(normal))
-
-            val holder = adapterClass.getDeclaredMethod(
-                "onCreateViewHolder",
-                ViewGroup::class.java,
-                Int::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
-                .invoke(adapter, FrameLayout(activity), 1) as RecyclerView.ViewHolder
-
-            assertEquals(RecyclerView.NO_POSITION, holder.bindingAdapterPosition)
-
-            adapterClass.getDeclaredMethod(
-                "onBindViewHolder",
-                viewHolderClass,
-                Int::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
-                .invoke(adapter, holder, 0)
-
-            holder.itemView.performClick()
-            assertEquals("Click with NO_POSITION must be ignored", 0, clicks.get())
-        } finally {
-            controller.pause().stop().destroy()
-        }
-    }
-
     // W-02: BlurView.destroy() tears down the pre-draw listener and destroy()s the algorithm once;
     // BlurBottomStatusController.destroy removes the BlobView; MainActivity.onDestroy leaves
     // bindingDelegate uninitialized when no binding was inflated.
@@ -722,22 +715,28 @@ class Round5UiLifecycleTest {
         }
     }
 
-    // W-02: MainActivity.onDestroy() must not lazily inflate bindingDelegate when never initialized.
     @Test
-    fun mainActivityOnDestroyLeavesUninitializedBindingDelegateUntouched() {
-        val controller = Robolectric.buildActivity(com.miku.ray.ui.main.MainActivity::class.java).setup()
+    fun mainActivityOnDestroyBeforeBindingInitializationDoesNotInflateBinding() {
+        val controller = Robolectric.buildActivity(com.miku.ray.ui.main.MainActivity::class.java)
         val activity = controller.get()
-        val delegateField = com.miku.ray.ui.main.MainActivity::class.java
-            .getDeclaredField("bindingDelegate")
-            .apply { isAccessible = true }
-        // Replace the real binding with an uninitialized lazy sentinel that throws if touched.
-        delegateField.set(activity, lazy<Any> { throw AssertionError("binding inflated during onDestroy") })
-        controller.pause().stop().destroy()
-        val sentinel = delegateField.get(activity) as Lazy<*>
-        assertFalse(
-            "onDestroy must not inflate bindingDelegate when destroyed before initialization",
-            sentinel.isInitialized(),
-        )
+        activity.setTheme(R.style.AppThemeBase)
+        // Interrupt binding inflation after super.onCreate has attached the fragments.
+        val interrupted = AssertionError("Stop before the main layout is inflated")
+        var attempts = 0
+        activity.layoutInflater.setFactory { _, _, attrs ->
+            if (attrs.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "id", 0) == R.id.main_content) {
+                attempts++
+                throw interrupted
+            }
+            null
+        }
+        val failure = runCatching { controller.create() }.exceptionOrNull()
+        assertTrue("Unexpected creation result: $failure", generateSequence(failure) { it.cause }.any { it === interrupted })
+        // Interrupted creation skipped ReportFragment's post-create callback.
+        (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        controller.destroy()
+        assertTrue(activity.isDestroyed)
+        assertEquals("Destroy must not retry binding inflation", 1, attempts)
     }
 
     private fun recordingAlgorithm(destroyCount: AtomicInteger, blurCalls: AtomicInteger? = null): BlurAlgorithm = object : BlurAlgorithm {

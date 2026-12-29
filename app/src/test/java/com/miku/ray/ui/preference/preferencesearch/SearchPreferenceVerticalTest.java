@@ -3,6 +3,7 @@ package com.miku.ray.ui.preference.preferencesearch;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -50,6 +51,31 @@ public class SearchPreferenceVerticalTest {
         }
     }
 
+    /**
+     * Real host activity for SearchPreferenceActionView, mirroring SettingsActivity's wiring:
+     * it owns the action view, calls setActivity(this) in onCreate(), and configures search.
+     */
+    public static class ActionViewHostActivity extends TestSearchHostActivity {
+        public SearchPreferenceActionView actionView;
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            setTheme(R.style.AppThemeBase);
+            super.onCreate(savedInstanceState);
+            actionView = new SearchPreferenceActionView(this);
+            FrameLayout root = new FrameLayout(this);
+            root.addView(actionView, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200));
+            setContentView(root);
+            actionView.setActivity(this);
+            SearchConfiguration config = actionView.getSearchConfiguration();
+            config.setHistoryEnabled(true);
+            config.setBreadcrumbsEnabled(false);
+            config.setSearchBarEnabled(false);
+            config.setFragmentContainerViewId(android.R.id.content);
+            config.index(R.xml.pref_ui_settings).addBreadcrumb("UI");
+        }
+    }
+
     @Before
     public void setUp() {
         appContext = RuntimeEnvironment.getApplication();
@@ -91,7 +117,9 @@ public class SearchPreferenceVerticalTest {
         assertTrue(nullItem.equals(nullItem2));
         assertTrue(normal.equals(other));
         assertEquals(normal.hashCode(), other.hashCode());
+        assertEquals(nullItem.hashCode(), nullItem2.hashCode());
         assertFalse(normal.equals("vpn"));
+        assertFalse(nullItem.equals(null));
     }
 
     // T-03: A real laid-out RecyclerView click on a valid attached position dispatches
@@ -135,11 +163,9 @@ public class SearchPreferenceVerticalTest {
             assertEquals(1, clicked.get(0)[1]);
 
             clicked.clear();
-            SearchPreferenceAdapter.ViewHolder detached =
-                adapter.createViewHolder(new FrameLayout(activity), PreferenceItem.TYPE);
-            adapter.onBindViewHolder(detached, 0);
-            assertEquals(RecyclerView.NO_POSITION, detached.getBindingAdapterPosition());
-            detached.itemView.performClick();
+            adapter.notifyDataSetChanged();
+            assertEquals(RecyclerView.NO_POSITION, holder.getBindingAdapterPosition());
+            holder.itemView.performClick();
             assertTrue("NO_POSITION clicks must be ignored", clicked.isEmpty());
         } finally {
             controller.pause().stop().destroy();
@@ -252,6 +278,46 @@ public class SearchPreferenceVerticalTest {
             activity.getSupportFragmentManager().executePendingTransactions();
             assertFalse("Removed fragment must no longer be visible", fragment.isVisible());
             assertNull("removeFragment must clear searchFragment after real removal", actionView.searchFragment);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    // T-03: Recreating the host Activity restores the search fragment from FragmentManager, and
+    // SearchPreferenceActionView.setActivity() rebinds to it via findExistingFragment(), so
+    // search keeps working after recreation.
+    @Test
+    public void searchPreferenceActionViewRebindsToRestoredFragmentAfterHostRecreation() {
+        ActivityController<ActionViewHostActivity> controller =
+            Robolectric.buildActivity(ActionViewHostActivity.class).setup();
+        try {
+            ActionViewHostActivity firstActivity = controller.get();
+            firstActivity.getSupportFragmentManager().executePendingTransactions();
+            // Attach the search fragment through the configured public path (no focus change on
+            // the SearchView), so after recreation only setActivity() can rebind searchFragment.
+            SearchPreferenceFragment original =
+                firstActivity.actionView.getSearchConfiguration().showSearchFragment();
+            firstActivity.getSupportFragmentManager().executePendingTransactions();
+            assertNotNull(original);
+            assertTrue("Search fragment must be attached before recreation", original.isVisible());
+
+            controller.recreate();
+            ActionViewHostActivity recreatedActivity = controller.get();
+            assertNotSame("recreate() must produce a fresh host activity", firstActivity, recreatedActivity);
+            recreatedActivity.getSupportFragmentManager().executePendingTransactions();
+
+            SearchPreferenceFragment restored = (SearchPreferenceFragment)
+                recreatedActivity.getSupportFragmentManager().findFragmentByTag(SearchPreferenceFragment.TAG);
+            assertNotNull("FragmentManager must restore the search fragment after recreation", restored);
+            assertTrue("Restored search fragment must be visible", restored.isVisible());
+            // Typing or focusing first would allow the action view to rediscover the fragment.
+            restored.onItemClicked(new HistoryItem("appearance"), 0);
+            assertEquals("appearance", recreatedActivity.actionView.getQuery().toString());
+            recreatedActivity.getSupportFragmentManager().executePendingTransactions();
+            RecyclerView recycler = restored.requireView().findViewById(R.id.list);
+            layoutRecycler(recycler);
+            SearchPreferenceAdapter adapter = (SearchPreferenceAdapter) recycler.getAdapter();
+            assertTrue("Search must produce results after recreation", adapter.getItemCount() > 0);
         } finally {
             controller.pause().stop().destroy();
         }

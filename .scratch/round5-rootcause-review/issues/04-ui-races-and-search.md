@@ -39,3 +39,11 @@ Do not touch `WindowBlurUtils.kt`, `WeatherHelper.kt`, `WeatherForecastActivity.
 `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools ANDROID_SDK_ROOT=/opt/homebrew/share/android-commandlinetools JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew :app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5UiLifecycleTest" --tests "com.mikubox.mihomo.Round5ThemeWeatherTest" --console=plain`
 
 Commit on child branch as `Yuk1Org <admin@yuk1.org>` (author + committer). Do not push or tag. Report `worker_done` with branch, commit, test counts, and revert-sensitivity note.
+
+## Comments
+
+- R-02 (high). Both asynchronous reload paths check generation and swap the job under the generation monitor. A stale caller cancels its own job. Synchronous subscription changes detach the previous job under that same lock. An inline isRefreshing observer starts the second refresh before the first publishes, and the test verifies job completion, cache and list contents.
+- T-03. Removed the reflective search test. Package-local tests check null-safe history equality and hashing, then click a laid-out row before and immediately after dataset invalidation to exercise valid and NO_POSITION dispatch.
+- T-03. After ActivityController.recreate(), a history click on the restored fragment must populate the new action view before focus or typing can repair the listener. The test also checks the resulting search list.
+- W-02. Interrupt main layout inflation at its root, dispatch the missed AndroidX create event, and destroy through ActivityController. Assert one inflation attempt and a destroyed activity. Keep the observable blur cleanup checks.
+- Negative controls. Restoring unconditional job swaps and wiring the test host with only the two activity assignments from setActivity caused exactly two failures in 17 tests. The newer job was cancelled and the restored query was empty instead of appearance.

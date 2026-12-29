@@ -25,7 +25,6 @@
         android:contentDescription="@null"
         android:elevation="0dp"
         android:src="@drawable/rmx_checkbox_circle_line"
-        android:tint="?android:attr/textColorPrimaryInverse"
         android:visibility="gone" />
 
 </FrameLayout>

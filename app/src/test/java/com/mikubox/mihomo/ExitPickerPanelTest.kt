@@ -1,15 +1,20 @@
 package com.mikubox.mihomo
 
 import android.app.Application
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.textfield.TextInputLayout
 import com.miku.ray.MikuRouting
 import com.miku.ray.R
 import com.miku.ray.ui.main.ExitPickerPanel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,4 +75,93 @@ class ExitPickerPanelTest {
         (0 until row.childCount).mapNotNull { index ->
             Regex("\\b[A-Z]{2}\\b").find((row.getChildAt(index) as TextView).text.toString())?.value
         }
+
+    @Test
+    fun regionPillsExposeAtLeastFortyEightDpTouchTargets() {
+        val context = RuntimeEnvironment.getApplication().apply { setTheme(R.style.AppThemeBase) }
+        val panel = ExitPickerPanel(context, mixedRegionState(), emptyMap()) {}
+        layoutPanel(panel)
+
+        val regionScroll = panel.getChildAt(2) as HorizontalScrollView
+        val regionRow = regionScroll.getChildAt(0) as LinearLayout
+        assertTrue("Region pills must be visible for mixed HK/JP exits", regionRow.childCount >= 2)
+
+        val minTouchPx = (48 * context.resources.displayMetrics.density).toInt()
+        (0 until regionRow.childCount).forEach { index ->
+            val pill = regionRow.getChildAt(index)
+            val targetHeight = maxOf(pill.height, pill.minimumHeight, pill.layoutParams.height)
+            assertTrue(
+                "Region pill '${(pill as TextView).text}' touch height must be >= 48dp, was ${targetHeight}px (min ${minTouchPx}px)",
+                targetHeight >= minTouchPx,
+            )
+        }
+    }
+
+    @Test
+    fun searchInputUsesOutlinedMaterialStyleAndStillFiltersExits() {
+        val context = RuntimeEnvironment.getApplication().apply { setTheme(R.style.AppThemeBase) }
+        val panel = ExitPickerPanel(context, mixedRegionState(), emptyMap()) {}
+        layoutPanel(panel)
+
+        val searchBox = findTextInputLayout(panel)
+        assertNotNull("Exit picker search must use a Material TextInputLayout", searchBox)
+        assertEquals(
+            "Search field must use the outlined M3 box style",
+            TextInputLayout.BOX_BACKGROUND_OUTLINE,
+            searchBox!!.boxBackgroundMode,
+        )
+
+        val search = findEditText(searchBox) ?: findEditText(panel)
+        assertNotNull("Search input must remain an editable field", search)
+        search!!.setText("JP")
+
+        val list = panel.getChildAt(3) as RecyclerView
+        val empty = panel.getChildAt(4) as TextView
+        assertEquals("Searching JP must keep the Nodes header plus JP Node", 2, list.adapter?.itemCount)
+        assertEquals(View.VISIBLE, list.visibility)
+        assertEquals(View.GONE, empty.visibility)
+
+        search.setText("no-such-exit")
+        assertEquals("Unknown query must hide the result list", View.GONE, list.visibility)
+        assertEquals(View.VISIBLE, empty.visibility)
+    }
+
+    private fun mixedRegionState() = MikuRouting.State(
+        mode = "global",
+        exit = null,
+        options = listOf(
+            MikuRouting.Exit("HK Group", group = true, delay = 20, type = "Selector"),
+            MikuRouting.Exit("JP Node", group = false, delay = 30, type = "VLESS"),
+        ),
+    )
+
+    private fun layoutPanel(panel: ExitPickerPanel) {
+        val width = 1080
+        val height = 1600
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+        )
+        panel.layout(0, 0, width, height)
+    }
+
+    private fun findTextInputLayout(root: View): TextInputLayout? {
+        if (root is TextInputLayout) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findTextInputLayout(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findEditText(root: View): EditText? {
+        if (root is EditText) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findEditText(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
 }

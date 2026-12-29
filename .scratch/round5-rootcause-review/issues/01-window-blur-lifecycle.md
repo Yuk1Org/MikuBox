@@ -1,9 +1,9 @@
 # Ticket 01: WindowBlurUtils attach-driven lifecycle
 
 Type: bug
-Status: claimed
+Status: resolved
 Spec: `.scratch/round5-rootcause-review/spec.md`
-Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-01, R-01, W-01
+Report: `~/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-01, R-01, W-01
 
 ## Root cause
 
@@ -57,3 +57,7 @@ Acceptance re-review of 1aa7161 found regressions and test gaps; redo addresses:
 9. **Verification (redo)** — `:app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5UiLifecycleTest"`: 20 tests, 0 failures. Revert-sensitivity: with the production fix reverted the 2 new tests fail (18 pass, 2 fail), with the fix restored all 20 pass. Scope: only `WindowBlurUtils.kt`, `Round5UiLifecycleTest.kt`, and this ticket modified.
 10. **Final acceptance fix — pending pre-show session not cancelled when the same window later chooses a non-fallback mode** — `applyWindowBlur` now calls `cancelPendingFallbackSession(window)` in both the blur-disabled branch and the native-blur success branch. It looks up `sessions[window.decorView]` only, and if that session is still pending (`!everAttached`) removes it and its attach listener. Pending sessions for other windows are untouched, so `windowBlurUtilsPreShowPendingSessionSurvivesNativeBlurTakeover` still passes. Tests: `windowBlurUtilsPreShowSessionDroppedWhenLaterCallDisablesBlur` and `windowBlurUtilsPreShowSessionDroppedWhenLaterCallUsesNativeBlur`. Verification on this branch: 22 tests, 0 failures; with `WindowBlurUtils.kt` reverted to 7dce4f0, the 2 new tests fail (20 pass, 2 fail).
 11. **Cancellation during attach dispatch (0c33862)** — A caller registered before fallback disables blur and reapplies it once during attach. View still dispatches the removed listener from its snapshot. The callback now checks session identity before marking it attached or activating it, covering cancellation and replacement. In windowBlurUtilsCancellationDuringAttachSkipsQueuedFallback, both show and dismiss yielded (overlay, DIM, BLUR) = (true, false, false) before the fix and (false, true, false) after. Full Round5UiLifecycleTest passed 22/23 initially, 23/23 fixed, 22/23 with only the production change reverted (same failure), and 23/23 restored with build cache disabled.
+
+## Answer
+
+窗口模糊会话按附着状态管理。首次附着期间取消会话后，旧回调无法重新创建浮层。最终修复 `9344276`，定向测试 23/23 通过。 Standards 与 Spec 复核通过，已纳入 [集成验收](../spec.md)。

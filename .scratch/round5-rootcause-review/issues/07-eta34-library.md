@@ -1,7 +1,7 @@
 # R5RC eta34 library 集成设备验收返工
 
 Type: task
-Status: claimed
+Status: resolved
 Owner: Yuk1Org
 Base: fe5d1fbc2cb4d0133c17777de19315016b8c966c
 Branch: fix/r5rc-eta34-library
@@ -61,3 +61,9 @@ Branch: fix/r5rc-eta34-library
 - 所有 61 次调用按阶段保留，包括预期反例、中间失败和最终 18 次；详见 report.md、stage-counts.json、final-validation.json、final-round-evidence.json、final-socket-evidence.json、fatal-jni-anr-scan.json。
 - cleanup.json：自有模拟器、fixture、logcat/socket 观测进程均退出；adb 无设备，自有 5556/5557/18081/18082/18083/18091 无监听；自有临时目录及 overlay 移除，AVD config 哈希不变。启动元数据 mtime 等变化明确保留，不声称整个 AVD 目录逐字节不变。
 - 本轮未复跑既有主机 Go/JVM/lint 门禁；原始 05/11 不能逐一倒推相同内核原因，有限样本不能保证所有模拟器瞬态消失。生产 CONNECTED 语义已提交协调者另行核查；票保持 claimed，供协调者最终复核。
+
+## Answer
+
+Yuk1Org 将 `622a42d` 合入 `37de620`。外部探针等待当轮 VPN 成为默认网络并收到路由信息，每轮只采用对应标识的广播。七组反例全部按预期拒绝。固定十次 library 和随后八种模式均通过。仅设备测试发生变化，应用 APK 哈希与 `fe5d1fb` 一致。
+
+原始执行 05 的读取超时和 11 的连接重置缺少逐请求时序，无法分别确认根因。生产路径静态复核显示，`MikuVpnService` 在 TUN 附着后发布 `CONNECTED`，外部 UID 的默认路由可能稍后生效。`CoreServiceManager.announceTunnelStarted` 通知界面后启动测量，`MikuRayCoreBridge.currentNodeDelay` 与 `SpeedtestManager` 的默认出口 IP 探测均使用本机代理。普通用户操作下的实际影响仍待独立复现。生产状态语义未在本票调整。

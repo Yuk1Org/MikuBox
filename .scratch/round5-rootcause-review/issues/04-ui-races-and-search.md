@@ -1,9 +1,9 @@
 # Ticket 04: UI concurrency, masking, and vertical test integrity
 
 Type: bug
-Status: claimed
+Status: resolved
 Spec: `.scratch/round5-rootcause-review/spec.md`
-Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — R-02, R-03, R-05, F-05, F-06, T-02, T-03, W-02..W-05
+Report: `~/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — R-02, R-03, R-05, F-05, F-06, T-02, T-03, W-02..W-05
 
 ## Root cause & required fixes
 
@@ -47,3 +47,7 @@ Commit on child branch as `Yuk1Org <admin@yuk1.org>` (author + committer). Do no
 - T-03. After ActivityController.recreate(), a history click on the restored fragment must populate the new action view before focus or typing can repair the listener. The test also checks the resulting search list.
 - W-02. Interrupt main layout inflation at its root, dispatch the missed AndroidX create event, and destroy through ActivityController. Assert one inflation attempt and a destroyed activity. Keep the observable blur cleanup checks.
 - Negative controls. Restoring unconditional job swaps and wiring the test host with only the two activity assignments from setActivity caused exactly two failures in 17 tests. The newer job was cancelled and the restored query was empty instead of appearance.
+
+## Answer
+
+`39a61ca` 在同一把锁内校验代次并替换刷新任务。独立移除搜索历史重绑定后仅目标用例失败，恢复后 6/6 通过。 Standards 与 Spec 复核通过，已纳入 [集成验收](../spec.md)。

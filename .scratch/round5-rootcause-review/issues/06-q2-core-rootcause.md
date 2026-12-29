@@ -1,9 +1,9 @@
 # Ticket 06: Q2 Kotlin core/services/storage root-cause remediation
 
 Type: bug
-Status: claimed
+Status: resolved
 Spec: `.scratch/round5-rootcause-review/spec.md`
-Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q2_core_rootcause_tests.md` (17 findings)
+Report: `~/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q2_core_rootcause_tests.md` (17 findings)
 
 ## Root cause & required fixes (red → green, no covers/adapters)
 
@@ -71,3 +71,7 @@ Commit on child branch as `Yuk1Org <admin@yuk1.org>` (author + committer). Do no
 - F7. On unmodified production dnsPrefixesMatchMihomo failed 1/1. JSON omitted 64:ff9b::192.0.2.0/120 and ::ffff:192.0.2.1/120 and retained 10.0.0.0/+8, 10.0.0.0/08 and 10.0.0.0/-0. GREEN 1/1. Settings validation and JSON now share numeric parsing with strict decimal lengths and dotted IPv6 tails counted as two words. Mixed lists retain valid siblings in order.
 - Restored targeted XML counts were 21 Round5CoreServicesTest, 16 Round4ServicesStorageTest and 11 BackupAndThemeSafetyTest. All 48 passed with zero skipped, errors or failures.
 - Full :app:testDebugUnitTest and :app:lintDebug completed together in 2m 52s. XML across 54 suites showed 462 tests, 0 skipped, 0 errors and 0 failures. Lint reported 0 errors and 256 warnings. git diff --check passed.
+
+## Answer
+
+`c3c8f15` 补齐并发拖拽、混合地址前缀、无标签版本更新和同代补测写回。定向测试 48/48 通过。 Standards 与 Spec 复核通过，已纳入 [集成验收](../spec.md)。

@@ -1,9 +1,9 @@
 # Ticket 03: Weather cache deserialization, HTTPS vertical slice, timezone consistency
 
 Type: bug
-Status: claimed
+Status: resolved
 Spec: `.scratch/round5-rootcause-review/spec.md`
-Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-03, F-07, T-01, T-04 (forecast half)
+Report: `~/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-03, F-07, T-01, T-04 (forecast half)
 
 ## Root cause
 
@@ -45,3 +45,7 @@ Acceptance re-review of `a818afe` (Standards + Spec axes) passed the production 
 4. **Scope** — only `app/src/test/java/com/mikubox/mihomo/Round5ThemeWeatherTest.kt`, `app/src/main/java/com/miku/ray/ui/weather/WeatherHelper.kt` (synthetic-407 bypass required to reach the real 407 retry path), and this ticket were modified.
 
 Verification: `:app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5ThemeWeatherTest"` — 21 tests, 0 failures, 0 errors, 0 skipped. Related suites `UiFeedbackAndWeatherTest` (21), `ProxyAuthLeakTest` (6), `MikuRayCryptoAndGroupFileTest` (3) and `VpnGuardsAndAuthTest` (19) also pass.
+
+## Answer
+
+天气缓存解析、预报时区和代理认证经真实请求及跨日期用例验证。`fd563db` 定向测试 21/21 通过，包含实际 407 挑战和重试。 Standards 与 Spec 复核通过，已纳入 [集成验收](../spec.md)。

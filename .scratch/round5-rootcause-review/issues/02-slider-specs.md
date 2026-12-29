@@ -1,9 +1,9 @@
 # Ticket 02: Single source of truth for slider specs
 
 Type: bug
-Status: claimed
+Status: resolved
 Spec: `.scratch/round5-rootcause-review/spec.md`
-Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-02, R-04, T-04 (slider half)
+Report: `~/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q3_ui_rootcause_tests.md` — F-02, R-04, T-04 (slider half)
 
 ## Root cause
 
@@ -46,7 +46,7 @@ Commit on child branch as `Yuk1Org <admin@yuk1.org>` (author + committer). Do no
 
 ## Comments
 
-### 2026-12-29 — Test-axis acceptance follow-up (branch `Hill-1024/fix-slider-clamping`, base `6ee039c`)
+### 2026-12-29 — Test-axis acceptance follow-up (commit `f4c7b1a`, base `6ee039c`)
 
 Spec-axis acceptance passed; Standards-axis acceptance reported 4 `WEAK_OR_FAKE_TEST` issues in the test-only vertical slice. Production code was clean and unchanged in this pass. Findings addressed:
 
@@ -71,8 +71,12 @@ Spec-axis acceptance passed; Standards-axis acceptance reported 4 `WEAK_OR_FAKE_
 
 **Verification (final, after restoring all production files):** `./gradlew :app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5ThemeWeatherTest" --tests "com.mikubox.mihomo.BackupAndThemeSafetyTest" --console=plain` — `Round5ThemeWeatherTest` 12 tests / 0 failures, `BackupAndThemeSafetyTest` 11 tests / 0 failures. Only `app/src/test/java/com/mikubox/mihomo/Round5ThemeWeatherTest.kt` (plus this Comments section) changed; no production files modified, no push/tag.
 
-### 2026-12-29 — Final acceptance fix (branch `Hill-1024/fix-ticket-02-final`, base `f4c7b1a`)
+### 2026-12-29 — Final acceptance fix (commit `846c967`, base `f4c7b1a`)
 
 Remaining standards finding fixed: `scenarioBaseActivityAndDpiSpecs` no longer uses `BaseActivity::class.java.getDeclaredMethod("attachBaseContext", …)` reflection (nor `isAccessible = true`); `TestClampedBaseActivity` now exposes `attachForTest(base: Context) = attachBaseContext(base)` and the scenario invokes it directly on each bare activity instance. The same helper replaces the reflective `attach` invocation in `baseActivityClampsExtremeDpiAndFontScaleBeforeApplyingConfiguration`. All `Configuration` assertions (`densityDpi`, `fontScale`, override `Configuration`, off-step `1.234 -> 1.25`) and the Robolectric `buildActivity(...).setup().pause().stop().destroy()` lifecycle check are unchanged and pass.
 
 Verification: `./gradlew :app:testDebugUnitTest --tests "com.mikubox.mihomo.Round5ThemeWeatherTest" --tests "com.mikubox.mihomo.BackupAndThemeSafetyTest" --console=plain` — `Round5ThemeWeatherTest` 12 tests / 0 failures, `BackupAndThemeSafetyTest` 11 tests / 0 failures. Only `app/src/test/java/com/mikubox/mihomo/Round5ThemeWeatherTest.kt` and this Comments section changed; no production files modified, no push/tag.
+
+## Answer
+
+11 个滑块对话框及配置使用方共用规格。`846c967` 通过测试子类调用真实配置入口，两组定向测试分别为 12/12 和 11/11。 Standards 与 Spec 复核通过，已纳入 [集成验收](../spec.md)。

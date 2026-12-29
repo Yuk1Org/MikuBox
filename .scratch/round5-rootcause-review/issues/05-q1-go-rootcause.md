@@ -1,9 +1,9 @@
 # Ticket 05: Q1 Go bridge/overlay root-cause remediation
 
 Type: bug
-Status: claimed
+Status: resolved
 Spec: `.scratch/round5-rootcause-review/spec.md`
-Report: `/Users/hill/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q1_go_rootcause_tests.md` (9 findings)
+Report: `~/Library/Application Support/orca/agy-sessions/2d45aaa80d60a402478f9cc60fda50cb/brain/08db2000-df20-4986-9662-8b14fec4ac59/scratch/round5/audit_q1_go_rootcause_tests.md` (9 findings)
 
 ## Root cause & required fixes (red → green, no covers/adapters)
 
@@ -144,3 +144,5 @@ go test -race -count=10 -json -modfile=../../app/build/mihomo-patched.mod -overl
 ## Answer
 
 本次四构造函数的命名返回值/闭包所有权、Shadowsocks 回退构造清理、NAT 本地连接所有权三类根因均已修正，独立 RED、GREEN、12 项生产回退实验和冻结源码全套主机验收通过。此结论取代前次关于这些路径已完成的结论；05 保持 `claimed` 待协调者独立复验。改动仅为授权 Go overlay、相关 bridge 回归测试和本票；无 Kotlin、子模块、依赖改动，无推送或标签；本次设备与特权 TProxy 实测边界见上文。
+
+协调者已验收 `e98c867` 的构造失败清理、Shadowsocks 回退分支和 NAT 连接归属。集成版 Go race 十轮通过，特权 TProxy 端到端场景仍缺少实测。 Standards 与 Spec 复核通过，已纳入 [集成验收](../spec.md)。

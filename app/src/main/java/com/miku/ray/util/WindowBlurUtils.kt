@@ -22,6 +22,22 @@ object WindowBlurUtils {
     private const val BLUR_OVERLAY_ID = 2100000000
     const val SYSTEM_BLUR_DIM_AMOUNT = 0.24f
 
+    // Drops a pending pre-show fallback session registered for this same dialog window only;
+    // pending sessions for other windows stay alive so pre-show dialog A survives another
+    // window B's native-blur takeover. Called when a later applyWindowBlur(window) chooses
+    // disabled or native blur, so the stale attach listener cannot activate fallback on show()
+    // and override the later mode.
+    private fun cancelPendingFallbackSession(window: Window) {
+        val dialogDecor = window.decorView
+        val pending = synchronized(sessions) {
+            val session = sessions[dialogDecor] ?: return
+            if (session.everAttached) return
+            sessions.remove(dialogDecor)
+            session
+        }
+        dialogDecor.removeOnAttachStateChangeListener(pending.listener)
+    }
+
     // A WeakHashMap key is only weakly reachable, so no field of this value may strongly
     // reference the dialog decor, its window, or the host decor; otherwise an unshown
     // dialog dropped by the caller keeps its decor and listener alive through the map.
@@ -62,6 +78,7 @@ object WindowBlurUtils {
 
         val isBlurEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_ENABLE_BLUR, false)
         if (!isBlurEnabled) {
+            cancelPendingFallbackSession(window)
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window.attributes?.dimAmount = 0.6f
             return
@@ -73,6 +90,7 @@ object WindowBlurUtils {
                 AppConfig.DEFAULT_BLUR_RADIUS
             ).toFloat()
             if (shouldUseSystemBlur() && tryApplyNativeWindowBlur(window, blurRadius)) {
+                cancelPendingFallbackSession(window)
                 removeFallbackBlurOverlay(window)
                 return
             }

@@ -1078,6 +1078,101 @@ class Round5UiLifecycleTest {
         }
     }
 
+    // A pending pre-show fallback session for THIS window must be dropped when a later
+    // applyWindowBlur(window) chooses blur-disabled, so show() cannot activate the stale fallback.
+    @Test
+    @Config(sdk = [31])
+    fun windowBlurUtilsPreShowSessionDroppedWhenLaterCallDisablesBlur() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+        Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dialog = MaterialAlertDialogBuilder(activity).setTitle("DisableAfterApply").create()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+            assertFalse(dialog.window!!.decorView.isAttachedToWindow)
+
+            MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, false)
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+
+            dialog.show()
+            mainLooper.idle()
+            assertNull(
+                "show() must honor the later blur-disabled mode instead of activating the stale pending session",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(hostDecor.findViewById<View>(overlayId))
+        } finally {
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+            controller.pause().stop().destroy()
+        }
+    }
+
+    // A pending pre-show fallback session for THIS window must be dropped when a later
+    // applyWindowBlur(window) applies native window blur, so show() cannot activate the
+    // stale fallback overlay and clear FLAG_BLUR_BEHIND.
+    @Test
+    @Config(sdk = [31])
+    fun windowBlurUtilsPreShowSessionDroppedWhenLaterCallUsesNativeBlur() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+        Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+            val blurBehindFlag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+
+            val dialog = MaterialAlertDialogBuilder(activity).setTitle("NativeAfterApply").create()
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+            assertFalse(dialog.window!!.decorView.isAttachedToWindow)
+
+            MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, true)
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = true
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+            assertTrue(
+                "Pre-show native apply must set FLAG_BLUR_BEHIND",
+                dialog.window!!.attributes.flags and blurBehindFlag != 0,
+            )
+
+            dialog.show()
+            mainLooper.idle()
+            assertNull(
+                "show() must honor the later native-blur mode instead of activating the stale pending session",
+                hostDecor.findViewById<View>(overlayId),
+            )
+            assertTrue(
+                "show() must keep FLAG_BLUR_BEHIND set by the later native-blur apply",
+                dialog.window!!.attributes.flags and blurBehindFlag != 0,
+            )
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(hostDecor.findViewById<View>(overlayId))
+        } finally {
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+            controller.pause().stop().destroy()
+        }
+    }
+
     private fun ViewGroup.findViewsWithId(id: Int): List<View> {
         val result = mutableListOf<View>()
         fun visit(group: ViewGroup) {

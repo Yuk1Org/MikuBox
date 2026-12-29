@@ -3,6 +3,7 @@ package com.mikubox.mihomo
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.InsetDrawable
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -306,14 +307,45 @@ class ProgrammaticDialogsTest {
     private fun assertOutlinedInputs(dialog: AlertDialog, label: String) {
         val layouts = collectInputLayouts(dialog.window?.decorView)
         assertTrue("$label must wrap inputs in TextInputLayout", layouts.isNotEmpty())
+        val minOutlinedPadding = (16f * dialog.context.resources.displayMetrics.density).toInt()
         layouts.forEach { layout ->
             assertEquals(
                 "$label must use outlined TextInputLayout",
                 TextInputLayout.BOX_BACKGROUND_OUTLINE,
                 layout.boxBackgroundMode,
             )
+            assertTrue(
+                "$label outlined box must have rounded corners, was ${layout.boxCornerRadiusTopStart}",
+                layout.boxCornerRadiusTopStart > 0f,
+            )
+            assertTrue(
+                "$label outlined box must have a visible stroke, was ${layout.boxStrokeWidth}",
+                layout.boxStrokeWidth > 0,
+            )
+            val boxBackground = outlinedBoxBackground(layout)
+            assertNotNull("$label outlined TextInputLayout must create a box background", boxBackground)
+            val edit = layout.editText
+            assertNotNull("$label outlined field must contain an edit text", edit)
+            assertNotNull(
+                "$label must apply the outlined box to the edit text instead of leaving the underline",
+                edit!!.background,
+            )
+            assertFalse(
+                "$label edit text still uses the default underline background ${edit.background?.javaClass?.name}",
+                edit.background is InsetDrawable,
+            )
+            assertTrue(
+                "$label edit text must use outlined Material padding, padStart=${edit.paddingStart}",
+                edit.paddingStart >= minOutlinedPadding,
+            )
         }
         assertTrue("$label must keep an editable field", collectEditTexts(dialog.window?.decorView).isNotEmpty())
+    }
+
+    private fun outlinedBoxBackground(layout: TextInputLayout): Any? {
+        val method = TextInputLayout::class.java.getDeclaredMethod("getBoxBackground")
+        method.isAccessible = true
+        return method.invoke(layout)
     }
 
     private fun assertBlur(activity: FragmentActivity, label: String) {

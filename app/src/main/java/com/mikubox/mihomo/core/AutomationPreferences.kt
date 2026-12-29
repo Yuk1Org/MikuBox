@@ -75,40 +75,40 @@ object AutomationPreferences {
             .setNeutralButton(R.string.mihomo_script_test, null)
             .setNegativeButton(android.R.string.cancel, null)
             .showBlur()
-            fun evaluate(save: Boolean) {
-                val source = editor.text.toString()
-                val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                val neutral = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                positive.isEnabled = false; neutral.isEnabled = false
-                fragment.lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) { runCatching { MihomoCore.evaluateScript(config, source) } }
-                    if (!dialog.isShowing || !fragment.isAdded) return@launch
-                    positive.isEnabled = true; neutral.isEnabled = true
-                    result.fold(onSuccess = { output ->
-                        if (save) {
-                            val before = ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)
-                            val saved = runCatching {
-                                if (saveLibrary != null) saveLibrary(source)
-                                else CoreOverrides.setExtra(ctx, "script.source", source)
-                            }
-                            if (saved.isFailure) {
-                                showScriptOutput(ctx, R.string.mihomo_script_error, saved.exceptionOrNull()?.message.orEmpty())
-                                return@fold
-                            }
-                            if (enableOnSave) {
-                                CoreOverrides.setExtra(ctx, "script.enabled", "true")
-                                fragment.findPreference<SwitchPreferenceCompat>("script.enabled")?.isChecked = true
-                            }
-                            if (before != ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)) com.mikubox.mihomo.service.VpnController.restart(ctx)
-                            dialog.dismiss()
-                        } else showScriptOutput(ctx, R.string.mihomo_script_result, output.toString(2).take(16000))
-                    }, onFailure = { error ->
-                        showScriptOutput(ctx, R.string.mihomo_script_error, error.message.orEmpty())
-                    })
-                }
+        fun evaluate(save: Boolean) {
+            val source = editor.text.toString()
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val neutral = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            positive.isEnabled = false; neutral.isEnabled = false
+            fragment.lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { MihomoCore.evaluateScript(config, source) } }
+                if (!dialog.isShowing || !fragment.isAdded) return@launch
+                positive.isEnabled = true; neutral.isEnabled = true
+                result.fold(onSuccess = { output ->
+                    if (save) {
+                        val before = ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)
+                        val saved = runCatching {
+                            if (saveLibrary != null) saveLibrary(source)
+                            else CoreOverrides.setExtra(ctx, "script.source", source)
+                        }
+                        if (saved.isFailure) {
+                            showScriptOutput(ctx, R.string.mihomo_script_error, saved.exceptionOrNull()?.message.orEmpty())
+                            return@fold
+                        }
+                        if (enableOnSave) {
+                            CoreOverrides.setExtra(ctx, "script.enabled", "true")
+                            fragment.findPreference<SwitchPreferenceCompat>("script.enabled")?.isChecked = true
+                        }
+                        if (before != ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)) com.mikubox.mihomo.service.VpnController.restart(ctx)
+                        dialog.dismiss()
+                    } else showScriptOutput(ctx, R.string.mihomo_script_result, output.toString(2).take(16000))
+                }, onFailure = { error ->
+                    showScriptOutput(ctx, R.string.mihomo_script_error, error.message.orEmpty())
+                })
             }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { evaluate(true) }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { evaluate(false) }
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { evaluate(true) }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { evaluate(false) }
     }
     private fun showLibrary(fragment: PreferenceFragmentCompat) {
         val ctx = fragment.requireContext()
@@ -158,18 +158,18 @@ object AutomationPreferences {
         val dialog = MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script_name).setView(box)
             .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null)
             .showBlur()
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val name = input.text.toString().trim()
-                if (name.isBlank() || ScriptLibrary.read(ctx).scripts.any { it.id != script?.id && it.name == name }) {
-                    box.error = ctx.getString(R.string.mihomo_script_name_invalid)
-                } else if (script != null) {
-                    ScriptLibrary.save(ctx, script.id, name, script.source)
-                    dialog.dismiss(); showLibrary(fragment)
-                } else {
-                    dialog.dismiss()
-                    editScript(fragment, initialSource = "", saveLibrary = { source -> ScriptLibrary.save(ctx, null, name, source) })
-                }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isBlank() || ScriptLibrary.read(ctx).scripts.any { it.id != script?.id && it.name == name }) {
+                box.error = ctx.getString(R.string.mihomo_script_name_invalid)
+            } else if (script != null) {
+                ScriptLibrary.save(ctx, script.id, name, script.source)
+                dialog.dismiss(); showLibrary(fragment)
+            } else {
+                dialog.dismiss()
+                editScript(fragment, initialSource = "", saveLibrary = { source -> ScriptLibrary.save(ctx, null, name, source) })
             }
+        }
     }
 
     private fun showBindings(fragment: PreferenceFragmentCompat) {

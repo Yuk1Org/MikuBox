@@ -202,12 +202,7 @@ class UiFeedbackShadowMmkv {
 class TestAngApplication : AngApplication() {
     override fun onCreate() {
         // Skip native MMKV initialization in Robolectric; UiFeedbackShadowMmkv backs MmkvManager calls.
-        runCatching {
-            androidx.work.WorkManager.initialize(
-                this,
-                androidx.work.Configuration.Builder().build(),
-            )
-        }
+        initializeWorkManagerForTests(this)
     }
 }
 

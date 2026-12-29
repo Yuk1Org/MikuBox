@@ -218,6 +218,15 @@ class Round5CoreServicesTest {
         instrumentedPackages = ["com.mikubox.mihomo.test.round5_process_identity"],
     )
     fun p01AndP06_workManagerUsesMainProcessAndMikuAppSkipsMainInitInProbeProcesses() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        try {
+            p01AndP06Body()
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        }
+    }
+
+    private fun p01AndP06Body() {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         // Process identity must not depend on the ActivityManager process list:
         // an empty list is exactly the fail-open path the old detector had.
@@ -227,6 +236,7 @@ class Round5CoreServicesTest {
         MmkvManager.encodeSettings(AppConfig.PREF_UI_MODE_NIGHT, "2")
         fun boot(processName: String): MikuApp {
             ShadowApplication.setProcessName(processName)
+            preloadRobolectricSqlite()
             return (android.app.Instrumentation.newApplication(MikuApp::class.java, context) as MikuApp).also { app ->
                 app.onCreate()
             }
@@ -282,6 +292,7 @@ class Round5CoreServicesTest {
         val wmConfig = runCatching { WorkManager.getInstance(context).configuration }.getOrNull()
         assertNotNull("WorkManager configuration must be readable after main init", wmConfig)
         assertNull("WorkManager defaultProcessName must not target nonexistent :bg process", wmConfig?.defaultProcessName)
+        awaitWorkManagerStartup(context)
     }
 
     @Test

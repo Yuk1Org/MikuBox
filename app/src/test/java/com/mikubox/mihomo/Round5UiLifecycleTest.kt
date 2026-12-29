@@ -1082,6 +1082,56 @@ class Round5UiLifecycleTest {
     // applyWindowBlur(window) chooses blur-disabled, so show() cannot activate the stale fallback.
     @Test
     @Config(sdk = [31])
+    fun windowBlurUtilsCancellationDuringAttachSkipsQueuedFallback() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView
+            val dialog = MaterialAlertDialogBuilder(activity).setTitle("CancelDuringAttach").create()
+            val window = requireNotNull(dialog.window)
+            val mainLooper = shadowOf(Looper.getMainLooper())
+            var attachCount = 0
+            window.decorView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    attachCount++
+                    MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, false)
+                    WindowBlurUtils.applyWindowBlur(window)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
+
+            data class State(val overlay: Boolean, val dim: Boolean, val blur: Boolean)
+            fun snapshot(): State {
+                val flags = window.attributes.flags
+                return State(
+                    overlay = hostDecor.findViewById<View>(2100000000) != null,
+                    dim = flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0,
+                    blur = flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0,
+                )
+            }
+
+            WindowBlurUtils.applyWindowBlur(window)
+            dialog.show()
+            mainLooper.idle()
+            val shown = snapshot()
+            dialog.dismiss()
+            mainLooper.idle()
+            val dismissed = snapshot()
+
+            assertEquals(1, attachCount)
+            val disabled = State(overlay = false, dim = true, blur = false)
+            assertEquals("show then dismiss", listOf(disabled, disabled), listOf(shown, dismissed))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [31])
     fun windowBlurUtilsPreShowSessionDroppedWhenLaterCallDisablesBlur() {
         MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
         MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)

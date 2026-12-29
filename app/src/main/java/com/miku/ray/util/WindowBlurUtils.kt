@@ -117,10 +117,12 @@ object WindowBlurUtils {
             lateinit var session: BlurSession
             val listener = object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
-                    // The fallback overlay is added only here, once the dialog window is
-                    // actually attached, so an unshown or prematurely dismissed dialog never
-                    // leaves a stranded overlay on the host decor.
-                    session.everAttached = true
+                    // An earlier listener can cancel or replace this session while View
+                    // is dispatching the same snapshot of attach listeners.
+                    synchronized(sessions) {
+                        if (sessions[v] !== session) return
+                        session.everAttached = true
+                    }
                     activateSession(session)
                 }
 

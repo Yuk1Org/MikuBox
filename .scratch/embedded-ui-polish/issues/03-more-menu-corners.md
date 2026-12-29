@@ -1,7 +1,7 @@
 # Ticket 03: Retarget More Menu Grouped Card Corners Dynamically
 
 Type: task
-Status: ready-for-agent
+Status: resolved
 Spec: `.scratch/embedded-ui-polish/spec.md`
 Wave: 1
 
@@ -28,3 +28,10 @@ Files owned:
 2. Expanded quick-actions group assigns `Top` to header (or first visible row), `Middle` to inner visible rows, and `Bottom` to last visible row — even when trailing/leading rows (`real_ping_all`, etc.) are `GONE`.
 3. Expanded management group with traffic/test/country/scroll/pin rows hidden resolves exact `Top` / `Middle` / `Bottom` (or `Single` when only header remains) with no adjacent unclosed groups or square outer corners.
 4. Toggling expand/collapse updates corners dynamically without changing click handlers or visibility rules.
+
+## Comments
+
+- Collapsed `quick_actions_header` and `management_header` now default to `ShapeAppearance.App.CardView.Single`; `real_ping_all` defaults to `Bottom`.
+- `MoreMenuBottomSheet` retargets visible `MaterialCardView` rows in the quick-actions, management, and order groups on initial setup, visibility filtering, and every `ExpandableView` expansion update. One visible row uses `Single`; two or more use `Top` / `Middle` / `Bottom` from the repo card styles.
+- Red: `./gradlew :app:testDebugUnitTest --tests 'com.mikubox.mihomo.MoreMenuBottomSheetCornersTest' --no-daemon --console=plain` failed 5/5 with `quick_actions_header topLeft expected:<28.0> but was:<4.0>`.
+- Green: the same command passed 5/5 (`tests=5 failures=0 errors=0`). `git diff --check` was clean. Click listeners and existing hide/show rules stayed intact.

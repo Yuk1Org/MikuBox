@@ -203,7 +203,7 @@
                             app:cardElevation="0dp"
                             app:cardPreventCornerOverlap="false"
                             app:contentPadding="0dp"
-                            app:shapeAppearanceOverlay="@style/ShapeAppearance.App.CardView.Middle"
+                            app:shapeAppearanceOverlay="@style/ShapeAppearance.App.CardView.Single"
                             app:strokeWidth="0dp">
 
                             <LinearLayout
@@ -984,7 +984,7 @@
                                 app:cardElevation="0dp"
                                 app:cardPreventCornerOverlap="false"
                                 app:contentPadding="0dp"
-                                app:shapeAppearanceOverlay="@style/ShapeAppearance.App.CardView.Middle"
+                                app:shapeAppearanceOverlay="@style/ShapeAppearance.App.CardView.Bottom"
                                 app:strokeWidth="0dp">
 
                                 <LinearLayout
@@ -1108,7 +1108,7 @@
                             app:cardElevation="0dp"
                             app:cardPreventCornerOverlap="false"
                             app:contentPadding="0dp"
-                            app:shapeAppearanceOverlay="@style/ShapeAppearance.App.CardView.Middle"
+                            app:shapeAppearanceOverlay="@style/ShapeAppearance.App.CardView.Single"
                             app:strokeWidth="0dp">
 
                             <LinearLayout

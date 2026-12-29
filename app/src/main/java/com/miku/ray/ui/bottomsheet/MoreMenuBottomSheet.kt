@@ -7,8 +7,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckedTextView
 import android.widget.TextView
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.shape.ShapeAppearanceModel
 import com.miku.ray.AppConfig
 import com.miku.ray.R
+import com.miku.ray.expandable.layout.ExpandableView
 import com.miku.ray.handler.MmkvManager
 
 class MoreMenuBottomSheet : BaseBottomSheetFragment() {
@@ -158,6 +161,84 @@ class MoreMenuBottomSheet : BaseBottomSheetFragment() {
         ).forEach { id ->
             view.findViewById<View>(id)?.setOnClickListener(clickListener)
         }
+
+        bindGroupedCardCornerUpdates(view)
+        retargetGroupedCardCorners(view)
+    }
+
+    private fun bindGroupedCardCornerUpdates(view: View) {
+        listOf(R.id.quick_actions_content, R.id.management_content).forEach { contentId ->
+            view.findViewById<ExpandableView>(contentId)?.setOnExpansionUpdateListener { _, _ ->
+                retargetGroupedCardCorners(view)
+            }
+        }
+    }
+
+    private fun retargetGroupedCardCorners(view: View) {
+        retargetExpandableGroup(
+            view,
+            headerId = R.id.quick_actions_header,
+            contentId = R.id.quick_actions_content,
+            rowIds = QUICK_ACTION_ROW_IDS,
+        )
+        retargetExpandableGroup(
+            view,
+            headerId = R.id.management_header,
+            contentId = R.id.management_content,
+            rowIds = MANAGEMENT_ROW_IDS,
+        )
+        applyGroupedCardCorners(
+            visibleCards(view, ORDER_ROW_IDS),
+        )
+    }
+
+    private fun retargetExpandableGroup(
+        view: View,
+        headerId: Int,
+        contentId: Int,
+        rowIds: IntArray,
+    ) {
+        val visibleRows = mutableListOf<MaterialCardView>()
+        view.findViewById<MaterialCardView>(headerId)
+            ?.takeIf { it.visibility == View.VISIBLE }
+            ?.let(visibleRows::add)
+
+        val content = view.findViewById<View>(contentId)
+        if (content?.visibility == View.VISIBLE) {
+            visibleRows.addAll(visibleCards(view, rowIds))
+        }
+        applyGroupedCardCorners(visibleRows)
+    }
+
+    private fun visibleCards(view: View, rowIds: IntArray): List<MaterialCardView> {
+        val cards = mutableListOf<MaterialCardView>()
+        for (id in rowIds) {
+            val card = view.findViewById<MaterialCardView>(id) ?: continue
+            if (card.visibility == View.VISIBLE) {
+                cards.add(card)
+            }
+        }
+        return cards
+    }
+
+    private fun applyGroupedCardCorners(rows: List<MaterialCardView>) {
+        if (rows.isEmpty()) return
+        if (rows.size == 1) {
+            rows[0].shapeAppearanceModel = cardShape(rows[0], R.style.ShapeAppearance_App_CardView_Single)
+            return
+        }
+        rows.forEachIndexed { index, card ->
+            val styleRes = when (index) {
+                0 -> R.style.ShapeAppearance_App_CardView_Top
+                rows.lastIndex -> R.style.ShapeAppearance_App_CardView_Bottom
+                else -> R.style.ShapeAppearance_App_CardView_Middle
+            }
+            card.shapeAppearanceModel = cardShape(card, styleRes)
+        }
+    }
+
+    private fun cardShape(card: MaterialCardView, styleRes: Int): ShapeAppearanceModel {
+        return ShapeAppearanceModel.builder(card.context, styleRes, 0).build()
     }
 
     override fun onDetach() {
@@ -173,6 +254,33 @@ class MoreMenuBottomSheet : BaseBottomSheetFragment() {
         const val ORDER_BY_DELAY = 2
 
         private const val ARG_SUBSCRIPTION_ID = "subscriptionId"
+
+        private val QUICK_ACTION_ROW_IDS = intArrayOf(
+            R.id.action_scroll_to_selected,
+            R.id.action_pin_selected,
+            R.id.service_restart,
+            R.id.sub_update,
+            R.id.country_code_all,
+            R.id.tcping_all,
+            R.id.real_ping_all,
+        )
+
+        private val MANAGEMENT_ROW_IDS = intArrayOf(
+            R.id.export_all,
+            R.id.export_group_file,
+            R.id.reset_traffic,
+            R.id.clear_test_results,
+            R.id.clear_country_codes,
+            R.id.del_duplicate_config,
+            R.id.del_invalid_config,
+            R.id.del_all_config,
+        )
+
+        private val ORDER_ROW_IDS = intArrayOf(
+            R.id.card_order_origin,
+            R.id.card_order_by_name,
+            R.id.card_order_by_delay,
+        )
 
         fun newInstance(subscriptionId: String): MoreMenuBottomSheet {
             return MoreMenuBottomSheet().apply {

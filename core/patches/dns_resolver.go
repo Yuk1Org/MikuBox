@@ -37,6 +37,15 @@ type result struct {
 	Error error
 }
 
+// exchangeResult is the singleflight value for exchangeWithoutCache. The retry
+// budget is carried alongside the message so a canceled/shutdown fetch never
+// needs to fabricate a nil placeholder message.
+type exchangeResult struct {
+	msg       *D.Msg
+	err       error
+	retryable bool
+}
+
 type Resolver struct {
 	ipv6                  bool
 	ipv6Timeout           time.Duration
@@ -45,7 +54,7 @@ type Resolver struct {
 	fallbackDomainFilters []C.DomainMatcher
 	fallbackIPFilters     []C.IpMatcher
 	fallbackLazyQuery     bool
-	group                 singleflight.Group[*D.Msg]
+	group                 singleflight.Group[exchangeResult]
 	cache                 dnsCache
 	policy                []dnsPolicy
 	defaultResolver       *Resolver
@@ -253,7 +262,9 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 	}
 	continueFetch := false
 	defer func() {
-		if (continueFetch || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) && !r.isShutdown() {
+		// Only a caller cancellation needs a detached continuation. A terminal
+		// upstream cancellation is already classified by exchangeWithoutCache.
+		if (continueFetch || (ctx.Err() != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)))) && !r.isShutdown() {
 			r.spawnBG(func() {
 				bgCtx, cancel := context.WithTimeout(r.baseContext(), resolver.DefaultDNSTimeout)
 				defer cancel()
@@ -297,44 +308,55 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 
 	retryNum := 0
 	retryMax := 3
-	fn := func() (result *D.Msg, err error) {
+	fn := func() (result exchangeResult, fnErr error) {
 		if r.isShutdown() {
-			return nil, context.Canceled
+			return exchangeResult{err: context.Canceled}, nil
 		}
 		ctx, cancel := context.WithTimeout(baseCtx, resolver.DefaultDNSTimeout) // reset timeout in singleflight, bound to resolver lifetime
 		defer cancel()
 		cache := false
 
 		defer func() {
-			if err != nil {
-				result = &D.Msg{}
-				result.Opcode = retryNum
+			if fnErr != nil {
+				result.err = fnErr
+			}
+			if result.err != nil {
+				// A resolver shutdown/cancel is not a retryable upstream
+				// failure and must never surface a placeholder message.
+				if r.isShutdown() || baseCtx.Err() != nil {
+					result.msg = nil
+					result.retryable = false
+					return
+				}
+				result.retryable = !errors.Is(result.err, context.Canceled) && retryNum < retryMax
 				retryNum++
+				result.msg = nil
 				return
 			}
 
 			if cache {
-				putMsgToCache(r.cache, q, result)
+				putMsgToCache(r.cache, q, result.msg)
 			}
 		}()
 
 		isIPReq := isIPRequest(q)
 		if isIPReq {
 			cache = true
-			return r.ipExchange(ctx, m)
+			result.msg, result.err = r.ipExchange(ctx, m)
+			return
 		}
 
 		if matched := r.matchPolicy(m); len(matched) != 0 {
-			result, cache, err = batchExchange(ctx, matched, m)
+			result.msg, cache, result.err = batchExchange(ctx, matched, m)
 			return
 		}
-		result, cache, err = batchExchange(ctx, r.main, m)
+		result.msg, cache, result.err = batchExchange(ctx, r.main, m)
 		return
 	}
 
 	ch := r.group.DoChan(q.String(), fn)
 
-	var result singleflight.Result[*D.Msg]
+	var result singleflight.Result[exchangeResult]
 
 	select {
 	case result = <-ch:
@@ -348,8 +370,11 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 			go func() { // start a retrying monitor in background, retaining the caller's bgWG token until ch completes
 				defer r.bgWG.Done()
 				result := <-ch
-				ret, err, shared := result.Val, result.Err, result.Shared
-				if err != nil && !shared && !r.isShutdown() && ret != nil && ret.Opcode < retryMax { // retry
+				val, err, shared := result.Val, result.Err, result.Shared
+				if err != nil && val.err == nil {
+					val.err = err
+				}
+				if val.retryable && !shared && !r.isShutdown() { // retry
 					r.spawnBG(func() { <-r.group.DoChan(q.String(), fn) })
 				}
 			}()
@@ -357,16 +382,21 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 		}
 	}
 
-	ret, err, shared := result.Val, result.Err, result.Shared
-	if err != nil && !shared && !r.isShutdown() && ret != nil && ret.Opcode < retryMax { // retry
+	val, err, shared := result.Val, result.Err, result.Shared
+	if err != nil && val.err == nil {
+		val.err = err
+	}
+	if val.retryable && !shared && !r.isShutdown() { // retry
 		r.spawnBG(func() { <-r.group.DoChan(q.String(), fn) })
 	}
 
-	if err == nil {
-		msg = ret
+	if val.err == nil {
+		msg = val.msg
 		if shared {
 			msg = msg.Copy()
 		}
+	} else {
+		err = val.err
 	}
 
 	return

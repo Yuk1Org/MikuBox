@@ -238,6 +238,25 @@ val prepareMihomoOverlay by tasks.registering {
             mihomoSourceDir.resolve("component/nat/table.go") to rootProject.file("core/patches/nat_table.go"),
             mihomoSourceDir.resolve("log/log.go") to rootProject.file("core/patches/log.go"),
             mihomoSourceDir.resolve("common/queue/queue.go") to rootProject.file("core/patches/queue.go"),
+            mihomoSourceDir.resolve("tunnel/connection.go") to rootProject.file("core/patches/connection.go"),
+            mihomoSourceDir.resolve("listener/tunnel/tcp.go") to rootProject.file("core/patches/tunnel_tcp.go"),
+            mihomoSourceDir.resolve("listener/tunnel/udp.go") to rootProject.file("core/patches/tunnel_udp.go"),
+            mihomoSourceDir.resolve("listener/tproxy/tproxy.go") to rootProject.file("core/patches/tproxy.go"),
+            mihomoSourceDir.resolve("listener/tproxy/udp.go") to rootProject.file("core/patches/tproxy_udp.go"),
+            mihomoSourceDir.resolve("listener/shadowsocks/tcp.go") to rootProject.file("core/patches/shadowsocks_tcp.go"),
+            mihomoSourceDir.resolve("listener/shadowsocks/udp.go") to rootProject.file("core/patches/shadowsocks_udp.go"),
+            mihomoSourceDir.resolve("listener/sudoku/server.go") to rootProject.file("core/patches/sudoku_server.go"),
+            mihomoSourceDir.resolve("listener/snell/server.go") to rootProject.file("core/patches/snell_server.go"),
+            mihomoSourceDir.resolve("listener/sing_vless/server.go") to rootProject.file("core/patches/sing_vless_server.go"),
+            mihomoSourceDir.resolve("listener/sing_vmess/server.go") to rootProject.file("core/patches/sing_vmess_server.go"),
+            mihomoSourceDir.resolve("listener/sing_shadowsocks/server.go") to rootProject.file("core/patches/sing_shadowsocks_server.go"),
+            mihomoSourceDir.resolve("listener/sing_hysteria2/server.go") to rootProject.file("core/patches/sing_hysteria2_server.go"),
+            mihomoSourceDir.resolve("listener/anytls/server.go") to rootProject.file("core/patches/anytls_server.go"),
+            mihomoSourceDir.resolve("listener/trojan/server.go") to rootProject.file("core/patches/trojan_server.go"),
+            mihomoSourceDir.resolve("listener/tuic/server.go") to rootProject.file("core/patches/tuic_server.go"),
+            mihomoSourceDir.resolve("listener/trusttunnel/server.go") to rootProject.file("core/patches/trusttunnel_server.go"),
+            mihomoSourceDir.resolve("listener/shadowquic/server.go") to rootProject.file("core/patches/shadowquic_server.go"),
+            mihomoSourceDir.resolve("listener/hysteria2_realm/server.go") to rootProject.file("core/patches/hysteria2_realm_server.go"),
         )
         overlay.writeText("{\"Replace\":{" + replacements.entries.joinToString(",") {
             "\"${jsonPath(it.key)}\":\"${jsonPath(it.value)}\""
@@ -252,7 +271,7 @@ val testMihomoBridge by tasks.registering {
     doLast {
         exec {
             workingDir = mihomoBridgeDir
-            commandLine("go", "test", "-modfile=${mihomoPatchedMod.get().asFile.absolutePath}",
+            commandLine("go", "test", "-race", "-modfile=${mihomoPatchedMod.get().asFile.absolutePath}",
                 "-overlay=${mihomoOverlay.get().asFile.absolutePath}", "-tags", "with_gvisor cmfa", "./...")
         }
     }

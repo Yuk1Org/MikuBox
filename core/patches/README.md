@@ -48,9 +48,10 @@ the underlying endpoint receives a real nil dispatcher.
 - `dns_resolver.go` (`dns/resolver.go`): binds background singleflight fetches,
   stale-cache refreshes, retries, and async AAAA lookups to a per-resolver
   context and exposes `Shutdown()` so `shutdownCore()` cancels and drains them
-  before clearing resolver globals. Retry checks guard `!r.isShutdown() && ret != nil`
-  before reading `ret.Opcode` so shutdown racing singleflight entry cannot panic
-  the caller or monitor goroutine.
+  before clearing resolver globals. The singleflight value carries an explicit
+  retryable flag alongside the message, so a shutdown/canceled fetch never
+  fabricates a nil `*D.Msg` placeholder and retry decisions never read
+  `Msg.Opcode`. Upstream errors are still retried up to `retryMax`.
 - `doh.go` (`dns/doh.go`) and `doq.go` (`dns/doq.go`): avoid blocking
   `ResetConnection()` behind an in-flight H3/TLS probe (`clientMu`), active
   HTTP/3 requests (`http3Transport.mu` via `closeClient`), or a DoQ handshake
@@ -69,6 +70,30 @@ the underlying endpoint receives a real nil dispatcher.
   (`listener/redir/tcp.go`): make `closed` an `atomic.Bool` to eliminate the
   data race between `Close()` and the accept/read goroutine, and close the bound
   TCP listener on post-`Listen` error paths in `mixed`, `http`, and `socks` TCP.
+- `tunnel_tcp.go` (`listener/tunnel/tcp.go`), `tunnel_udp.go`
+  (`listener/tunnel/udp.go`), `tproxy.go` (`listener/tproxy/tproxy.go`),
+  `tproxy_udp.go` (`listener/tproxy/udp.go`), `shadowsocks_tcp.go`
+  (`listener/shadowsocks/tcp.go`), `shadowsocks_udp.go`
+  (`listener/shadowsocks/udp.go`), `sudoku_server.go`
+  (`listener/sudoku/server.go`), `snell_server.go` (`listener/snell/server.go`),
+  `sing_vless_server.go` (`listener/sing_vless/server.go`),
+  `sing_vmess_server.go` (`listener/sing_vmess/server.go`),
+  `sing_shadowsocks_server.go` (`listener/sing_shadowsocks/server.go`),
+  `sing_hysteria2_server.go` (`listener/sing_hysteria2/server.go`),
+  `anytls_server.go` (`listener/anytls/server.go`), `trojan_server.go`
+  (`listener/trojan/server.go`), `tuic_server.go` (`listener/tuic/server.go`),
+  `trusttunnel_server.go` (`listener/trusttunnel/server.go`),
+  `shadowquic_server.go` (`listener/shadowquic/server.go`), and
+  `hysteria2_realm_server.go` (`listener/hysteria2_realm/server.go`): complete
+  the same `closed` atomic.Bool conversion across every remaining compiled
+  inbound listener, and close already-bound sockets on post-`Listen` constructor
+  errors in the loops (`tunnel`, `tproxy`, `sing_*`, `anytls`, `trojan`, `tuic`,
+  `shadowquic`, `hysteria2_realm`). `sing_hysteria2` awaits `service.Start` so a
+  bound UDP listener cannot race with `Close()` before the QUIC listener exists.
 - `nat_table.go` (`component/nat/table.go`): adds `CompareAndDelete(key, sender)`
-  using `xsync.Map.Compute` so stale UDP dial error/cancel paths in `tunnel.go`
-  never evict a newer session's NAT entry for the same `key`.
+  using `xsync.Map.Compute` so stale UDP session teardowns never evict a newer
+  session's NAT entry for the same `key`.
+- `connection.go` (`tunnel/connection.go`): `handleUDPToLocal`'s deferred
+  teardown uses `natTable.CompareAndDelete(key, sender)` instead of unconditional
+  `Delete(key)`, so a suspended old session's success-path teardown cannot evict
+  the NAT entry installed by a newer session after resume.

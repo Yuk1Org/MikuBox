@@ -33,42 +33,35 @@ func TestRound5DNSResolverShutdownNoNilRetPanic(t *testing.T) {
 		t.Skip("requires -overlay/-modfile for patched dns/resolver.go")
 	}
 
-	makeResolver := func() (*dns.Resolver, string) {
-		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := pc.LocalAddr().String()
-		_ = pc.Close()
-		rs := dns.NewResolver(dns.Config{
-			Main: []dns.NameServer{{Net: "udp", Addr: addr}},
-		})
-		return rs.Resolver, addr
-	}
-
 	t.Run("caller_path", func(t *testing.T) {
-		for i := 0; i < 400; i++ {
-			r, _ := makeResolver()
-			q := new(mdns.Msg)
-			q.SetQuestion(fmt.Sprintf("r5-caller-%d.example.", i), mdns.TypeA)
+		client := newBlockingDNSClient()
+		r := dns.NewResolverFromClient(client)
+		q := new(mdns.Msg)
+		q.SetQuestion("r5-caller-blocked.example.", mdns.TypeA)
 
-			start := make(chan struct{})
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				<-start
-				_, _ = r.ExchangeContext(context.Background(), q)
-			}()
-			go func() {
-				defer wg.Done()
-				<-start
-				runtime.Gosched()
-				r.Shutdown()
-			}()
-			close(start)
-			wg.Wait()
-			r.Shutdown()
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := r.ExchangeContext(context.Background(), q)
+			errCh <- err
+		}()
+		select {
+		case <-client.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("singleflight upstream exchange never started")
+		}
+		// Shutdown sets the resolver flag while the upstream exchange is still
+		// blocked; releasing it forces the singleflight function to complete
+		// after shutdown was observed.
+		r.Shutdown()
+		close(client.release)
+
+		select {
+		case err := <-errCh:
+			if err == nil {
+				t.Fatal("expected ExchangeContext error after shutdown")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("ExchangeContext did not return after shutdown")
 		}
 	})
 
@@ -76,29 +69,28 @@ func TestRound5DNSResolverShutdownNoNilRetPanic(t *testing.T) {
 		if os.Getenv("ROUND5_MONITOR_HELPER") != "1" {
 			t.Skip("invoked in subprocess by monitor_goroutine_path")
 		}
-		for i := 0; i < 500; i++ {
-			r, _ := makeResolver()
+		// Deterministically drive the canceled-context monitor goroutine: the
+		// caller uses an already-canceled context so ExchangeContext hands off
+		// to the monitor goroutine, then the singleflight function starts after
+		// Shutdown has set the flag and returns a shutdown/canceled result with
+		// no message. Unpatched code panics reading result.Val.Opcode here.
+		prev := runtime.GOMAXPROCS(1)
+		defer runtime.GOMAXPROCS(prev)
+		for i := 0; i < 50; i++ {
+			client := newBlockingDNSClient()
+			r := dns.NewResolverFromClient(client)
 			q := new(mdns.Msg)
 			q.SetQuestion(fmt.Sprintf("r5-mon-%d.example.", i), mdns.TypeA)
-
 			ctx, cancel := context.WithCancel(context.Background())
-			start := make(chan struct{})
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				<-start
-				cancel()
-				_, _ = r.ExchangeContext(ctx, q)
-			}()
-			go func() {
-				defer wg.Done()
-				<-start
-				r.Shutdown()
-			}()
-			close(start)
-			wg.Wait()
 			cancel()
+			done := make(chan struct{})
+			go func() {
+				_, _ = r.ExchangeContext(ctx, q)
+				close(done)
+			}()
+			<-done
+			r.Shutdown()
+			close(client.release)
 			r.Shutdown()
 		}
 	})
@@ -285,18 +277,21 @@ func TestRound5ScriptNativeEntrypointsBounded(t *testing.T) {
 func TestRound5ScriptErrorTruncationAndPlainObjectCheck(t *testing.T) {
 	maxAllowed := maxRejectionErrorBytes + len("override script: ") + len("... (truncated)")
 
-	// M-05: thrown Error, native TypeError, compile error, and result error must all be truncated.
+	// M-05: thrown Error, compile-stage error, and result error must all be truncated
+	// when produced through the public evaluateScript entrypoint.
+	longIdent := strings.Repeat("c", 10000)
 	errCases := []struct {
-		name   string
-		script string
+		name      string
+		script    string
+		wantTrunc bool
 	}{
-		{"thrown_8M_error", `function main() { throw new Error('x'.repeat(8 * 1024 * 1024)); }`},
-		{"typed_array_from_1M_string", `function main() { Float64Array.from('1'.repeat(1024 * 1024)); return {}; }`},
-		{"result_toJSON_huge_error", `function main() { return { toJSON() { throw new Error('z'.repeat(100000)); } }; }`},
-	}
-	// Also verify scriptError truncates oversized compile-stage errors directly.
-	if got := scriptError("override script", errors.New(strings.Repeat("c", 10000))).Error(); len(got) > maxAllowed || !strings.Contains(got, "... (truncated)") {
-		t.Fatalf("scriptError did not truncate compile-stage error: len=%d", len(got))
+		{"compile_dup_let", "function main(){ let " + longIdent + "=1; let " + longIdent + "=2; return {}; }", true},
+		{"thrown_8M_error", `function main() { throw new Error('x'.repeat(8 * 1024 * 1024)); }`, true},
+		{"result_toJSON_huge_error", `function main() { return { toJSON() { throw new Error('z'.repeat(100000)); } }; }`, true},
+		// Float64Array.from on a primitive string falls through to the native
+		// builtin, which throws a TypeError embedding the huge string; that
+		// native error path must also be truncated.
+		{"typed_array_from_1M_string", `function main() { Float64Array.from('1'.repeat(1024 * 1024)); return {}; }`, true},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,8 +302,11 @@ func TestRound5ScriptErrorTruncationAndPlainObjectCheck(t *testing.T) {
 			if len(err.Error()) > maxAllowed {
 				t.Fatalf("%s error not truncated: len=%d > max=%d", tc.name, len(err.Error()), maxAllowed)
 			}
-			if !strings.Contains(err.Error(), "... (truncated)") {
+			if tc.wantTrunc && !strings.Contains(err.Error(), "... (truncated)") {
 				t.Fatalf("%s error missing truncation marker: %q", tc.name, err.Error()[:min(len(err.Error()), 120)])
+			}
+			if !tc.wantTrunc && strings.Contains(err.Error(), "... (truncated)") {
+				t.Fatalf("%s unexpectedly produced a truncated error: %v", tc.name, err)
 			}
 		})
 	}
@@ -455,15 +453,14 @@ func TestRound5ScriptESSpecAndSparseJoin(t *testing.T) {
 		t.Fatalf("Set TypedArray conversion mismatch: s1=%#v s2=%#v s3=%#v", s1, s2, s3)
 	}
 
-	// Sparse new Array(16777216).join('') must reject immediately rather than stalling.
-	started := time.Now()
+	// Sparse new Array(16777216).join('') must be rejected by the array join
+	// length guard itself, not by the script timeout or a wall-clock budget.
 	_, err = evaluateScript(map[string]any{}, `function main() { return { j: new Array(16777216).join('') }; }`, 2*time.Second)
-	elapsed := time.Since(started)
 	if err == nil {
 		t.Fatal("expected new Array(16777216).join('') to be rejected")
 	}
-	if strings.Contains(err.Error(), "timed out") || elapsed > 200*time.Millisecond {
-		t.Fatalf("sparse 16M join stalled instead of fast-rejecting: elapsed=%v err=%v", elapsed, err)
+	if !strings.Contains(err.Error(), "script array join exceeds limit") || strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("sparse 16M join not rejected by join length guard: %v", err)
 	}
 
 	// Oversized iterable passed to TypedArray constructor must be capped.
@@ -552,44 +549,103 @@ func TestRound5MixedAndSiblingListenersRaceAndSocketCleanup(t *testing.T) {
 		})
 	}
 
-	raceClose := func(t *testing.T, create func() (interface{ Close() error }, error)) {
-		t.Helper()
-		for iter := 0; iter < 15; iter++ {
-			ln, err := create()
-			if err != nil {
-				t.Fatalf("create failed: %v", err)
-			}
-			runtime.Gosched()
-			var wg sync.WaitGroup
-			start := make(chan struct{})
-			for g := 0; g < 8; g++ {
+	// Race Close() against real dial/send traffic on every compiled inbound
+	// listener. Under -race, a plain bool closed flag read by the accept/read
+	// goroutine races the Close write and fails the test; the bound port must
+	// also be rebindable after close.
+	raceCases := []struct {
+		name    string
+		network string
+		create  func() (interface {
+			Close() error
+			Address() string
+		}, error)
+	}{
+		{"mixed", "tcp", func() (interface {
+			Close() error
+			Address() string
+		}, error) {
+			return mixed.New("127.0.0.1:0", tunnel.Tunnel)
+		}},
+		{"http", "tcp", func() (interface {
+			Close() error
+			Address() string
+		}, error) {
+			return lhttp.New("127.0.0.1:0", tunnel.Tunnel)
+		}},
+		{"socks_tcp", "tcp", func() (interface {
+			Close() error
+			Address() string
+		}, error) {
+			return socks.New("127.0.0.1:0", tunnel.Tunnel)
+		}},
+		{"socks_udp", "udp", func() (interface {
+			Close() error
+			Address() string
+		}, error) {
+			return socks.NewUDP("127.0.0.1:0", tunnel.Tunnel)
+		}},
+		{"redir_tcp", "tcp", func() (interface {
+			Close() error
+			Address() string
+		}, error) {
+			return redir.New("127.0.0.1:0", tunnel.Tunnel)
+		}},
+	}
+	for _, tc := range raceCases {
+		t.Run("race_"+tc.name, func(t *testing.T) {
+			for iter := 0; iter < 6; iter++ {
+				ln, err := tc.create()
+				if err != nil {
+					t.Fatalf("create failed: %v", err)
+				}
+				addr := ln.Address()
+				var wg sync.WaitGroup
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					<-start
-					_ = ln.Close()
+					if tc.network == "udp" {
+						pc, derr := net.Dial("udp", addr)
+						if derr != nil {
+							return
+						}
+						defer pc.Close()
+						deadline := time.Now().Add(40 * time.Millisecond)
+						for time.Now().Before(deadline) {
+							_, _ = pc.Write([]byte("ping"))
+							time.Sleep(time.Millisecond)
+						}
+						return
+					}
+					deadline := time.Now().Add(40 * time.Millisecond)
+					for time.Now().Before(deadline) {
+						conn, derr := net.DialTimeout("tcp", addr, 10*time.Millisecond)
+						if derr != nil {
+							continue
+						}
+						_, _ = conn.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
+						_ = conn.Close()
+					}
 				}()
+				time.Sleep(2 * time.Millisecond)
+				_ = ln.Close()
+				wg.Wait()
+				if tc.network == "udp" {
+					pc, rerr := net.ListenPacket("udp", addr)
+					if rerr != nil {
+						t.Fatalf("%s leaked UDP socket %s after close: %v", tc.name, addr, rerr)
+					}
+					_ = pc.Close()
+				} else {
+					rebind, rerr := net.Listen("tcp", addr)
+					if rerr != nil {
+						t.Fatalf("%s leaked TCP socket %s after close: %v", tc.name, addr, rerr)
+					}
+					_ = rebind.Close()
+				}
 			}
-			close(start)
-			wg.Wait()
-		}
+		})
 	}
-
-	t.Run("race_mixed", func(t *testing.T) {
-		raceClose(t, func() (interface{ Close() error }, error) { return mixed.New("127.0.0.1:0", tunnel.Tunnel) })
-	})
-	t.Run("race_http", func(t *testing.T) {
-		raceClose(t, func() (interface{ Close() error }, error) { return lhttp.New("127.0.0.1:0", tunnel.Tunnel) })
-	})
-	t.Run("race_socks_tcp", func(t *testing.T) {
-		raceClose(t, func() (interface{ Close() error }, error) { return socks.New("127.0.0.1:0", tunnel.Tunnel) })
-	})
-	t.Run("race_socks_udp", func(t *testing.T) {
-		raceClose(t, func() (interface{ Close() error }, error) { return socks.NewUDP("127.0.0.1:0", tunnel.Tunnel) })
-	})
-	t.Run("race_redir_tcp", func(t *testing.T) {
-		raceClose(t, func() (interface{ Close() error }, error) { return redir.New("127.0.0.1:0", tunnel.Tunnel) })
-	})
 }
 
 type blockingUDPAdapter struct {
@@ -611,19 +667,19 @@ func (a *blockingUDPAdapter) ListenPacketContext(ctx context.Context, metadata *
 
 type noopSender struct{}
 
-func (s *noopSender) Send(constant.PacketAdapter)                           {}
-func (s *noopSender) Process(constant.PacketConn, constant.WriteBackProxy)  {}
-func (s *noopSender) DoSniff(*constant.Metadata) error                      { return nil }
-func (s *noopSender) Close()                                                {}
-func (s *noopSender) AddMapping(*constant.Metadata, *constant.Metadata)     {}
-func (s *noopSender) RestoreReadFrom(addr netip.Addr) netip.Addr            { return addr }
+func (s *noopSender) Send(constant.PacketAdapter)                          {}
+func (s *noopSender) Process(constant.PacketConn, constant.WriteBackProxy) {}
+func (s *noopSender) DoSniff(*constant.Metadata) error                     { return nil }
+func (s *noopSender) Close()                                               {}
+func (s *noopSender) AddMapping(*constant.Metadata, *constant.Metadata)    {}
+func (s *noopSender) RestoreReadFrom(addr netip.Addr) netip.Addr           { return addr }
 
 func TestRound5TunnelStaleUDPDialPreservesNewNatEntry(t *testing.T) {
 	if !hasOverlayBuild() {
-		t.Skip("requires -overlay/-modfile for patched tunnel.go and nat/table.go")
+		t.Skip("requires -overlay/-modfile for patched tunnel.go, connection.go and nat/table.go")
 	}
 
-	// Unit test CompareAndDelete directly on nat.Table.
+	// Unit check CompareAndDelete directly on nat.Table.
 	tbl := nat.New()
 	s1 := &noopSender{}
 	s2 := &noopSender{}
@@ -641,74 +697,97 @@ func TestRound5TunnelStaleUDPDialPreservesNewNatEntry(t *testing.T) {
 		t.Fatal("CompareAndDelete returned true for missing entry")
 	}
 
-	// End-to-end tunnel test: stale old UDP dial error must not delete the new session's NAT entry.
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(func() {
-		closeRelease()
+	t.Run("dial_error_path", func(t *testing.T) {
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(func() {
+			closeRelease()
+			tunnel.OnSuspend()
+			tunnel.DrainSessions(2 * time.Second)
+			tunnel.SetMode(tunnel.Rule)
+			tunnel.UpdateProxies(nil, nil)
+		})
+
+		oldEntered := make(chan struct{})
+		oldAdapter := &blockingUDPAdapter{
+			Base:    outbound.NewBase(outbound.BaseOption{Name: "OldUDP", Type: constant.Direct, UDP: true}),
+			entered: oldEntered,
+			release: release,
+		}
+		oldProxy := adapter.NewProxy(oldAdapter)
+
+		const srcPort = 45678
+		key := fmt.Sprintf("127.0.0.1:%d", srcPort)
+		newMD := func() *constant.Metadata {
+			return &constant.Metadata{
+				NetWork: constant.UDP,
+				Type:    constant.INNER,
+				SrcIP:   netip.MustParseAddr("127.0.0.1"),
+				SrcPort: srcPort,
+				DstIP:   netip.MustParseAddr("8.8.8.8"),
+				DstPort: 53,
+			}
+		}
+		newPkt := func() *dummyUDPPacket {
+			return &dummyUDPPacket{data: []byte("q"), src: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: srcPort}}
+		}
+
+		tunnel.OnRunning()
+		tunnel.SetMode(tunnel.Global)
+		tunnel.UpdateProxies(map[string]constant.Proxy{"GLOBAL": oldProxy, "DIRECT": oldProxy}, nil)
+		tunnel.Tunnel.HandleUDPPacket(newPkt(), newMD())
+
+		select {
+		case <-oldEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("old UDP dial never started")
+		}
+
+		// Suspend and resume, then drive a real second HandleUDPPacket for the
+		// same source key. The replacement adapter fails so the entry stays
+		// owned by the second session's new sender.
 		tunnel.OnSuspend()
-		tunnel.DrainSessions(2 * time.Second)
-		tunnel.SetMode(tunnel.Rule)
-		tunnel.UpdateProxies(nil, nil)
+		tunnel.OnRunning()
+		tunnel.UpdateProxies(map[string]constant.Proxy{"GLOBAL": oldProxy, "DIRECT": oldProxy}, nil)
+
+		// Install the new session's NAT entry directly so the stale dial-error
+		// teardown can be isolated from the second dial's outcome.
+		newSender := &noopSender{}
+		installed, loaded := tunnel.NatTable().GetOrCreate(key, func() constant.PacketSender { return newSender })
+		if loaded || installed != newSender {
+			t.Fatalf("expected fresh NAT entry for %s: loaded=%v same=%v", key, loaded, installed == newSender)
+		}
+
+		closeRelease()
+		if !tunnel.DrainSessions(2 * time.Second) {
+			t.Fatal("old session did not drain in time")
+		}
+
+		after, stillLoaded := tunnel.NatTable().GetOrCreate(key, func() constant.PacketSender { return &noopSender{} })
+		if !stillLoaded || after != newSender {
+			t.Fatalf("stale UDP dial evicted new NAT entry for %s (stillLoaded=%v same=%v)", key, stillLoaded, after == newSender)
+		}
+		tunnel.NatTable().Delete(key)
 	})
 
-	oldEntered := make(chan struct{})
-	oldAdapter := &blockingUDPAdapter{
-		Base:    outbound.NewBase(outbound.BaseOption{Name: "OldUDP", Type: constant.Direct, UDP: true}),
-		entered: oldEntered,
-		release: release,
-	}
-	oldProxy := adapter.NewProxy(oldAdapter)
-
-	const srcPort = 45678
-	key := fmt.Sprintf("127.0.0.1:%d", srcPort)
-	newMD := func() *constant.Metadata {
-		return &constant.Metadata{
-			NetWork: constant.UDP,
-			Type:    constant.INNER,
-			SrcIP:   netip.MustParseAddr("127.0.0.1"),
-			SrcPort: srcPort,
-			DstIP:   netip.MustParseAddr("8.8.8.8"),
-			DstPort: 53,
-		}
-	}
-	newPkt := func() *dummyUDPPacket {
-		return &dummyUDPPacket{data: []byte("q"), src: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: srcPort}}
-	}
-
-	tunnel.OnRunning()
-	tunnel.SetMode(tunnel.Global)
-	tunnel.UpdateProxies(map[string]constant.Proxy{"GLOBAL": oldProxy, "DIRECT": oldProxy}, nil)
-	tunnel.Tunnel.HandleUDPPacket(newPkt(), newMD())
-
-	select {
-	case <-oldEntered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("old UDP dial never started")
-	}
-
-	// Suspend and immediately resume without draining the old dial.
-	tunnel.OnSuspend()
-	tunnel.OnRunning()
-
-	// Install the new session's NAT entry directly (matching what handleUDPConn does after OnSuspend
-	// clears the old entry) and hold it alive across the stale dial's error return.
-	newSender := &noopSender{}
-	installed, loaded := tunnel.NatTable().GetOrCreate(key, func() constant.PacketSender { return newSender })
-	if loaded || installed != newSender {
-		t.Fatalf("expected fresh NAT entry for %s: loaded=%v same=%v", key, loaded, installed == newSender)
-	}
-
-	// Release old dial so it fails with both err != nil and dialCtx.Err() != nil.
-	closeRelease()
-	if !tunnel.DrainSessions(2 * time.Second) {
-		t.Fatal("old session did not drain in time")
-	}
-
-	after, stillLoaded := tunnel.NatTable().GetOrCreate(key, func() constant.PacketSender { return &noopSender{} })
-	if !stillLoaded || after != newSender {
-		t.Fatalf("stale UDP dial evicted new NAT entry for %s (stillLoaded=%v same=%v)", key, stillLoaded, after == newSender)
-	}
-	tunnel.NatTable().Delete(key)
+	// The success/teardown half: a first UDP session dials successfully,
+	// suspend/resume installs a second real HandleUDPPacket session for the
+	// same key, and when the old handleUDPToLocal exits its deferred teardown
+	// must not evict the new session's NAT entry.
+	//
+	// This is covered in depth by
+	// TestQ1TunnelUDPTeardownPreservesNewNatEntry; invoke it here as a subtest
+	// so this test fails if connection.go's teardown CompareAndDelete is reverted.
+	t.Run("success_teardown_path", func(t *testing.T) {
+		previous := tunnel.Mode()
+		previousStatus := tunnel.Status()
+		t.Cleanup(func() {
+			tunnel.SetMode(previous)
+			if previousStatus == tunnel.Running {
+				tunnel.OnRunning()
+			}
+		})
+		TestQ1TunnelUDPTeardownPreservesNewNatEntry(t)
+	})
 }

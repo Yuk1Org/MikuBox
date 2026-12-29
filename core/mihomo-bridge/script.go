@@ -272,7 +272,7 @@ func evaluateScript(raw map[string]any, source string, timeout time.Duration) (r
 		return nil, fmt.Errorf("override runtime missing Array.isArray")
 	}
 	rangeErrCtor := vm.Get("RangeError")
-	guardInitVal, err := vm.RunScript("script-guards.js", `(function(__jsonLen, __validateJSON, __collectIterableGo) {
+	guardInitVal, err := vm.RunScript("script-guards.js", `(function(__jsonLen, __validateJSON, __collectIterableGo, __isOrdinaryArray) {
 "use strict";
 const __call0 = Function.prototype.call;
 const __apply0 = Function.prototype.apply;
@@ -317,6 +317,10 @@ const __objKeys = Object.keys;
 const __getOwnPropNames = Object.getOwnPropertyNames;
 const __defineProperty = Object.defineProperty;
 const __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+const __hasOwnProperty = Object.prototype.hasOwnProperty;
+const __arrayProto = Array.prototype;
+const __arraySpecies = typeof Symbol === 'function' ? Symbol.species : undefined;
+const __arraySpeciesDesc = __arraySpecies === undefined ? undefined : __getOwnPropDesc(__Array, __arraySpecies);
 const __getPrototypeOf = Object.getPrototypeOf;
 const __objProto = Object.prototype;
 const __objToString = Object.prototype.toString;
@@ -526,7 +530,7 @@ const __expandReplacement = function(repStr, args, totalRef) {
             }
             out += match;
             i += 2;
-        } else if (next === '` + "`" + `') {
+        } else if (next === '`+"`"+`') {
             if (totalRef.total - match.length + out.length + offset > __MAX_BUDGET) {
                 throw new __RangeError('script string replace exceeds limit');
             }
@@ -632,7 +636,7 @@ const __compileReplacement = function(repStr) {
             tokens[tokens.length] = { t: 1 };
             matchRefs++;
             i += 2;
-        } else if (next === '` + "`" + `') {
+        } else if (next === '`+"`"+`') {
             flushLit();
             tokens[tokens.length] = { t: 2 };
             simpleMatchOnly = false;
@@ -1344,6 +1348,61 @@ const __guardedFlat = function(depth) {
         maxDepth = __toIntegerOrInfinity(depth);
         if (maxDepth < 0) maxDepth = 0;
     }
+    // Pre-count only a prefix with no possible user-code execution: ordinary
+    // arrays, the original species, and dense own data properties. In that
+    // case repeated leaves can be counted once without reading a getter twice
+    // or confusing sparse holes with output. Other inputs use the normal walk.
+    const species = __arraySpecies === undefined ? undefined : __getOwnPropDesc(__Array, __arraySpecies);
+    const ctor = __getOwnPropDesc(__arrayProto, 'constructor');
+    const speciesGetter = species && __getOwnPropDesc(species, 'get');
+    const originalGetter = __arraySpeciesDesc && __getOwnPropDesc(__arraySpeciesDesc, 'get');
+    const ctorValue = ctor && __getOwnPropDesc(ctor, 'value');
+    if (maxDepth === 1 && __isOrdinaryArray(this) &&
+        ctorValue && ctorValue.value === __Array && speciesGetter && originalGetter &&
+        speciesGetter.value === originalGetter.value) {
+        const keys = __objKeys(this);
+        const leaves = __objCreate(null);
+        const lengths = __objCreate(null);
+        let leafCount = 0;
+        let projected = 0;
+        for (let ki = 0; ki < keys.length; ki++) {
+            const idx = __Number(keys[ki]);
+            if (!__isFinite(idx) || idx < 0 || idx >= len || __floor(idx) !== idx || __String(idx) !== keys[ki]) continue;
+            const desc = __getOwnPropDesc(this, keys[ki]);
+            if (!desc || !__call(__hasOwnProperty, desc, 'value') || !__isOrdinaryArray(desc.value)) break;
+            const leaf = desc.value;
+            if (__getPrototypeOf(leaf) !== __arrayProto || __getOwnPropDesc(leaf, 'constructor')) break;
+            let count = -1;
+            for (let ci = 0; ci < leafCount; ci++) {
+                if (leaves[ci] === leaf) { count = lengths[ci]; break; }
+            }
+            if (count < 0) {
+                // Keep this optional optimization bounded even for many
+                // distinct leaves. It cannot make the normal walk quadratic.
+                if (leafCount === 32) break;
+                const leafLen = __getOwnPropDesc(leaf, 'length').value;
+                if (leafLen > __MAX_ARRAY_ELEMS) break;
+                const own = __getOwnPropNames(leaf);
+                count = 0;
+                let dataOnly = true;
+                for (let li = 0; li < own.length; li++) {
+                    const n = __Number(own[li]);
+                    if (!__isFinite(n) || n < 0 || n >= leafLen || __floor(n) !== n || __String(n) !== own[li]) continue;
+                    const prop = __getOwnPropDesc(leaf, own[li]);
+                    if (!prop || !__call(__hasOwnProperty, prop, 'value')) { dataOnly = false; break; }
+                    count++;
+                }
+                if (!dataOnly || count !== leafLen) break;
+                leaves[leafCount] = leaf;
+                lengths[leafCount] = count;
+                leafCount++;
+            }
+            projected += count;
+            if (projected > __MAX_ARRAY_ELEMS) {
+                throw new __RangeError('script array allocation exceeds limit');
+            }
+        }
+    }
     const tmp = __objCreate(null);
     const segments = [];
     let segStart = 0;
@@ -1778,7 +1837,14 @@ return function(value) {
 		}
 		return vm.NewArray(vals...)
 	})
-	safeStringifyVal, err := guardInitFn(goja.Undefined(), jsonLenFn, validateJSONFn, collectIterableFn)
+	arrayExportType := reflect.TypeOf([]any{})
+	isOrdinaryArrayFn := vm.ToValue(func(value goja.Value) bool {
+		object, ok := value.(*goja.Object)
+		// ExportType is public metadata; unlike Export it does not read array
+		// elements or invoke Proxy traps. Proxies have the distinct goja.Proxy type.
+		return ok && object.ExportType() == arrayExportType
+	})
+	safeStringifyVal, err := guardInitFn(goja.Undefined(), jsonLenFn, validateJSONFn, collectIterableFn, isOrdinaryArrayFn)
 	if err != nil {
 		return nil, fmt.Errorf("override runtime guard init failed: %v", err)
 	}

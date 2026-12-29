@@ -15,7 +15,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 import kotlin.math.roundToInt
 
@@ -23,6 +23,8 @@ class FontSizeSliderDialog @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
+
+    private val spec = UiPrefSpecs.FONT_SIZE
 
     private fun Context.findActivity(): Activity? {
         var ctx = this
@@ -38,19 +40,17 @@ class FontSizeSliderDialog @JvmOverloads constructor(
     override fun onClick() {
         context.findActivity() ?: return
 
-        val savedScale = MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, AppConfig.FONT_SIZE_DEFAULT)
-        val currentScale = if (savedScale > 0f) savedScale else AppConfig.FONT_SIZE_DEFAULT
+        val savedScale = MmkvManager.decodeSettingsFloat(spec.key, spec.default)
+        val currentScale = if (savedScale > 0f) savedScale else spec.default
 
         val dialogView = LayoutInflater.from(context).inflate(R.layout.dialog_font_size_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_font_size)
         val preview = dialogView.findViewById<TextView>(R.id.text_font_size_preview)
 
-        slider.value = ThemeShareManager.snapToStep(
-            currentScale,
-            AppConfig.FONT_SIZE_MIN,
-            AppConfig.FONT_SIZE_MAX,
-            0.05f
-        )
+        slider.valueFrom = spec.min
+        slider.valueTo = spec.max
+        slider.stepSize = spec.step
+        slider.value = spec.clamp(currentScale)
         preview.text = context.getString(R.string.pref_font_size_preview_format, formatPercent(slider.value))
         preview.textSize = 17f * slider.value
 
@@ -64,10 +64,10 @@ class FontSizeSliderDialog @JvmOverloads constructor(
         .setIcon(RemixR.drawable.rmx_font_size)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            val clamped = slider.value.coerceIn(AppConfig.FONT_SIZE_MIN, AppConfig.FONT_SIZE_MAX)
-            val valueToSave = if (clamped == AppConfig.FONT_SIZE_DEFAULT) AppConfig.FONT_SIZE_DEFAULT else clamped
+            val clamped = spec.clamp(slider.value)
+            val valueToSave = if (clamped == spec.default) spec.default else clamped
 
-            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, valueToSave)
+            MmkvManager.encodeSettings(spec.key, valueToSave)
             summary = formatPercent(valueToSave)
 
             SettingsChangeManager.requestRecreate()
@@ -80,12 +80,12 @@ class FontSizeSliderDialog @JvmOverloads constructor(
         dialog.show()
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val default = AppConfig.FONT_SIZE_DEFAULT
+            val default = spec.default
             slider.value = default
             preview.text = context.getString(R.string.pref_font_size_preview_format, formatPercent(default))
             preview.textSize = 17f * default
 
-            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, default)
+            MmkvManager.encodeSettings(spec.key, default)
             summary = formatPercent(default)
 
             dialog.dismiss()

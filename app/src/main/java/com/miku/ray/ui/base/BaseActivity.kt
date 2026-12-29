@@ -38,7 +38,7 @@ import com.miku.ray.util.DPIController
 import com.miku.ray.util.FontSizeController
 import com.miku.ray.util.CustomFontManager
 import com.miku.ray.util.GoogleSansFlexManager
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 import com.qmdeve.blurview.widget.BlurView
 import androidx.lifecycle.Lifecycle
@@ -163,11 +163,11 @@ abstract class BaseActivity : AppCompatActivity() {
 
     override fun attachBaseContext(newBase: Context?) {
         val base = newBase ?: return
-        val dpi = ThemeShareManager.clampCustomDpi(
+        val dpi = UiPrefSpecs.clampCustomDpi(
             MmkvManager.decodeSettingsInt(AppConfig.PREF_CUSTOM_DPI, 0)
         )
-        val fontScale = ThemeShareManager.clampFontScale(
-            MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, AppConfig.FONT_SIZE_DEFAULT)
+        val fontScale = UiPrefSpecs.clampFontScale(
+            MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, UiPrefSpecs.FONT_SIZE.default)
         )
         val dpiWrapped = if (dpi > 0) DPIController.wrapWithDpi(base, dpi) else base
         val finalContext = FontSizeController.wrapWithFontScale(dpiWrapped, fontScale)
@@ -180,15 +180,15 @@ abstract class BaseActivity : AppCompatActivity() {
             overrideConfiguration.setTo(baseContext.resources.configuration)
             overrideConfiguration.uiMode = uiMode
 
-            val dpi = ThemeShareManager.clampCustomDpi(
+            val dpi = UiPrefSpecs.clampCustomDpi(
                 MmkvManager.decodeSettingsInt(AppConfig.PREF_CUSTOM_DPI, 0)
             )
             if (dpi > 0) {
                 overrideConfiguration.densityDpi = dpi
             }
 
-            val fontScale = ThemeShareManager.clampFontScale(
-                MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, AppConfig.FONT_SIZE_DEFAULT)
+            val fontScale = UiPrefSpecs.clampFontScale(
+                MmkvManager.decodeSettingsFloat(AppConfig.PREF_APP_FONT_SIZE, UiPrefSpecs.FONT_SIZE.default)
             )
             overrideConfiguration.fontScale = fontScale
         }

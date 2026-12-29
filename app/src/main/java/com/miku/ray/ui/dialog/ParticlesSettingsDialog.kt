@@ -14,7 +14,8 @@ import com.google.android.material.slider.Slider
 import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
+import com.miku.ray.util.UiPrefSpecs.FloatSliderSpec
 import com.miku.ray.util.WindowBlurUtils
 import java.util.Locale
 
@@ -24,12 +25,8 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
 ) : Preference(context, attrs) {
 
     private data class SliderParam(
-        val prefKey: String,
+        val spec: FloatSliderSpec,
         val labelRes: Int,
-        val min: Float,
-        val max: Float,
-        val step: Float,
-        val default: Float,
         val decimalPlaces: Int,
         val unitSuffix: String,
         val labelViewId: Int,
@@ -38,84 +35,56 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
 
     private val params = listOf(
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_FRAME_DELAY,
+            spec = UiPrefSpecs.PARTICLES_FRAME_DELAY,
             labelRes = R.string.particles_slider_frame_delay_label,
-            min = AppConfig.PARTICLES_FRAME_DELAY_MIN,
-            max = AppConfig.PARTICLES_FRAME_DELAY_MAX,
-            step = 1f,
-            default = AppConfig.PARTICLES_FRAME_DELAY_DEFAULT,
             decimalPlaces = 0,
             unitSuffix = " ms",
             labelViewId = R.id.text_label_frame_delay,
             sliderViewId = R.id.slider_frame_delay
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_LINE_LENGTH,
+            spec = UiPrefSpecs.PARTICLES_LINE_LENGTH,
             labelRes = R.string.particles_slider_line_length_label,
-            min = AppConfig.PARTICLES_LINE_LENGTH_MIN,
-            max = AppConfig.PARTICLES_LINE_LENGTH_MAX,
-            step = 1f,
-            default = AppConfig.PARTICLES_LINE_LENGTH_DEFAULT,
             decimalPlaces = 0,
             unitSuffix = " dp",
             labelViewId = R.id.text_label_line_length,
             sliderViewId = R.id.slider_line_length
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_LINE_THICKNESS,
+            spec = UiPrefSpecs.PARTICLES_LINE_THICKNESS,
             labelRes = R.string.particles_slider_line_thickness_label,
-            min = AppConfig.PARTICLES_LINE_THICKNESS_MIN,
-            max = AppConfig.PARTICLES_LINE_THICKNESS_MAX,
-            step = 0.5f,
-            default = AppConfig.PARTICLES_LINE_THICKNESS_DEFAULT,
             decimalPlaces = 1,
             unitSuffix = " dp",
             labelViewId = R.id.text_label_line_thickness,
             sliderViewId = R.id.slider_line_thickness
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_RADIUS_MAX,
+            spec = UiPrefSpecs.PARTICLES_RADIUS_MAX,
             labelRes = R.string.particles_slider_radius_max_label,
-            min = AppConfig.PARTICLES_RADIUS_MAX_MIN,
-            max = AppConfig.PARTICLES_RADIUS_MAX_MAX,
-            step = 0.5f,
-            default = AppConfig.PARTICLES_RADIUS_MAX_DEFAULT,
             decimalPlaces = 1,
             unitSuffix = " dp",
             labelViewId = R.id.text_label_radius_max,
             sliderViewId = R.id.slider_radius_max
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_RADIUS_MIN,
+            spec = UiPrefSpecs.PARTICLES_RADIUS_MIN,
             labelRes = R.string.particles_slider_radius_min_label,
-            min = AppConfig.PARTICLES_RADIUS_MIN_MIN,
-            max = AppConfig.PARTICLES_RADIUS_MIN_MAX,
-            step = 0.5f,
-            default = AppConfig.PARTICLES_RADIUS_MIN_DEFAULT,
             decimalPlaces = 1,
             unitSuffix = " dp",
             labelViewId = R.id.text_label_radius_min,
             sliderViewId = R.id.slider_radius_min
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_DENSITY,
+            spec = UiPrefSpecs.PARTICLES_DENSITY,
             labelRes = R.string.particles_slider_density_label,
-            min = AppConfig.PARTICLES_DENSITY_MIN,
-            max = AppConfig.PARTICLES_DENSITY_MAX,
-            step = 5f,
-            default = AppConfig.PARTICLES_DENSITY_DEFAULT,
             decimalPlaces = 0,
             unitSuffix = "",
             labelViewId = R.id.text_label_density,
             sliderViewId = R.id.slider_density
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_PARTICLES_SPEED_FACTOR,
+            spec = UiPrefSpecs.PARTICLES_SPEED_FACTOR,
             labelRes = R.string.particles_slider_speed_factor_label,
-            min = AppConfig.PARTICLES_SPEED_FACTOR_MIN,
-            max = AppConfig.PARTICLES_SPEED_FACTOR_MAX,
-            step = 0.1f,
-            default = AppConfig.PARTICLES_SPEED_FACTOR_DEFAULT,
             decimalPlaces = 1,
             unitSuffix = "x",
             labelViewId = R.id.text_label_speed_factor,
@@ -144,13 +113,22 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
         return "${context.getString(param.labelRes)}: ${format(param, value)}"
     }
 
-    private fun currentValue(param: SliderParam): Float {
-        return ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(param.prefKey, param.default),
-            param.min,
-            param.max,
-            param.step
-        )
+    private fun currentValue(param: SliderParam): Float =
+        param.spec.clamp(MmkvManager.decodeSettingsFloat(param.spec.key, param.spec.default))
+
+    private fun saveAll(sliders: List<Pair<SliderParam, Slider>>) {
+        val values = sliders.associate { (param, slider) -> param.spec.key to param.spec.clamp(slider.value) }
+        val radiusMax = values[UiPrefSpecs.PARTICLES_RADIUS_MAX.key] ?: UiPrefSpecs.PARTICLES_RADIUS_MAX.default
+        val radiusMin = values[UiPrefSpecs.PARTICLES_RADIUS_MIN.key] ?: UiPrefSpecs.PARTICLES_RADIUS_MIN.default
+        val (normalizedMin, normalizedMax) = UiPrefSpecs.normalizeParticleRadii(radiusMin, radiusMax)
+        values.forEach { (key, value) ->
+            val toSave = when (key) {
+                UiPrefSpecs.PARTICLES_RADIUS_MAX.key -> normalizedMax
+                UiPrefSpecs.PARTICLES_RADIUS_MIN.key -> normalizedMin
+                else -> value
+            }
+            MmkvManager.encodeSettings(key, toSave)
+        }
     }
 
     override fun onClick() {
@@ -164,9 +142,9 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
             val slider = dialogView.findViewById<Slider>(param.sliderViewId)
             val current = currentValue(param)
 
-            slider.valueFrom = param.min
-            slider.valueTo = param.max
-            slider.stepSize = param.step
+            slider.valueFrom = param.spec.min
+            slider.valueTo = param.spec.max
+            slider.stepSize = param.spec.step
             slider.value = current
             label.text = labelText(param, current)
 
@@ -181,9 +159,7 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
         .setIcon(RemixR.drawable.rmx_sparkling_line)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            sliders.forEach { (param, slider) ->
-                MmkvManager.encodeSettings(param.prefKey, slider.value)
-            }
+            saveAll(sliders)
         }
         .setNeutralButton(R.string.reset, null)
         .setNegativeButton(android.R.string.cancel, null)
@@ -194,10 +170,10 @@ class ParticlesSettingsDialog @JvmOverloads constructor(
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             sliders.forEach { (param, slider) ->
-                slider.value = param.default
+                slider.value = param.spec.default
                 dialogView.findViewById<TextView>(param.labelViewId).text =
-                labelText(param, param.default)
-                MmkvManager.encodeSettings(param.prefKey, param.default)
+                labelText(param, param.spec.default)
+                MmkvManager.encodeSettings(param.spec.key, param.spec.default)
             }
 
             dialog.dismiss()

@@ -12,7 +12,8 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.remixicon.R as RemixR
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
+import com.miku.ray.util.UiPrefSpecs.FloatSliderSpec
 import com.miku.ray.util.WindowBlurUtils
 import java.util.Locale
 
@@ -21,35 +22,44 @@ class SnowflakesSettingsDialog @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
 
+    private val speedSpec = UiPrefSpecs.SNOWFLAKES_SPEED
+    private val countSpec = UiPrefSpecs.SNOWFLAKES_COUNT
+    private val sizeSpec = UiPrefSpecs.SNOWFLAKES_SIZE
+    private val opacitySpec = UiPrefSpecs.SNOWFLAKES_OPACITY
+    private val windSpec = UiPrefSpecs.SNOWFLAKES_WIND
+    private val lifeSpec = UiPrefSpecs.SNOWFLAKES_LIFE
+
     private fun format(value: Float): String = String.format(Locale.US, "%.2f", value)
     private fun formatPercent(value: Float): String = "${(value * 100f).toInt()}%"
 
+    private fun currentFloat(spec: FloatSliderSpec): Float =
+        spec.clamp(MmkvManager.decodeSettingsFloat(spec.key, spec.default))
+
+    private fun currentCount(): Float =
+        countSpec.clamp(MmkvManager.decodeSettingsInt(countSpec.key, countSpec.default)).toFloat()
+
     private fun values(): FloatArray = floatArrayOf(
-        ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SPEED, AppConfig.SNOWFLAKES_SPEED_DEFAULT),
-            AppConfig.SNOWFLAKES_SPEED_MIN, AppConfig.SNOWFLAKES_SPEED_MAX, 0.25f
-        ),
-        ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsInt(AppConfig.PREF_SNOWFLAKES_COUNT, AppConfig.SNOWFLAKES_COUNT_DEFAULT).toFloat(),
-            AppConfig.SNOWFLAKES_COUNT_MIN.toFloat(), AppConfig.SNOWFLAKES_COUNT_MAX.toFloat(), 1f
-        ),
-        ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_SIZE, AppConfig.SNOWFLAKES_SIZE_DEFAULT),
-            AppConfig.SNOWFLAKES_SIZE_MIN, AppConfig.SNOWFLAKES_SIZE_MAX, 0.1f
-        ),
-        ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_OPACITY, AppConfig.SNOWFLAKES_OPACITY_DEFAULT),
-            AppConfig.SNOWFLAKES_OPACITY_MIN, AppConfig.SNOWFLAKES_OPACITY_MAX, 0.05f
-        ),
-        ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_WIND, AppConfig.SNOWFLAKES_WIND_DEFAULT),
-            AppConfig.SNOWFLAKES_WIND_MIN, AppConfig.SNOWFLAKES_WIND_MAX, 0.25f
-        ),
-        ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(AppConfig.PREF_SNOWFLAKES_LIFE, AppConfig.SNOWFLAKES_LIFE_DEFAULT),
-            AppConfig.SNOWFLAKES_LIFE_MIN, AppConfig.SNOWFLAKES_LIFE_MAX, 0.5f
-        )
+        currentFloat(speedSpec),
+        currentCount(),
+        currentFloat(sizeSpec),
+        currentFloat(opacitySpec),
+        currentFloat(windSpec),
+        currentFloat(lifeSpec)
     )
+
+    private fun bindSlider(slider: Slider, spec: FloatSliderSpec, value: Float) {
+        slider.valueFrom = spec.min
+        slider.valueTo = spec.max
+        slider.stepSize = spec.step
+        slider.value = value
+    }
+
+    private fun bindCountSlider(slider: Slider, value: Float) {
+        slider.valueFrom = countSpec.min.toFloat()
+        slider.valueTo = countSpec.max.toFloat()
+        slider.stepSize = countSpec.step.toFloat()
+        slider.value = value
+    }
 
     private fun updateSummary() {
         val v = values()
@@ -76,12 +86,12 @@ class SnowflakesSettingsDialog @JvmOverloads constructor(
         val windValue = dialogView.findViewById<TextView>(R.id.text_snowflakes_wind_value)
         val lifeValue = dialogView.findViewById<TextView>(R.id.text_snowflakes_life_value)
 
-        speedSlider.value = current[0]
-        countSlider.value = current[1]
-        sizeSlider.value = current[2]
-        opacitySlider.value = current[3]
-        windSlider.value = current[4]
-        lifeSlider.value = current[5]
+        bindSlider(speedSlider, speedSpec, current[0])
+        bindCountSlider(countSlider, current[1])
+        bindSlider(sizeSlider, sizeSpec, current[2])
+        bindSlider(opacitySlider, opacitySpec, current[3])
+        bindSlider(windSlider, windSpec, current[4])
+        bindSlider(lifeSlider, lifeSpec, current[5])
 
         fun refreshValues() {
             speedValue.text = context.getString(R.string.snowflakes_speed_value, format(speedSlider.value))
@@ -101,12 +111,12 @@ class SnowflakesSettingsDialog @JvmOverloads constructor(
         .setIcon(RemixR.drawable.rmx_sparkling_line)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_SPEED, speedSlider.value)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_COUNT, countSlider.value.toInt())
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_SIZE, sizeSlider.value)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_OPACITY, opacitySlider.value)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_WIND, windSlider.value)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_LIFE, lifeSlider.value)
+            MmkvManager.encodeSettings(speedSpec.key, speedSpec.clamp(speedSlider.value))
+            MmkvManager.encodeSettings(countSpec.key, countSpec.clamp(countSlider.value.toInt()))
+            MmkvManager.encodeSettings(sizeSpec.key, sizeSpec.clamp(sizeSlider.value))
+            MmkvManager.encodeSettings(opacitySpec.key, opacitySpec.clamp(opacitySlider.value))
+            MmkvManager.encodeSettings(windSpec.key, windSpec.clamp(windSlider.value))
+            MmkvManager.encodeSettings(lifeSpec.key, lifeSpec.clamp(lifeSlider.value))
             updateSummary()
         }
         .setNeutralButton(R.string.reset, null)
@@ -115,12 +125,12 @@ class SnowflakesSettingsDialog @JvmOverloads constructor(
         WindowBlurUtils.applyWindowBlur(dialog.window)
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_SPEED, AppConfig.SNOWFLAKES_SPEED_DEFAULT)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_COUNT, AppConfig.SNOWFLAKES_COUNT_DEFAULT)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_SIZE, AppConfig.SNOWFLAKES_SIZE_DEFAULT)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_OPACITY, AppConfig.SNOWFLAKES_OPACITY_DEFAULT)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_WIND, AppConfig.SNOWFLAKES_WIND_DEFAULT)
-            MmkvManager.encodeSettings(AppConfig.PREF_SNOWFLAKES_LIFE, AppConfig.SNOWFLAKES_LIFE_DEFAULT)
+            MmkvManager.encodeSettings(speedSpec.key, speedSpec.default)
+            MmkvManager.encodeSettings(countSpec.key, countSpec.default)
+            MmkvManager.encodeSettings(sizeSpec.key, sizeSpec.default)
+            MmkvManager.encodeSettings(opacitySpec.key, opacitySpec.default)
+            MmkvManager.encodeSettings(windSpec.key, windSpec.default)
+            MmkvManager.encodeSettings(lifeSpec.key, lifeSpec.default)
             updateSummary()
             dialog.dismiss()
         }

@@ -24,6 +24,9 @@
             android:id="@+id/slider_banner_width"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="80"
+            android:valueTo="400"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -39,6 +42,9 @@
             android:id="@+id/slider_banner_height"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="80"
+            android:valueTo="400"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -54,6 +60,9 @@
             android:id="@+id/slider_banner_margin_top"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="-150"
+            android:valueTo="150"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -69,6 +78,9 @@
             android:id="@+id/slider_banner_margin_bottom"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="-150"
+            android:valueTo="150"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 
@@ -84,6 +96,9 @@
             android:id="@+id/slider_banner_margin_end"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:stepSize="1"
+            android:valueFrom="-250"
+            android:valueTo="150"
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
 

@@ -15,7 +15,8 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.ui.preference.BannerSettingsPreference
-import com.miku.ray.util.ThemeShareManager
+import com.miku.ray.util.UiPrefSpecs
+import com.miku.ray.util.UiPrefSpecs.FloatSliderSpec
 import com.miku.ray.util.WindowBlurUtils
 import java.util.Locale
 
@@ -25,64 +26,40 @@ class BannerCharacterLayoutDialog @JvmOverloads constructor(
 ) : Preference(context, attrs) {
 
     private data class SliderParam(
-        val prefKey: String,
+        val spec: FloatSliderSpec,
         val labelRes: Int,
-        val min: Float,
-        val max: Float,
-        val step: Float,
-        val default: Float,
         val labelViewId: Int,
         val sliderViewId: Int
     )
 
     private val params = listOf(
         SliderParam(
-            prefKey = AppConfig.PREF_BANNER_CHARACTER_WIDTH,
+            spec = UiPrefSpecs.BANNER_CHARACTER_WIDTH,
             labelRes = R.string.banner_character_slider_width_label,
-            min = AppConfig.BANNER_CHARACTER_WIDTH_MIN,
-            max = AppConfig.BANNER_CHARACTER_WIDTH_MAX,
-            step = 1f,
-            default = AppConfig.BANNER_CHARACTER_WIDTH_DEFAULT,
             labelViewId = R.id.text_label_banner_width,
             sliderViewId = R.id.slider_banner_width
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_BANNER_CHARACTER_HEIGHT,
+            spec = UiPrefSpecs.BANNER_CHARACTER_HEIGHT,
             labelRes = R.string.banner_character_slider_height_label,
-            min = AppConfig.BANNER_CHARACTER_HEIGHT_MIN,
-            max = AppConfig.BANNER_CHARACTER_HEIGHT_MAX,
-            step = 1f,
-            default = AppConfig.BANNER_CHARACTER_HEIGHT_DEFAULT,
             labelViewId = R.id.text_label_banner_height,
             sliderViewId = R.id.slider_banner_height
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_BANNER_CHARACTER_MARGIN_TOP,
+            spec = UiPrefSpecs.BANNER_CHARACTER_MARGIN_TOP,
             labelRes = R.string.banner_character_slider_margin_top_label,
-            min = AppConfig.BANNER_CHARACTER_MARGIN_TOP_MIN,
-            max = AppConfig.BANNER_CHARACTER_MARGIN_TOP_MAX,
-            step = 1f,
-            default = AppConfig.BANNER_CHARACTER_MARGIN_TOP_DEFAULT,
             labelViewId = R.id.text_label_banner_margin_top,
             sliderViewId = R.id.slider_banner_margin_top
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_BANNER_CHARACTER_MARGIN_BOTTOM,
+            spec = UiPrefSpecs.BANNER_CHARACTER_MARGIN_BOTTOM,
             labelRes = R.string.banner_character_slider_margin_bottom_label,
-            min = AppConfig.BANNER_CHARACTER_MARGIN_BOTTOM_MIN,
-            max = AppConfig.BANNER_CHARACTER_MARGIN_BOTTOM_MAX,
-            step = 1f,
-            default = AppConfig.BANNER_CHARACTER_MARGIN_BOTTOM_DEFAULT,
             labelViewId = R.id.text_label_banner_margin_bottom,
             sliderViewId = R.id.slider_banner_margin_bottom
         ),
         SliderParam(
-            prefKey = AppConfig.PREF_BANNER_CHARACTER_MARGIN_END,
+            spec = UiPrefSpecs.BANNER_CHARACTER_MARGIN_END,
             labelRes = R.string.banner_character_slider_margin_end_label,
-            min = AppConfig.BANNER_CHARACTER_MARGIN_END_MIN,
-            max = AppConfig.BANNER_CHARACTER_MARGIN_END_MAX,
-            step = 1f,
-            default = AppConfig.BANNER_CHARACTER_MARGIN_END_DEFAULT,
             labelViewId = R.id.text_label_banner_margin_end,
             sliderViewId = R.id.slider_banner_margin_end
         )
@@ -105,13 +82,14 @@ class BannerCharacterLayoutDialog @JvmOverloads constructor(
         return "${context.getString(param.labelRes)}: ${format(value)}"
     }
 
-    private fun currentValue(param: SliderParam): Float {
-        return ThemeShareManager.snapToStep(
-            MmkvManager.decodeSettingsFloat(param.prefKey, param.default),
-            param.min,
-            param.max,
-            param.step
-        )
+    private fun currentValue(param: SliderParam): Float =
+        param.spec.clamp(MmkvManager.decodeSettingsFloat(param.spec.key, param.spec.default))
+
+    private fun bindSlider(slider: Slider, param: SliderParam, value: Float) {
+        slider.valueFrom = param.spec.min
+        slider.valueTo = param.spec.max
+        slider.stepSize = param.spec.step
+        slider.value = value
     }
 
     private fun refreshBannerPreview() {
@@ -130,11 +108,7 @@ class BannerCharacterLayoutDialog @JvmOverloads constructor(
             val label = dialogView.findViewById<TextView>(param.labelViewId)
             val slider = dialogView.findViewById<Slider>(param.sliderViewId)
             val current = currentValue(param)
-
-            slider.valueFrom = param.min
-            slider.valueTo = param.max
-            slider.stepSize = param.step
-            slider.value = current
+            bindSlider(slider, param, current)
             label.text = labelText(param, current)
 
             slider.addOnChangeListener { _, value, _ ->
@@ -149,7 +123,7 @@ class BannerCharacterLayoutDialog @JvmOverloads constructor(
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
             sliders.forEach { (param, slider) ->
-                MmkvManager.encodeSettings(param.prefKey, slider.value)
+                MmkvManager.encodeSettings(param.spec.key, param.spec.clamp(slider.value))
             }
             refreshBannerPreview()
         }
@@ -162,10 +136,10 @@ class BannerCharacterLayoutDialog @JvmOverloads constructor(
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             sliders.forEach { (param, slider) ->
-                slider.value = param.default
+                slider.value = param.spec.default
                 dialogView.findViewById<TextView>(param.labelViewId).text =
-                labelText(param, param.default)
-                MmkvManager.encodeSettings(param.prefKey, param.default)
+                labelText(param, param.spec.default)
+                MmkvManager.encodeSettings(param.spec.key, param.spec.default)
             }
             refreshBannerPreview()
 

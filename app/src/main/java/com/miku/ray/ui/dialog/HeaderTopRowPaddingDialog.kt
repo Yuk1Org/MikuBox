@@ -12,6 +12,7 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
 
 class HeaderTopRowPaddingDialog @JvmOverloads constructor(
@@ -19,19 +20,18 @@ class HeaderTopRowPaddingDialog @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : Preference(context, attrs) {
 
+    private val spec = UiPrefSpecs.HEADER_TOP_ROW_PADDING
+
     override fun onClick() {
-        val saved = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_HEADER_TOP_ROW_PADDING,
-            AppConfig.HEADER_TOP_ROW_PADDING_DEFAULT
-        )
-        val current = saved.coerceIn(
-            AppConfig.HEADER_TOP_ROW_PADDING_MIN,
-            AppConfig.HEADER_TOP_ROW_PADDING_MAX
-        )
+        val saved = MmkvManager.decodeSettingsInt(spec.key, spec.default)
+        val current = spec.clamp(saved)
 
         val dialogView = LayoutInflater.from(context)
         .inflate(R.layout.dialog_header_top_row_padding_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_header_top_row_padding)
+        slider.valueFrom = spec.min.toFloat()
+        slider.valueTo = spec.max.toFloat()
+        slider.stepSize = spec.step.toFloat()
         slider.value = current.toFloat()
 
         val dialog = MaterialAlertDialogBuilder(context)
@@ -39,8 +39,8 @@ class HeaderTopRowPaddingDialog @JvmOverloads constructor(
         .setIcon(RemixR.drawable.rmx_design_pencil_ruler_line)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            val newPadding = slider.value.toInt()
-            MmkvManager.encodeSettings(AppConfig.PREF_HEADER_TOP_ROW_PADDING, newPadding)
+            val newPadding = spec.clamp(slider.value.toInt())
+            MmkvManager.encodeSettings(spec.key, newPadding)
             summary = context.getString(
                 R.string.pref_header_top_row_padding_summary_value, newPadding
             )
@@ -54,10 +54,10 @@ class HeaderTopRowPaddingDialog @JvmOverloads constructor(
         dialog.show()
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            val default = AppConfig.HEADER_TOP_ROW_PADDING_DEFAULT
+            val default = spec.default
             slider.value = default.toFloat()
 
-            MmkvManager.encodeSettings(AppConfig.PREF_HEADER_TOP_ROW_PADDING, default)
+            MmkvManager.encodeSettings(spec.key, default)
             summary = context.getString(R.string.pref_header_top_row_padding_summary_value, default)
             SettingsChangeManager.notifyUiCustomizationChanged()
 
@@ -68,10 +68,7 @@ class HeaderTopRowPaddingDialog @JvmOverloads constructor(
     }
 
     private fun updateSummary() {
-        val p = MmkvManager.decodeSettingsInt(
-            AppConfig.PREF_HEADER_TOP_ROW_PADDING,
-            AppConfig.HEADER_TOP_ROW_PADDING_DEFAULT
-        )
+        val p = MmkvManager.decodeSettingsInt(spec.key, spec.default)
         summary = context.getString(R.string.pref_header_top_row_padding_summary_value, p)
     }
 

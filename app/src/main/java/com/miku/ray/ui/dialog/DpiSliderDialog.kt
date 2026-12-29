@@ -4,7 +4,6 @@ import com.miku.ray.remixicon.R as RemixR
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.res.Resources
 import android.util.AttributeSet
 import android.view.LayoutInflater
 import androidx.appcompat.app.AlertDialog
@@ -15,8 +14,8 @@ import com.miku.ray.AppConfig
 import com.miku.ray.R
 import com.miku.ray.handler.MmkvManager
 import com.miku.ray.handler.SettingsChangeManager
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.WindowBlurUtils
-import kotlin.math.roundToInt
 
 class DpiSliderDialog @JvmOverloads constructor(
     context: Context,
@@ -35,16 +34,17 @@ class DpiSliderDialog @JvmOverloads constructor(
     override fun onClick() {
         context.findActivity() ?: return
 
-        val systemDpi = Resources.getSystem().displayMetrics.densityDpi
-
         val savedDpi = MmkvManager.decodeSettingsInt(AppConfig.PREF_CUSTOM_DPI, 0)
-        val currentDpi = if (savedDpi > 0) savedDpi else systemDpi
-        val currentPercent = (currentDpi * 100f / systemDpi / 5f).roundToInt() * 5
+        val currentPercent = UiPrefSpecs.customDpiToPercent(savedDpi)
+        val spec = UiPrefSpecs.DPI_PERCENT
 
         val dialogView = LayoutInflater.from(context).inflate(R.layout.dialog_dpi_slider, null)
         val slider = dialogView.findViewById<Slider>(R.id.slider_dpi)
 
-        slider.value = currentPercent.toFloat().coerceIn(75f, 125f)
+        slider.valueFrom = spec.min
+        slider.valueTo = spec.max
+        slider.stepSize = spec.step
+        slider.value = currentPercent
         slider.setLabelFormatter { value -> "${value.toInt()}%" }
 
         val dialog = MaterialAlertDialogBuilder(context)
@@ -52,9 +52,8 @@ class DpiSliderDialog @JvmOverloads constructor(
         .setIcon(RemixR.drawable.rmx_smartphone_line)
         .setView(dialogView)
         .setPositiveButton(android.R.string.ok) { _, _ ->
-            val percent = slider.value.toInt()
-            val dpi = (percent / 100f * systemDpi).roundToInt()
-            val valueToSave = if (percent == 100) 0 else dpi
+            val percent = spec.clamp(slider.value).toInt()
+            val valueToSave = UiPrefSpecs.percentToCustomDpi(percent.toFloat())
 
             MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, valueToSave)
             summary = "$percent%"
@@ -69,7 +68,7 @@ class DpiSliderDialog @JvmOverloads constructor(
         dialog.show()
 
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            slider.value = 100f
+            slider.value = spec.default
 
             MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 0)
             summary = "100%"

@@ -9,6 +9,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import com.miku.ray.util.UiPrefSpecs
 import com.miku.ray.util.getColorAttr
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.cos
@@ -105,12 +106,12 @@ class SnowflakesView @JvmOverloads constructor(
         wind: Float = 1f,
         life: Float = 4f
     ) {
-        speedMultiplier = speed.coerceIn(0.25f, 3f)
-        maxFlakes = count.coerceIn(10, MAX_FLAKES_LIMIT)
-        sizeMultiplier = size.coerceIn(0.5f, 2f)
-        opacityMultiplier = opacity.coerceIn(0.1f, 1f)
-        windMultiplier = wind.coerceIn(0f, 3f)
-        lifeMultiplier = life.coerceIn(1f, 12f)
+        speedMultiplier = UiPrefSpecs.SNOWFLAKES_SPEED.clamp(speed)
+        maxFlakes = UiPrefSpecs.SNOWFLAKES_COUNT.clamp(count).coerceAtMost(MAX_FLAKES_LIMIT)
+        sizeMultiplier = UiPrefSpecs.SNOWFLAKES_SIZE.clamp(size)
+        opacityMultiplier = UiPrefSpecs.SNOWFLAKES_OPACITY.clamp(opacity)
+        windMultiplier = UiPrefSpecs.SNOWFLAKES_WIND.clamp(wind)
+        lifeMultiplier = UiPrefSpecs.SNOWFLAKES_LIFE.clamp(life)
         synchronized(flakesLock) {
             while (flakes.size > maxFlakes) {
                 recycle(flakes.removeAt(flakes.lastIndex))
@@ -236,6 +237,8 @@ class SnowflakesView @JvmOverloads constructor(
             spawnFlake(initial = false)
         }
     }
+
+    fun currentLifeMultiplier(): Float = lifeMultiplier
 
     private fun spawnFlake(initial: Boolean) {
         if (width <= 0 || height <= 0) return

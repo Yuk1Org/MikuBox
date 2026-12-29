@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewModelScope
@@ -35,6 +36,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -46,6 +48,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowWindowManagerImpl
+import java.lang.ref.WeakReference
 import java.lang.reflect.Proxy
 import java.util.Calendar
 import java.util.TimeZone
@@ -86,11 +90,22 @@ class Round5ShadowBlurNative {
     }
 }
 
+@Implements(className = "android.view.WindowManagerImpl")
+class Round5ShadowWindowManagerImpl : ShadowWindowManagerImpl() {
+    @Implementation(minSdk = 31)
+    fun isCrossWindowBlurEnabled(): Boolean = crossWindowBlurEnabled
+
+    companion object {
+        @JvmStatic
+        var crossWindowBlurEnabled = false
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(
     sdk = [29],
     application = TestAngApplication::class,
-    shadows = [Round4ShadowMmkv::class, Round5ShadowBlurNative::class],
+    shadows = [Round4ShadowMmkv::class, Round5ShadowBlurNative::class, Round5ShadowWindowManagerImpl::class],
     instrumentedPackages = ["com.mikubox.mihomo.test.round5_ui_lifecycle"],
 )
 class Round5UiLifecycleTest {
@@ -519,9 +534,16 @@ class Round5UiLifecycleTest {
             val dialog = MaterialAlertDialogBuilder(activity)
                 .setTitle("CallerListener")
                 .create()
-            dialog.setOnDismissListener { callerDismissed.set(true) }
-
             WindowBlurUtils.applyWindowBlur(dialog.window)
+            // Mirror TestProgressDialogController: the caller installs its dismiss listener
+            // after applyWindowBlur, not before.
+            dialog.setOnDismissListener { callerDismissed.set(true) }
+            mainLooper.idle()
+            assertNull(
+                "applyWindowBlur must not attach the overlay before the dialog window attaches",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
             dialog.show()
             mainLooper.idle()
             assertNotNull(hostDecor.findViewById<View>(overlayId))
@@ -562,6 +584,11 @@ class Round5UiLifecycleTest {
             dialog.setDismissMessage(Message.obtain(handler, 4242))
 
             WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+            assertNull(
+                "applyWindowBlur must not attach the overlay before the dialog window attaches",
+                hostDecor.findViewById<View>(overlayId),
+            )
             dialog.show()
             mainLooper.idle()
             assertNotNull(hostDecor.findViewById<View>(overlayId))
@@ -599,6 +626,10 @@ class Round5UiLifecycleTest {
                 .setTitle("DismissBeforeShow")
                 .create()
             WindowBlurUtils.applyWindowBlur(dialog.window)
+            assertNull(
+                "applyWindowBlur must not attach an overlay synchronously before show()",
+                hostDecor.findViewById<View>(overlayId),
+            )
             dialog.dismiss()
             mainLooper.idle()
             assertNull(
@@ -707,6 +738,10 @@ class Round5UiLifecycleTest {
             val dialog = MaterialAlertDialogBuilder(activity).setTitle("RepeatApply").create()
             WindowBlurUtils.applyWindowBlur(dialog.window)
             WindowBlurUtils.applyWindowBlur(dialog.window)
+            assertNull(
+                "Repeated pre-show applyWindowBlur calls must not attach the overlay early",
+                hostDecor.findViewById<View>(overlayId),
+            )
             dialog.show()
             mainLooper.idle()
             WindowBlurUtils.applyWindowBlur(dialog.window)
@@ -746,6 +781,11 @@ class Round5UiLifecycleTest {
                 .showBlur()
             mainLooper.idle()
             assertNotNull("showBlur() must attach overlay while dialog is showing", hostDecor.findViewById<View>(overlayId))
+            val dimFlag = WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            assertTrue(
+                "showBlur() fallback overlay must clear FLAG_DIM_BEHIND while showing",
+                dialog.window!!.attributes.flags and dimFlag == 0,
+            )
 
             dialog.dismiss()
             mainLooper.idle()
@@ -754,7 +794,223 @@ class Round5UiLifecycleTest {
                 "showBlur() must remove overlay once dialog detaches",
                 hostDecor.findViewById<View>(overlayId),
             )
+            assertTrue(
+                "showBlur() must restore FLAG_DIM_BEHIND after fallback overlay removal",
+                dialog.window!!.attributes.flags and dimFlag != 0,
+            )
         } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsFallbackOverlayClearsAndRestoresDimBehindFlag() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dialog = MaterialAlertDialogBuilder(activity).setTitle("DimFlag").create()
+            val dimFlag = WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            dialog.window!!.addFlags(dimFlag)
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            assertTrue(
+                "FLAG_DIM_BEHIND must not be cleared before the fallback overlay is shown",
+                dialog.window!!.attributes.flags and dimFlag != 0,
+            )
+            dialog.show()
+            mainLooper.idle()
+            assertNotNull(hostDecor.findViewById<View>(overlayId))
+
+            val shownFlags = dialog.window!!.attributes.flags
+            assertTrue(
+                "Fallback overlay window must clear FLAG_DIM_BEHIND to avoid double scrim (flags=$shownFlags)",
+                shownFlags and dimFlag == 0,
+            )
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertNull(hostDecor.findViewById<View>(overlayId))
+            assertTrue(
+                "Removing the fallback overlay must restore FLAG_DIM_BEHIND",
+                dialog.window!!.attributes.flags and dimFlag != 0,
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsAlreadyAttachedDialogAppliesOverlay() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val callerDismissed = AtomicBoolean(false)
+            val dimFlag = WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            val dialog = MaterialAlertDialogBuilder(activity).setTitle("AlreadyAttached").create()
+            dialog.window!!.addFlags(dimFlag)
+            dialog.show()
+            mainLooper.idle()
+            assertTrue(dialog.window!!.decorView.isAttachedToWindow)
+            assertNull(hostDecor.findViewById<View>(overlayId))
+
+            // Mirrors BaseActivity.onStart, BaseBottomSheetFragment.onStart and
+            // ThemeColorDialog.onStart applying blur after the dialog is already showing,
+            // with the caller installing its dismiss listener after applyWindowBlur.
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            dialog.setOnDismissListener { callerDismissed.set(true) }
+            mainLooper.idle()
+            val firstOverlay = hostDecor.findViewById<View>(overlayId)
+            assertNotNull(
+                "applyWindowBlur on an already-attached dialog must attach the overlay immediately",
+                firstOverlay,
+            )
+            WindowBlurUtils.applyWindowBlur(dialog.window)
+            mainLooper.idle()
+            assertSame(
+                "Re-applying on an already-attached dialog must reuse the live overlay instead of recreating it",
+                firstOverlay,
+                hostDecor.findViewById(overlayId),
+            )
+            assertTrue(
+                "Already-attached fallback overlay must clear FLAG_DIM_BEHIND",
+                dialog.window!!.attributes.flags and dimFlag == 0,
+            )
+
+            dialog.dismiss()
+            mainLooper.idle()
+            assertTrue("Caller OnDismissListener must survive on an already-attached dialog", callerDismissed.get())
+            assertNull(
+                "Overlay must still be removed when the already-attached dialog dismisses",
+                hostDecor.findViewById<View>(overlayId),
+            )
+            assertTrue(
+                "Dismissing an already-attached dialog must restore FLAG_DIM_BEHIND",
+                dialog.window!!.attributes.flags and dimFlag != 0,
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun windowBlurUtilsUnshownDialogDoesNotRetainDecor() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+
+            var dialog: android.app.Dialog? =
+                MaterialAlertDialogBuilder(activity).setTitle("LeakCheck").create()
+            val dialogDecorRef = WeakReference(dialog!!.window!!.decorView)
+            WindowBlurUtils.applyWindowBlur(dialog!!.window)
+            dialog = null
+
+            var collected = false
+            for (attempt in 0 until 60) {
+                if (dialogDecorRef.get() == null) {
+                    collected = true
+                    break
+                }
+                System.gc()
+                System.runFinalization()
+                Thread.sleep(25)
+            }
+            assertTrue(
+                "Unshown blurred dialog decor must be collectible when caller drops all strong refs",
+                collected,
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun windowBlurUtilsSystemBlurFallbackRemovalMigratesAttachedSession() {
+        MmkvManager.encodeSettings(AppConfig.PREF_ENABLE_BLUR, true)
+        MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+        Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+
+        val overlayId = 2100000000
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        val controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.setTheme(R.style.AppThemeBase)
+            val hostDecor = activity.window.decorView as ViewGroup
+
+            val dialogA = MaterialAlertDialogBuilder(activity).setTitle("FallbackA").create()
+            WindowBlurUtils.applyWindowBlur(dialogA.window)
+            dialogA.show()
+            mainLooper.idle()
+            assertNotNull(
+                "Dialog A must show the fallback overlay initially",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
+            // System blur becomes available and dialog B applies native blur, which tears
+            // down the shared fallback overlay.
+            MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, true)
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = true
+            val blurBehindFlag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            val dialogB = MaterialAlertDialogBuilder(activity).setTitle("NativeB").create()
+            WindowBlurUtils.applyWindowBlur(dialogB.window)
+            dialogB.show()
+            mainLooper.idle()
+            assertNull(
+                "Fallback overlay must be removed once system blur takes over",
+                hostDecor.findViewById<View>(overlayId),
+            )
+            assertTrue(
+                "Dialog B must use native window blur",
+                dialogB.window!!.attributes.flags and blurBehindFlag != 0,
+            )
+            assertTrue(
+                "Still-attached dialog A must be migrated to native blur when fallback disappears",
+                dialogA.window!!.attributes.flags and blurBehindFlag != 0,
+            )
+            assertEquals(
+                "Dialog A migrated to system blur must receive the system dim amount",
+                WindowBlurUtils.SYSTEM_BLUR_DIM_AMOUNT,
+                dialogA.window!!.attributes.dimAmount,
+                0.001f,
+            )
+
+            // If system blur later becomes unavailable, re-applying on attached A must
+            // recover fallback blur instead of staying stuck inactive.
+            MmkvManager.encodeSettings(AppConfig.PREF_USE_SYSTEM_BLUR, false)
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
+            WindowBlurUtils.applyWindowBlur(dialogA.window)
+            mainLooper.idle()
+            assertNotNull(
+                "Re-applying on an attached dialog must restore the fallback overlay",
+                hostDecor.findViewById<View>(overlayId),
+            )
+
+            dialogB.dismiss()
+            dialogA.dismiss()
+            mainLooper.idle()
+            assertNull(hostDecor.findViewById<View>(overlayId))
+        } finally {
+            Round5ShadowWindowManagerImpl.crossWindowBlurEnabled = false
             controller.pause().stop().destroy()
         }
     }

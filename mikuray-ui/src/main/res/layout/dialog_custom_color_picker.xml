@@ -59,15 +59,13 @@
             android:layout_width="match_parent"
             android:layout_height="232dp"
             android:layout_marginTop="16dp"
-            app:actionMode="last"
-            app:selector="@drawable/colorpickerview_wheel" />
+            app:actionMode="last" />
 
         <com.skydoves.colorpickerview.sliders.BrightnessSlideBar
             android:id="@+id/brightness_slide_bar"
             android:layout_width="match_parent"
             android:layout_height="36dp"
-            android:layout_marginTop="12dp"
-            app:selector_BrightnessSlider="@drawable/colorpickerview_wheel" />
+            android:layout_marginTop="12dp" />
 
     </LinearLayout>
 </com.miku.ray.ui.dialog.CappedNestedScrollView>

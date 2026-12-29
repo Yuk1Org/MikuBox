@@ -116,6 +116,22 @@ class CustomColorPickerDialogTest {
     }
 
     @Test
+    fun colorPickerSelectorsDoNotUseWheelDrawable() {
+        val layout = File(
+            repoRoot(),
+            "mikuray-ui/src/main/res/layout/dialog_custom_color_picker.xml",
+        ).readText()
+        assertFalse(
+            "ColorPickerView must not set app:selector to colorpickerview_wheel",
+            layout.contains("app:selector=\"@drawable/colorpickerview_wheel\""),
+        )
+        assertFalse(
+            "BrightnessSlideBar must not set selector_BrightnessSlider to colorpickerview_wheel",
+            layout.contains("app:selector_BrightnessSlider=\"@drawable/colorpickerview_wheel\""),
+        )
+    }
+
+    @Test
     fun shownDialogUsesScrollablePaddedPreviewBrightnessAndCappedPicker() {
         val shown = showPicker(Color.parseColor("#6750A4"))
         val dialog = shown.dialog

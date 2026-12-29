@@ -1,17 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView
+<com.miku.ray.ui.dialog.CappedNestedScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:fillViewport="true">
+    android:clipToPadding="false"
+    android:fillViewport="true"
+    android:paddingHorizontal="?attr/dialogPreferredPadding"
+    android:paddingTop="?attr/dialogPreferredPadding"
+    android:paddingBottom="8dp"
+    android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingHorizontal="8dp"
-        android:paddingTop="12dp">
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/text_snowflakes_speed_value"
@@ -120,4 +123,4 @@
             app:labelBehavior="floating"
             app:tickVisibilityMode="hidden" />
     </LinearLayout>
-</ScrollView>
+</com.miku.ray.ui.dialog.CappedNestedScrollView>

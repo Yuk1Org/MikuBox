@@ -1008,7 +1008,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                         SettingsChangeManager.makeSetupGroupTab()
                         setupGroupTab()
                     }
-                }.show()
+                }.showBlur()
         }
 
         binding.btnQuickSubUpdate.setOnClickListener {

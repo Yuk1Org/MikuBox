@@ -7,9 +7,8 @@ import android.widget.Toast
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
 import com.miku.ray.MikuProfiles
+import com.miku.ray.util.showBlur
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,19 +49,18 @@ object ProfileGroupPicker {
     }
 
     fun create(context: Context, done: (MikuProfiles.Group) -> Unit) {
-        val input = TextInputEditText(context).apply { setSingleLine() }
-        val box = TextInputLayout(context).apply {
-            hint = context.getString(com.miku.ray.R.string.mihomo_group_name_hint)
-            val padding = (24 * resources.displayMetrics.density).toInt()
+        val input = outlinedDialogEditText(context) { setSingleLine() }
+        val box = outlinedDialogInputLayout(context, context.getString(com.miku.ray.R.string.mihomo_group_name_hint)).apply {
+            val padding = context.dialogPreferredPaddingPx()
             setPadding(padding, padding / 2, padding, 0)
             addView(input)
         }
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(context.getString(com.miku.ray.R.string.mihomo_group_create_title))
             .setView(box).setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok, null).create()
+            .setPositiveButton(android.R.string.ok, null)
+            .showBlur()
         var creating = false
-        dialog.setOnShowListener {
             val positive = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
             positive.setOnClickListener {
                 if (creating) return@setOnClickListener
@@ -81,8 +79,6 @@ object ProfileGroupPicker {
                         .onFailure { box.error = it.message }
                 }
             }
-        }
-        dialog.show()
     }
 
     fun manage(context: Context, done: () -> Unit) {
@@ -109,7 +105,7 @@ object ProfileGroupPicker {
                     )
                 }.toTypedArray()) { _, index -> confirmDelete(context, entries[index].first, done) }
             }
-            builder.show()
+            builder.showBlur()
         }
     }
 
@@ -129,7 +125,7 @@ object ProfileGroupPicker {
                         .onSuccess { done() }
                         .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
                 }
-            }.show()
+            }.showBlur()
     }
 
     fun choose(context: Context, selected: String, done: (MikuProfiles.Group) -> Unit) {
@@ -143,7 +139,7 @@ object ProfileGroupPicker {
                     done(groups[index])
                 }
                 .setNeutralButton(context.getString(com.miku.ray.R.string.mihomo_group_new_action)) { _, _ -> create(context, done) }
-                .setNegativeButton(android.R.string.cancel, null).show()
+                .setNegativeButton(android.R.string.cancel, null).showBlur()
         }
     }
 }

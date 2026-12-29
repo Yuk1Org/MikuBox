@@ -30,4 +30,18 @@
     <string name="profile_editor_visual">可视化</string>
     <string name="profile_editor_yaml">YAML</string>
     <string name="profile_editor_group">配置组 · %1$s</string>
+    <string name="profile_editor_edit_field">编辑字段</string>
+    <string name="profile_editor_edit_rule">编辑分流规则</string>
+    <string name="profile_editor_rule_type">规则类型</string>
+    <string name="profile_editor_rule_payload">匹配内容（MATCH 留空）</string>
+    <string name="profile_editor_rule_target">目标策略</string>
+    <string name="profile_editor_add">添加</string>
+    <string name="profile_editor_field_name">字段名</string>
+    <string name="profile_editor_field_value">值（YAML：字符串、数字、true、{} 或 []）</string>
+    <string name="profile_editor_invalid_value">值无效：%1$s</string>
+    <string name="profile_editor_rule_type_required">请输入规则类型</string>
+    <string name="profile_editor_rule_target_required">请输入目标策略</string>
+    <string name="profile_editor_rule_payload_required">请输入匹配内容</string>
+    <string name="profile_editor_value_extra_fields">值不能包含额外的 YAML 字段</string>
+    <string name="profile_editor_field_name_invalid">字段名为空或已存在</string>
 </resources>

@@ -30,4 +30,18 @@
     <string name="profile_editor_visual">Visual</string>
     <string name="profile_editor_yaml">YAML</string>
     <string name="profile_editor_group">Group · %1$s</string>
+    <string name="profile_editor_edit_field">Edit field</string>
+    <string name="profile_editor_edit_rule">Edit routing rule</string>
+    <string name="profile_editor_rule_type">Rule type</string>
+    <string name="profile_editor_rule_payload">Match content (leave empty for MATCH)</string>
+    <string name="profile_editor_rule_target">Target policy</string>
+    <string name="profile_editor_add">Add</string>
+    <string name="profile_editor_field_name">Field name</string>
+    <string name="profile_editor_field_value">Value (YAML: string, number, true, {} or [])</string>
+    <string name="profile_editor_invalid_value">Invalid value: %1$s</string>
+    <string name="profile_editor_rule_type_required">Enter a rule type</string>
+    <string name="profile_editor_rule_target_required">Enter a target policy</string>
+    <string name="profile_editor_rule_payload_required">Enter match content</string>
+    <string name="profile_editor_value_extra_fields">Value cannot contain extra YAML fields</string>
+    <string name="profile_editor_field_name_invalid">Field name is empty or already exists</string>
 </resources>

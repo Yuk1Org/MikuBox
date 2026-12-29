@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -797,6 +798,9 @@ func TestQ1DirectListenersCloseTrafficAndRebind(t *testing.T) {
 			for iter := 0; iter < 6; iter++ {
 				ln, err := tc.create()
 				if err != nil {
+					if iter == 0 && (tc.name == "tproxy_tcp" || tc.name == "tproxy_udp") && errors.Is(err, syscall.EPERM) {
+						t.Skipf("%s requires CAP_NET_ADMIN to set IP_TRANSPARENT; unprivileged runner: %v", tc.name, err)
+					}
 					t.Fatal(err)
 				}
 				addr := listenerAddress(ln)

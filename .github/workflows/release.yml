@@ -43,6 +43,9 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             "ndk;29.0.13599879" "cmake;3.22.1"
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Check locale key coverage
         run: python3 tools/locale-coverage.py --ci
 

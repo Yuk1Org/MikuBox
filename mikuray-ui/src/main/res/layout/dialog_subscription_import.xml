@@ -1,23 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView
+<com.miku.ray.ui.dialog.CappedNestedScrollView
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:layout_marginBottom="48dp"
-    android:layout_marginTop="48dp"
+    android:layout_height="wrap_content"
+    android:fillViewport="false"
     android:overScrollMode="ifContentScrolls"
     android:theme="@style/AppThemeAlertDialog">
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingBottom="0dp"
         android:paddingEnd="?attr/dialogPreferredPadding"
         android:paddingLeft="?attr/dialogPreferredPadding"
         android:paddingRight="?attr/dialogPreferredPadding"
         android:paddingStart="?attr/dialogPreferredPadding"
-        android:paddingTop="?attr/dialogPreferredPadding">
+        android:paddingTop="?attr/dialogPreferredPadding"
+        android:paddingBottom="?attr/dialogPreferredPadding">
         <TextView
             android:id="@android:id/message"
             android:layout_width="match_parent"
@@ -73,4 +72,4 @@
                 android:textColor="?attr/colorOnSurface" />
         </com.google.android.material.textfield.TextInputLayout>
     </LinearLayout>
-</ScrollView>
+</com.miku.ray.ui.dialog.CappedNestedScrollView>

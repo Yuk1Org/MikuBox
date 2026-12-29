@@ -85,11 +85,12 @@ class MainThreadProviderIoTest {
             as UiSettingsActivity.UiSettingsFragment
         val method = fragment.javaClass.getDeclaredMethod(
             "queryDisplayName",
+            android.content.Context::class.java,
             Uri::class.java,
             kotlin.coroutines.Continuation::class.java,
         ).apply { isAccessible = true }
 
-        val name = runBlocking { invokeSuspend(fragment, method, uri) } as String?
+        val name = runBlocking { invokeSuspend(fragment, method, context, uri) } as String?
 
         assertEquals("font.ttf", name)
         assertTrue("Provider query must run off main thread", RecordingProvider.queryThreads.isNotEmpty())

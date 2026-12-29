@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mainRepository = MainRepository(getApplication())
@@ -71,7 +72,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingServerRestartGuid: String? = null
     private var restartWatchdogJob: Job? = null
     private val reloadGeneration = AtomicLong(0L)
-    private var reloadJob: Job? = null
+    private val reloadJob = AtomicReference<Job?>(null)
     @Volatile
     private var serverCacheLoaded = false
     @Volatile
@@ -193,7 +194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        reloadJob?.cancel()
+        reloadJob.getAndSet(null)?.cancel()
         restartWatchdogJob?.cancel()
         cancelIpJobs()
         activeCurrentTestId?.let { mainRepository.sendMsg2Service(AppConfig.MSG_MEASURE_DELAY_CANCEL, it) }
@@ -259,7 +260,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshServerList(updateSubscription: Boolean = false): Job {
         val generation = synchronized(this) { reloadGeneration.incrementAndGet() }
-        reloadJob?.cancel()
         val released = AtomicBoolean(false)
         fun releaseRefresh() {
             if (!released.compareAndSet(false, true)) return
@@ -279,7 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (updateSubscription) {
                         updateConfigViaSubAll()
                         if (reloadGeneration.get() != generation) return@launch
-                        refreshAllGroupCaches()
+                        refreshAllGroupCaches(generation)
                     }
                     val targetSubId = subscriptionId
                     reloadServerListForGeneration(targetSubId, generation, notify = false)
@@ -298,7 +298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             throw t
         }
         job.invokeOnCompletion { releaseRefresh() }
-        reloadJob = job
+        reloadJob.getAndSet(job)?.cancel()
         return job
     }
 
@@ -321,9 +321,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun refreshAllGroupCaches() {
+    private fun refreshAllGroupCaches(generation: Long = reloadGeneration.get()) {
         val snapshots = buildAllGroupCaches()
         synchronized(this) {
+            if (reloadGeneration.get() != generation) return
             publishGroupCaches(snapshots)
         }
     }
@@ -348,10 +349,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @Synchronized
     fun removeServer(guid: String) {
+        val generation = reloadGeneration.get()
         serverList = Collections.unmodifiableList(serverList.filterNot { it == guid })
         MmkvManager.removeServer(guid)
         updateCache()
-        refreshAllGroupCaches()
+        refreshAllGroupCaches(generation)
         notifyListChanged(-1)
     }
 
@@ -453,9 +455,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @Synchronized
     fun togglePinServer(guid: String): Boolean {
+        val generation = reloadGeneration.get()
         val nowPinned = MmkvManager.togglePinnedServer(guid)
         updateCache()
-        refreshAllGroupCaches()
+        refreshAllGroupCaches(generation)
         notifyListChanged(-1)
         return nowPinned
     }
@@ -726,7 +729,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 subscriptionId = id
             }
         }
-        reloadJob?.cancel()
+        reloadJob.getAndSet(null)?.cancel()
         if (changed) {
             MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
@@ -743,13 +746,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 subscriptionId = id
             }
         }
-        reloadJob?.cancel()
         if (changed) {
             MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, id)
         }
-        reloadJob = viewModelScope.launch(Dispatchers.IO) {
+        val job = viewModelScope.launch(Dispatchers.IO) {
             reloadServerListForGeneration(id, generation, notify = true)
         }
+        reloadJob.getAndSet(job)?.cancel()
     }
 
     fun getSubscriptions(context: Context): List<GroupMapItem> {
@@ -892,8 +895,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         keywordFilter = keyword
-        groupCache.clear()
-        refreshAllGroupCaches()
+        val generation: Long
+        synchronized(this) {
+            groupCache.clear()
+            generation = reloadGeneration.get()
+        }
+        refreshAllGroupCaches(generation)
         reloadServerList()
     }
 

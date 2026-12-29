@@ -202,11 +202,14 @@ class BoundedAssetImportTest {
         val activity = launch(SettingsActivity::class.java)
         val fragment = activity.supportFragmentManager.findFragmentById(R.id.settings_container)
             as SettingsActivity.SettingsFragment
-        val method = fragment.javaClass.getDeclaredMethod("saveCustomBannerCharacter", Uri::class.java)
-            .apply { isAccessible = true }
+        val method = fragment.javaClass.getDeclaredMethod(
+            "saveCustomBannerCharacter",
+            Context::class.java,
+            Uri::class.java,
+        ).apply { isAccessible = true }
 
         val saved = try {
-            method.invoke(fragment, uri) as? String
+            method.invoke(fragment, context, uri) as? String
         } catch (error: java.lang.reflect.InvocationTargetException) {
             throw error.cause ?: error
         }
@@ -218,7 +221,7 @@ class BoundedAssetImportTest {
 
         val validUri = register("/valid-character.png") { java.io.ByteArrayInputStream("new-char".toByteArray()) }
         val validSaved = try {
-            method.invoke(fragment, validUri) as? String
+            method.invoke(fragment, context, validUri) as? String
         } catch (error: java.lang.reflect.InvocationTargetException) {
             throw error.cause ?: error
         }

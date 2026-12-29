@@ -33,10 +33,17 @@ object SensorTextController {
         if (server.isEmpty()) return ""
         if (server.startsWith("[") && server.endsWith("]") && server.length > 2) {
             val inner = server.substring(1, server.length - 1)
-            val masked = if (inner.contains(":")) maskIpv6(inner) else maskHostOrIpv4(inner)
+            val masked = if (inner.count { it == ':' } >= 2) maskIpv6(inner) else maskHostOrIpv4(inner)
             return "[$masked]"
         }
-        return if (server.contains(":")) maskIpv6(server) else maskHostOrIpv4(server)
+        val colons = server.count { it == ':' }
+        if (colons >= 2) return maskIpv6(server)
+        if (colons == 1) {
+            val host = server.substringBefore(':')
+            val port = server.substringAfterLast(':')
+            return "${maskHostOrIpv4(host)}:$port"
+        }
+        return maskHostOrIpv4(server)
     }
 
     private fun maskIpv6(addr: String): String {

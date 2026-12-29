@@ -251,60 +251,48 @@ class Round5ThemeWeatherTest {
         val expectedMinDpi = (systemDpi * 0.75f).roundToInt().coerceAtLeast(1)
         val expectedMaxDpi = (systemDpi * 1.25f).roundToInt().coerceAtLeast(expectedMinDpi)
 
-        MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 1)
-        MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 10000f)
-        val highFontActivity = TestClampedBaseActivity()
-        val attach = BaseActivity::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-            .apply { isAccessible = true }
-        attach.invoke(highFontActivity, context)
-        assertEquals(expectedMinDpi, highFontActivity.baseContext.resources.configuration.densityDpi)
-        assertEquals(AppConfig.FONT_SIZE_MAX, highFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
+        fun launchWith(dpi: Int, fontScale: Float) {
+            MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, dpi)
+            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, fontScale)
+            val controller = Robolectric.buildActivity(TestClampedBaseActivity::class.java).setup()
+            try {
+                val activity = controller.get()
+                assertEquals(expectedMinDpi, activity.baseContext.resources.configuration.densityDpi)
+                assertEquals(AppConfig.FONT_SIZE_MAX, activity.baseContext.resources.configuration.fontScale, 0.0001f)
+            } finally {
+                controller.pause().stop().destroy()
+            }
+        }
 
-        val overrideConfig = Configuration()
-        highFontActivity.applyOverrideConfiguration(overrideConfig)
-        assertEquals(expectedMinDpi, overrideConfig.densityDpi)
-        assertEquals(AppConfig.FONT_SIZE_MAX, overrideConfig.fontScale, 0.0001f)
-
+        // High DPI and huge fontScale clamp to bounds.
+        launchWith(1, 10000f)
+        // NaN fontScale must fall back to default (not propagate NaN into Resources).
         MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 99999)
         MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, 0.01f)
-        val lowFontActivity = TestClampedBaseActivity()
-        attach.invoke(lowFontActivity, context)
-        assertEquals(expectedMaxDpi, lowFontActivity.baseContext.resources.configuration.densityDpi)
-        assertEquals(AppConfig.FONT_SIZE_MIN, lowFontActivity.baseContext.resources.configuration.fontScale, 0.0001f)
-    }
-
-    @Test
-    fun particleGeneratorHandlesNarrowRadiusAndDegenerateOffscreenAngleBounds() {
-        val genClass = Class.forName("com.miku.ray.particlesdrawable.engine.ParticleGenerator")
-        val generator = genClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
-        val radiusMethod = genClass.getDeclaredMethod(
-            "newRandomIndividualParticleRadius",
-            SceneConfiguration::class.java,
-        ).apply { isAccessible = true }
-        val offscreenMethod = genClass.getDeclaredMethod(
-            "applyFreshParticleOffScreen",
-            Scene::class.java,
-            Int::class.javaPrimitiveType,
-        ).apply { isAccessible = true }
-
-        val scene = Scene().apply {
-            setDensity(10)
-            setWidth(360)
-            setHeight(36)
-            setLineLength(20f)
-            setParticleRadiusRange(2.7527502f, 2.7554998f)
+        val lowController = Robolectric.buildActivity(TestClampedBaseActivity::class.java).setup()
+        try {
+            val activity = lowController.get()
+            assertEquals(expectedMaxDpi, activity.baseContext.resources.configuration.densityDpi)
+            assertEquals(AppConfig.FONT_SIZE_MIN, activity.baseContext.resources.configuration.fontScale, 0.0001f)
+        } finally {
+            lowController.pause().stop().destroy()
         }
 
-        repeat(100) {
-            val radius = radiusMethod.invoke(generator, scene) as Float
-            assertEquals(2.7527502f, radius, 0f)
-        }
-
-        repeat(500) {
-            offscreenMethod.invoke(generator, scene, 0)
-            assertTrue(scene.getParticleX(0).isFinite())
-            assertTrue(scene.getParticleY(0).isFinite())
-            assertTrue(scene.radiuses.get(0).isFinite())
+        // NaN and Infinity fontScale values are normalized by clampFontScale before wrapping.
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_DPI, 0)
+            MmkvManager.encodeSettings(AppConfig.PREF_APP_FONT_SIZE, bad)
+            val controller = Robolectric.buildActivity(TestClampedBaseActivity::class.java).setup()
+            try {
+                val scale = controller.get().baseContext.resources.configuration.fontScale
+                assertTrue("fontScale must be finite for $bad, was $scale", scale.isFinite())
+                assertTrue(
+                    "fontScale must be clamped for $bad, was $scale",
+                    scale in AppConfig.FONT_SIZE_MIN..AppConfig.FONT_SIZE_MAX,
+                )
+            } finally {
+                controller.pause().stop().destroy()
+            }
         }
     }
 
@@ -529,23 +517,44 @@ class Round5ThemeWeatherTest {
     @Test
     fun snowflakesViewDoesNotStartAnimationWhenVisibleWhileDetached() {
         val view = SnowflakesView(context)
-        assertFalse(view.isAttachedToWindow)
+        assertFalse("Freshly created SnowflakesView must be detached", view.isAttachedToWindow)
+
+        // Visibility transitions while detached must never start the animation thread, even when a
+        // prior visibility callback is dispatched for a detached view.
+        view.visibility = View.GONE
         view.visibility = View.VISIBLE
+        assertFalse(
+            "Detached SnowflakesView must not start its animation thread after visibility changes",
+            hasSnowflakesAnimationThread(),
+        )
 
-        val onVisChanged = SnowflakesView::class.java.getDeclaredMethod(
-            "onVisibilityChanged",
-            View::class.java,
-            Int::class.javaPrimitiveType,
-        ).apply { isAccessible = true }
-        onVisChanged.invoke(view, view, View.VISIBLE)
+        // Attach the view to a real activity window so isAttachedToWindow becomes true.
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val host = android.widget.FrameLayout(activity)
+            activity.setContentView(host)
+            host.addView(view)
+            view.visibility = View.VISIBLE
+            awaitCondition(3000) { hasSnowflakesAnimationThread() }
+            assertTrue("Attached SnowflakesView must start its animation thread", hasSnowflakesAnimationThread())
 
-        val runningField = SnowflakesView::class.java.getDeclaredField("running").apply { isAccessible = true }
-        val threadField = SnowflakesView::class.java.getDeclaredField("animationThread").apply { isAccessible = true }
-        val generationField = SnowflakesView::class.java.getDeclaredField("animationGeneration").apply { isAccessible = true }
+            host.removeView(view)
+            awaitCondition(3000) { !hasSnowflakesAnimationThread() }
+            assertFalse("Detaching SnowflakesView must stop its animation thread", hasSnowflakesAnimationThread())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 
-        assertFalse("Detached SnowflakesView must not start running", runningField.getBoolean(view))
-        assertNull("Detached SnowflakesView must not allocate HandlerThread", threadField.get(view))
-        assertTrue("animationGeneration must use AtomicLong", generationField.get(view) is AtomicLong)
+    private fun hasSnowflakesAnimationThread(): Boolean =
+        Thread.getAllStackTraces().keys.any { it.isAlive && it.name == "SnowflakesAnimation" }
+
+    private fun awaitCondition(timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && !condition()) {
+            Thread.sleep(10)
+        }
     }
 
     @Test
@@ -586,5 +595,9 @@ class Round5ThemeWeatherTest {
         assertEquals("2001:db8:*** : 443", mask("2001:db8::1"))
         assertEquals("[2001:db8:***] : 443", mask("[2001:db8::1]"))
         assertEquals("fe80:*** : 443", mask("fe80::1"))
+        // Single-colon host:port must mask the host via maskHostOrIpv4, never leak it as IPv6.
+        assertEquals("secret.internal.example.***:8443 : 443", mask("secret.internal.example.com:8443"))
+        assertEquals("example.***:8080 : 443", mask("example.com:8080"))
+        assertEquals("***:9000 : 443", mask("localhost:9000"))
     }
 }

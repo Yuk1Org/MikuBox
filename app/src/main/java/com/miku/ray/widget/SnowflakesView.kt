@@ -48,8 +48,6 @@ class SnowflakesView @JvmOverloads constructor(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private var lastFrameTime = 0L
-    private var windTimeMs = 0f
     @Volatile
     private var running = false
     private val animationGeneration = AtomicLong(0L)
@@ -136,7 +134,8 @@ class SnowflakesView @JvmOverloads constructor(
 
         val generation = animationGeneration.incrementAndGet()
         running = true
-        lastFrameTime = SystemClock.uptimeMillis()
+        var lastFrameTime = 0L
+        var windTimeMs = 0f
 
         val thread = HandlerThread("SnowflakesAnimation")
         thread.start()
@@ -153,8 +152,9 @@ class SnowflakesView @JvmOverloads constructor(
                     (now - lastFrameTime).coerceIn(1L, FRAME_TIME_LIMIT_MS)
                 }
                 lastFrameTime = now
+                windTimeMs += dt.toFloat()
                 synchronized(flakesLock) {
-                    updateFlakes(dt.toFloat())
+                    updateFlakes(dt.toFloat(), windTimeMs)
                 }
                 postInvalidateOnAnimation()
 
@@ -178,8 +178,6 @@ class SnowflakesView @JvmOverloads constructor(
         animationRunnable = null
         animationHandler = null
         animationThread = null
-        lastFrameTime = 0L
-        windTimeMs = 0f
     }
     private fun refreshColor() {
         lastColor = try {
@@ -190,11 +188,10 @@ class SnowflakesView @JvmOverloads constructor(
         flakePaint.color = lastColor
     }
 
-    private fun updateFlakes(dtMs: Float) {
+    private fun updateFlakes(dtMs: Float, windTimeMs: Float) {
         val dt = dtMs / 16f
         val density = resources.displayMetrics.density
         val bottom = height.toFloat() + 12f * density
-        windTimeMs += dtMs
         val globalGust = (
             sin(windTimeMs * 0.00075f) * 0.65f +
             sin(windTimeMs * 0.00165f + 1.4f) * 0.35f

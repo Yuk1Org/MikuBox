@@ -83,7 +83,8 @@ class AboutUpdateActivity : BaseActivity() {
                         SettingsManager.preloadBanner(appContext, savedUri.toString())
                         if (!isUiAlive()) return@launch
                         navigateCheckUpdate?.refresh()
-                        requireContext().toastSuccess(getString(R.string.theme_banner_updated))
+                        val ctx = context ?: return@launch
+                        ctx.toastSuccess(getString(R.string.theme_banner_updated))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -120,11 +121,14 @@ class AboutUpdateActivity : BaseActivity() {
                     .setIcon(RemixR.drawable.rmx_delete_bin_line)
                     .setMessage(R.string.theme_banner_delete_summary)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val appContext = context?.applicationContext ?: return@setPositiveButton
                         lifecycleScope.launch {
-                            deleteOldFile(savedUri)
+                            deleteOldFile(appContext, savedUri)
                             MmkvManager.encodeSettings(AppConfig.PREF_CUSTOM_THEME_BANNER_URI, "")
+                            if (!isAdded) return@launch
+                            val ctx = context ?: return@launch
                             navigateCheckUpdate?.refresh()
-                            requireContext().snackbarSuccess(getString(R.string.theme_banner_delete_summary), title = getString(R.string.title_alerter_success))
+                            ctx.snackbarSuccess(getString(R.string.theme_banner_delete_summary), title = getString(R.string.title_alerter_success))
                         }
                     }
                     .setNegativeButton(android.R.string.cancel, null)

@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -424,7 +425,14 @@ fun outlinedDialogInputLayout(context: Context, hint: CharSequence? = null): Tex
 fun outlinedDialogEditText(
     context: Context,
     configure: TextInputEditText.() -> Unit = {},
-): TextInputEditText = TextInputEditText(context).apply {
-    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    configure()
+): TextInputEditText {
+    val outlinedEditContext = ContextThemeWrapper(
+        context,
+        com.google.android.material.R.style.ThemeOverlay_Material3_TextInputEditText_OutlinedBox,
+    )
+    return TextInputEditText(outlinedEditContext).apply {
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        configure()
+        background = null
+    }
 }

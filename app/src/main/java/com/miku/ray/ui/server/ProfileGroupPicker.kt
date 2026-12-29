@@ -61,24 +61,24 @@ object ProfileGroupPicker {
             .setPositiveButton(android.R.string.ok, null)
             .showBlur()
         var creating = false
-            val positive = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
-            positive.setOnClickListener {
-                if (creating) return@setOnClickListener
-                val name = input.text?.toString().orEmpty()
-                creating = true
-                positive.isEnabled = false
-                context.launchUi {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { requireNotNull(MikuProfiles.impl).createGroup(name) }
-                    }
-                    creating = false
-                    if (context.isUiDestroyed()) return@launchUi
-                    positive.isEnabled = true
-                    result
-                        .onSuccess { dialog.dismiss(); done(it) }
-                        .onFailure { box.error = it.message }
+        val positive = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+        positive.setOnClickListener {
+            if (creating) return@setOnClickListener
+            val name = input.text?.toString().orEmpty()
+            creating = true
+            positive.isEnabled = false
+            context.launchUi {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { requireNotNull(MikuProfiles.impl).createGroup(name) }
                 }
+                creating = false
+                if (context.isUiDestroyed()) return@launchUi
+                positive.isEnabled = true
+                result
+                    .onSuccess { dialog.dismiss(); done(it) }
+                    .onFailure { box.error = it.message }
             }
+        }
     }
 
     fun manage(context: Context, done: () -> Unit) {

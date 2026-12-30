@@ -66,3 +66,5 @@ Green:
 - No emulator run.
 
 IME insets need API 30+, so the Robolectric suite runs on sdk 31. An earlier sdk 29 green attempt left the editor padding at 48px because the IME inset was dropped.
+
+Implementation commit: `ff77aa1d6c463cbc3da8c33d3bdc1e57c50c486e`

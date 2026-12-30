@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Looper
 import android.text.TextUtils
@@ -19,11 +21,12 @@ import com.google.android.material.appbar.CollapsingToolbarLayout
 import com.miku.ray.MikuRouting
 import com.miku.ray.R
 import com.miku.ray.ui.main.ProxyGroupsActivity
+import com.miku.ray.ui.main.TabPillMaskLayout
 import com.miku.ray.ui.main.TabStripSupport
 import com.miku.ray.util.getColorAttr
-import com.tencent.mmkv.MMKV
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -33,72 +36,33 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
-import org.robolectric.shadow.api.Shadow
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.fakes.RoboMenuItem
 import kotlin.math.abs
-
-@Implements(MMKV::class)
-class ShadowProxyGroupsMmkv {
-    @Implementation
-    fun decodeString(key: String): String? = values[key]
-
-    @Implementation
-    fun decodeString(key: String, defaultValue: String?): String? = values[key] ?: defaultValue
-
-    @Implementation
-    fun encode(key: String, value: String?): Boolean {
-        if (value == null) values.remove(key) else values[key] = value
-        return true
-    }
-
-    @Implementation
-    fun decodeBool(key: String, defaultValue: Boolean): Boolean = boolValues[key] ?: defaultValue
-
-    @Implementation
-    fun encode(key: String, value: Boolean): Boolean {
-        boolValues[key] = value
-        return true
-    }
-
-    companion object {
-        val values = mutableMapOf<String, String>()
-        val boolValues = mutableMapOf<String, Boolean>()
-
-        fun reset() {
-            values.clear()
-            boolValues.clear()
-        }
-
-        @JvmStatic
-        @Implementation
-        fun mmkvWithID(mmapID: String, mode: Int): MMKV = Shadow.newInstanceOf(MMKV::class.java)
-    }
-}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
     sdk = [29],
     application = Application::class,
-    shadows = [ShadowProxyGroupsMmkv::class],
+    shadows = [UiFeedbackShadowMmkv::class],
 )
 class ProxyGroupsAndTabStripTest {
 
     @Before
     fun setUp() {
-        ShadowProxyGroupsMmkv.reset()
+        UiFeedbackShadowMmkv.reset()
         MikuRouting.impl = null
     }
 
     @After
     fun tearDown() {
         MikuRouting.impl = null
-        ShadowProxyGroupsMmkv.reset()
+        UiFeedbackShadowMmkv.reset()
     }
 
     @Test
-    fun midSlideTabTintFollowsIndicatorOverlapInsteadOfInstantSelectedFlip() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun midSlidePillMaskKeepsCoveredAndUncoveredPixelsUnblended() {
         val context = themedContext()
         val tabLayout = TabLayout(context).apply {
             tabMode = TabLayout.MODE_SCROLLABLE
@@ -110,14 +74,10 @@ class ProxyGroupsAndTabStripTest {
 
         val first = TabStripSupport.inflateTabView(LayoutInflater.from(context), tabLayout)
         first.findViewById<TextView>(R.id.tab_label).text = "Auto"
-        first.findViewById<TextView>(R.id.tab_badge).apply {
-            text = "2"
-            visibility = View.VISIBLE
-        }
         val second = TabStripSupport.inflateTabView(LayoutInflater.from(context), tabLayout)
-        second.findViewById<TextView>(R.id.tab_label).text = "VeryLongGroupName"
+        second.findViewById<TextView>(R.id.tab_label).text = "Streaming-Very-Lo"
         second.findViewById<TextView>(R.id.tab_badge).apply {
-            text = "8"
+            text = "4"
             visibility = View.VISIBLE
         }
         tabLayout.addTab(tabLayout.newTab().setCustomView(first))
@@ -127,27 +87,110 @@ class ProxyGroupsAndTabStripTest {
         tabLayout.getTabAt(0)?.select()
         layoutTabStrip(tabLayout)
 
+        val mask = second as TabPillMaskLayout
+        assertTrue("Tab content root must be TabPillMaskLayout", mask.width > 0 && mask.height > 0)
+        val pillRight = mask.width / 2f
+        mask.setIndicatorMask(0f, 0f, pillRight, mask.height.toFloat(), mask.height / 2f)
+
+        val uncovered = context.getColorAttr(com.google.android.material.R.attr.colorOnSurfaceVariant)
+        val covered = context.getColorAttr(com.google.android.material.R.attr.colorOnPrimary)
+        val primary = context.getColorAttr(androidx.appcompat.R.attr.colorPrimary)
+        val card = context.getColorAttr(com.google.android.material.R.attr.colorSurface)
+        val blended = ColorUtils.blendARGB(uncovered, covered, 0.5f)
+
+        val bitmap = Bitmap.createBitmap(mask.width, mask.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(card)
+        mask.draw(canvas)
+
+        val cut = pillRight.toInt()
+        val leftCovered = countNear(bitmap, 0, cut, covered)
+        val rightUncovered = countNear(bitmap, cut, mask.width, uncovered)
+        val leftBlended = countNear(bitmap, 0, cut, blended)
+        val rightBlended = countNear(bitmap, cut, mask.width, blended)
+        assertTrue(
+            "Inside-pill label pixels must stay colorOnPrimary, not mid-grey; coveredHits=$leftCovered blendedHits=$leftBlended",
+            leftCovered > 8 && leftBlended == 0,
+        )
+        assertTrue(
+            "Outside-pill label pixels must stay colorOnSurfaceVariant, not mid-grey; uncoveredHits=$rightUncovered blendedHits=$rightBlended",
+            rightUncovered > 8 && rightUncovered > rightBlended * 2,
+        )
+        assertTrue(
+            "Inside-pill text must stay readable on the teal pill, contrast=${contrastRatio(covered, primary)}",
+            contrastRatio(covered, primary) > 2.51f,
+        )
+
+        val badge = mask.findViewById<TextView>(R.id.tab_badge)
+        val badgeFillX = (badge.left + 3).coerceAtMost(badge.right - 1)
+        val badgeFillY = badge.top + badge.height / 2
+        val badgeFill = bitmap.getPixel(badgeFillX, badgeFillY)
+        if (badgeFillX < cut) {
+            assertTrue(
+                "Badge fill inside the pill must invert to colorOnPrimary, actual=${hex(badgeFill)}",
+                colorDistance(badgeFill, covered) <= 36,
+            )
+        } else {
+            assertTrue(
+                "Badge fill outside the pill must stay colorPrimary, actual=${hex(badgeFill)}",
+                colorDistance(badgeFill, primary) <= 36,
+            )
+        }
+
+        mask.setIndicatorMask(
+            badge.left.toFloat(),
+            0f,
+            badge.right.toFloat(),
+            mask.height.toFloat(),
+            mask.height / 2f,
+        )
+        canvas.drawColor(card)
+        mask.draw(canvas)
+        val invertedFill = bitmap.getPixel(badgeFillX, badgeFillY)
+        assertTrue(
+            "Badge covered by the pill must use colorOnPrimary fill, actual=${hex(invertedFill)} primary=${hex(primary)}",
+            colorDistance(invertedFill, covered) <= 36 && colorDistance(invertedFill, primary) > 36,
+        )
+        val badgeTextPixel = firstNear(bitmap, badge.left, badge.top, badge.right, badge.bottom, primary)
+        assertTrue(
+            "Badge number inside the pill must stay colorPrimary, found=${badgeTextPixel?.let(::hex)}",
+            badgeTextPixel != null,
+        )
+
+        val resting = mask.findViewById<TextView>(R.id.tab_label).currentTextColor
+        assertTrue(
+            "Resting label color must not stay blended grey after the mask pass, actual=${hex(resting)}",
+            colorDistance(resting, blended) > 24,
+        )
+
         tabLayout.getTabAt(1)?.select()
         tabLayout.setScrollPosition(0, 0.5f, false, true)
         layoutTabStrip(tabLayout)
         TabStripSupport.refresh(tabLayout)
-
-        val uncovered = context.getColorAttr(com.google.android.material.R.attr.colorOnSurfaceVariant)
-        val covered = context.getColorAttr(com.google.android.material.R.attr.colorOnPrimary)
-        val secondLabel = second.findViewById<TextView>(R.id.tab_label)
-        val coverage = indicatorCoverage(tabLayout, tabLayout.getTabAt(1)!!.view)
-        assertTrue("Mid-slide indicator should partially cover tab 1, coverage=$coverage", coverage in 0.05f..0.95f)
-
-        val expected = ColorUtils.blendARGB(uncovered, covered, coverage)
-        val actual = secondLabel.currentTextColor
+        val midBitmap = Bitmap.createBitmap(mask.width, mask.height, Bitmap.Config.ARGB_8888)
+        val midCanvas = Canvas(midBitmap)
+        midCanvas.drawColor(card)
+        mask.draw(midCanvas)
+        val label = mask.findViewById<TextView>(R.id.tab_label)
+        val indicator = tabLayout.tabSelectedIndicator!!.bounds
+        val tabView = tabLayout.getTabAt(1)!!.view
+        val midCut = (indicator.right - tabView.left - mask.left).coerceIn(label.left + 1, label.right - 1)
+        val midCovered = countNearRect(midBitmap, label.left, label.top, midCut, label.bottom, covered)
+        val midUncovered = countNearRect(midBitmap, midCut, label.top, label.right, label.bottom, uncovered)
+        val midBlended = countNearRect(midBitmap, label.left, label.top, label.right, label.bottom, blended)
         assertTrue(
-            "Tab 1 label must blend with indicator coverage, not flip instantly; coverage=$coverage actual=${hex(actual)} expected=${hex(expected)} selected=${hex(covered)} unselected=${hex(uncovered)}",
-            colorDistance(actual, expected) <= 24 && colorDistance(actual, covered) > 24,
+            "TabStripSupport mid-slide refresh must split the label at the pill, cut=$midCut covered=$midCovered uncovered=$midUncovered blended=$midBlended indicator=$indicator",
+            midCovered > 4 && midUncovered > 4 && midBlended < midUncovered,
         )
-        assertTrue(
-            "Mid-slide label must stay readable against both the pill and the card",
-            contrastRatio(actual, context.getColorAttr(androidx.appcompat.R.attr.colorPrimary)) >= 1.6f ||
-                coverage < 0.35f,
+
+        tabLayout.setScrollPosition(1, 0f, false, true)
+        layoutTabStrip(tabLayout)
+        TabStripSupport.refresh(tabLayout)
+        val selectedLabel = mask.findViewById<TextView>(R.id.tab_label)
+        assertEquals(
+            "Fully covered selected tab must rest on colorOnPrimary, actual=${hex(selectedLabel.currentTextColor)}",
+            covered,
+            selectedLabel.currentTextColor,
         )
     }
 
@@ -448,6 +491,12 @@ class ProxyGroupsAndTabStripTest {
         val root = LayoutInflater.from(context).inflate(R.layout.activity_proxy_groups, null)
         val list = root.findViewById<RecyclerView>(R.id.member_list)
         assertTrue("Member list must show a vertical scrollbar", list.isVerticalScrollBarEnabled)
+        assertFalse("Member list scrollbar must stay visible instead of fading", list.isScrollbarFadingEnabled)
+        assertEquals(
+            "Member list scrollbar must overlay inside the list gutter",
+            View.SCROLLBARS_INSIDE_OVERLAY,
+            list.scrollBarStyle,
+        )
         assertEquals(
             "Member list overscroll must follow content",
             View.OVER_SCROLL_IF_CONTENT_SCROLLS,
@@ -510,6 +559,12 @@ class ProxyGroupsAndTabStripTest {
             "Landscape toolbar must be shorter than the large collapsing title, height=${collapsing.layoutParams.height} large=$largeSize",
             collapsing.layoutParams.height in 1 until largeSize,
         )
+        val list = root.findViewById<RecyclerView>(R.id.member_list)
+        assertTrue("Landscape member list must show a vertical scrollbar", list.isVerticalScrollBarEnabled)
+        assertFalse(
+            "Landscape member list scrollbar must stay visible instead of fading",
+            list.isScrollbarFadingEnabled,
+        )
     }
 
     private fun themedContext(fontScale: Float = 1.0f): Context {
@@ -529,15 +584,6 @@ class ProxyGroupsAndTabStripTest {
         tabLayout.draw(android.graphics.Canvas())
     }
 
-    private fun indicatorCoverage(tabLayout: TabLayout, tabView: View): Float {
-        val indicator = tabLayout.tabSelectedIndicator?.bounds ?: return 0f
-        val left = tabView.left
-        val right = tabView.right
-        val overlap = (minOf(right, indicator.right) - maxOf(left, indicator.left)).coerceAtLeast(0)
-        val width = (right - left).coerceAtLeast(1)
-        return overlap.toFloat() / width.toFloat()
-    }
-
     private fun colorDistance(a: Int, b: Int): Int {
         return abs(Color.red(a) - Color.red(b)) +
             abs(Color.green(a) - Color.green(b)) +
@@ -551,6 +597,48 @@ class ProxyGroupsAndTabStripTest {
     }
 
     private fun hex(color: Int): String = String.format("#%08X", color)
+
+    private fun countNear(bitmap: Bitmap, left: Int, right: Int, color: Int): Int {
+        return countNearRect(bitmap, left, 0, right, bitmap.height, color)
+    }
+
+    private fun countNearRect(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        color: Int,
+    ): Int {
+        var hits = 0
+        val start = left.coerceAtLeast(0)
+        val end = right.coerceAtMost(bitmap.width)
+        val topEdge = top.coerceAtLeast(0)
+        val bottomEdge = bottom.coerceAtMost(bitmap.height)
+        for (x in start until end) {
+            for (y in topEdge until bottomEdge) {
+                if (colorDistance(bitmap.getPixel(x, y), color) <= 28) hits++
+            }
+        }
+        return hits
+    }
+
+    private fun firstNear(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        color: Int,
+    ): Int? {
+        for (x in left.coerceAtLeast(0) until right.coerceAtMost(bitmap.width)) {
+            for (y in top.coerceAtLeast(0) until bottom.coerceAtMost(bitmap.height)) {
+                val pixel = bitmap.getPixel(x, y)
+                if (colorDistance(pixel, color) <= 28) return pixel
+            }
+        }
+        return null
+    }
 
     private fun launchProxyGroups(): ProxyGroupsActivity {
         val context = RuntimeEnvironment.getApplication()

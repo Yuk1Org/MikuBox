@@ -130,7 +130,10 @@
             android:clipToPadding="false"
             android:paddingBottom="16dp"
             android:overScrollMode="ifContentScrolls"
-            android:scrollbars="vertical" />
+            android:scrollbars="vertical"
+            android:fadeScrollbars="false"
+            android:scrollbarStyle="insideOverlay"
+            android:scrollbarSize="3dp" />
 
         <TextView
             android:id="@+id/groups_empty"

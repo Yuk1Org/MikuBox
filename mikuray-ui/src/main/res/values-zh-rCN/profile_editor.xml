@@ -11,8 +11,14 @@
     <string name="profile_editor_general">基础设置</string>
     <string name="profile_editor_sections">配置内容</string>
     <string name="profile_editor_empty">暂无条目</string>
-    <string name="profile_editor_fields">%1$d 个字段</string>
-    <string name="profile_editor_items">%1$d 个条目</string>
+    <plurals name="profile_editor_fields">
+        <item quantity="one">%1$d 个字段</item>
+        <item quantity="other">%1$d 个字段</item>
+    </plurals>
+    <plurals name="profile_editor_items">
+        <item quantity="one">%1$d 个条目</item>
+        <item quantity="other">%1$d 个条目</item>
+    </plurals>
     <string name="profile_editor_item">第 %1$d 项</string>
     <string name="profile_editor_enabled">已开启</string>
     <string name="profile_editor_disabled">已关闭</string>

@@ -38,12 +38,12 @@
     <string name="mihomo_process_requirement">需要 Android 10 或更高版本，且 VPN 已连接</string>
     <string name="mihomo_performance">Mihomo 性能与连接</string>
     <string name="mihomo_app_diagnostics">应用与诊断</string>
-    <string name="mihomo_append_system">追加系统 DNS · dns.append-system</string>
-    <string name="mihomo_filter_country">备用 DNS 过滤地区 · dns.fallback-filter.geoip-code</string>
-    <string name="mihomo_filter_geosite">备用 DNS 站点分类 · dns.fallback-filter.geosite</string>
-    <string name="mihomo_filter_domain">备用 DNS 域名过滤 · dns.fallback-filter.domain</string>
-    <string name="mihomo_allow_bypass">允许应用绕过 VPN · vpn.allow-bypass</string>
-    <string name="mihomo_ipv6_inbound">接管 IPv6 流量 · vpn.ipv6-inbound</string>
-    <string name="mihomo_proxy_exclusions">系统代理绕过域名 · vpn.proxy-exclusions</string>
+    <string name="mihomo_append_system">追加系统 DNS</string>
+    <string name="mihomo_filter_country">备用 DNS 过滤地区</string>
+    <string name="mihomo_filter_geosite">备用 DNS 站点分类</string>
+    <string name="mihomo_filter_domain">备用 DNS 域名过滤</string>
+    <string name="mihomo_allow_bypass">允许应用绕过 VPN</string>
+    <string name="mihomo_ipv6_inbound">接管 IPv6 流量</string>
+    <string name="mihomo_proxy_exclusions">系统代理绕过域名</string>
     <string name="mihomo_script_select_profile">请先选择已下载的配置。</string>
 </resources>

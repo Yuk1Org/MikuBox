@@ -825,6 +825,7 @@
     <string name="uwu_version_code_title">版本代码</string>
     <string name="uwu_package_name_title">包名</string>
     <string name="uwu_mikubox_author_title">作者</string>
+    <string name="uwu_mikubox_author_summary" translatable="false">HatsuneMikuUwU</string>
     <string name="uwu_build_date_title">构建日期</string>
     <string name="uwu_update_summary">来更新 %1$s 吧，主人！</string>
     <string name="uwu_about_version_title">关于应用</string>

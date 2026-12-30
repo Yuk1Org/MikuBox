@@ -811,6 +811,7 @@ yang kamu butuhin."</string>
     <string name="uwu_version_code_title">Kode Versi</string>
     <string name="uwu_package_name_title">Nama Paket</string>
     <string name="uwu_mikubox_author_title">Pembuat</string>
+    <string name="uwu_mikubox_author_summary" translatable="false">HatsuneMikuUwU</string>
     <string name="uwu_build_date_title">Tanggal Build</string>
     <string name="uwu_update_summary">Yuk update %1$s master!</string>
     <string name="uwu_about_version_title">Tentang Aplikasi</string>
@@ -1581,21 +1582,21 @@ yang kamu butuhin."</string>
     <string name="mihomo_groups_auto">Otomatis</string>
     <string name="mihomo_setting_allow_lan">Izinkan LAN · allow-lan</string>
     <string name="mihomo_setting_disable_keep_alive">Nonaktifkan keep-alive · disable-keep-alive</string>
-    <string name="mihomo_setting_dns_cache_algorithm">Algoritma cache DNS · dns.cache-algorithm</string>
-    <string name="mihomo_setting_dns_default_nameserver">Server nama DNS bootstrap · dns.default-nameserver</string>
-    <string name="mihomo_setting_dns_direct_nameserver">Server nama DNS trafik langsung · dns.direct-nameserver</string>
-    <string name="mihomo_setting_dns_direct_nameserver_follow_policy">Server nama langsung mengikuti kebijakan · dns.direct-nameserver-follow-policy</string>
-    <string name="mihomo_setting_dns_enhanced_mode">Mode DNS yang disempurnakan · dns.enhanced-mode</string>
-    <string name="mihomo_setting_dns_fake_ip_filter">Daftar filter Fake-IP · dns.fake-ip-filter</string>
-    <string name="mihomo_setting_dns_fake_ip_range">Rentang Fake-IP · dns.fake-ip-range</string>
-    <string name="mihomo_setting_dns_fallback">Server DNS cadangan · dns.fallback</string>
-    <string name="mihomo_setting_dns_ipv6">Resolusi DNS IPv6 · dns-ipv6</string>
-    <string name="mihomo_setting_dns_nameserver">Server nama DNS · dns.nameserver</string>
-    <string name="mihomo_setting_dns_prefer_h3">Utamakan HTTP/3 · dns-prefer-h3</string>
-    <string name="mihomo_setting_dns_proxy_server_nameserver">Server nama DNS domain proksi · dns.proxy-server-nameserver</string>
-    <string name="mihomo_setting_dns_respect_rules">DNS mengikuti aturan routing · dns.respect-rules</string>
-    <string name="mihomo_setting_dns_use_hosts">Gunakan hosts · dns.use-hosts</string>
-    <string name="mihomo_setting_dns_use_system_hosts">Gunakan hosts sistem · dns.use-system-hosts</string>
+    <string name="mihomo_setting_dns_cache_algorithm">Algoritma cache DNS</string>
+    <string name="mihomo_setting_dns_default_nameserver">Server nama DNS bootstrap</string>
+    <string name="mihomo_setting_dns_direct_nameserver">Server nama DNS trafik langsung</string>
+    <string name="mihomo_setting_dns_direct_nameserver_follow_policy">Server nama langsung mengikuti kebijakan</string>
+    <string name="mihomo_setting_dns_enhanced_mode">Mode DNS yang disempurnakan</string>
+    <string name="mihomo_setting_dns_fake_ip_filter">Daftar filter Fake-IP</string>
+    <string name="mihomo_setting_dns_fake_ip_range">Rentang Fake-IP</string>
+    <string name="mihomo_setting_dns_fallback">Server DNS cadangan</string>
+    <string name="mihomo_setting_dns_ipv6">Resolusi DNS IPv6</string>
+    <string name="mihomo_setting_dns_nameserver">Server nama DNS</string>
+    <string name="mihomo_setting_dns_prefer_h3">Utamakan HTTP/3</string>
+    <string name="mihomo_setting_dns_proxy_server_nameserver">Server nama DNS domain proksi</string>
+    <string name="mihomo_setting_dns_respect_rules">DNS mengikuti aturan routing</string>
+    <string name="mihomo_setting_dns_use_hosts">Gunakan hosts</string>
+    <string name="mihomo_setting_dns_use_system_hosts">Gunakan hosts sistem</string>
     <string name="mihomo_setting_find_process_mode">Pencocokan proses · find-process-mode</string>
     <string name="mihomo_setting_geodata_loader">Pemuat geodata · geodata-loader</string>
     <string name="mihomo_setting_geodata_mode">Mode geodata · geodata-mode</string>
@@ -1697,12 +1698,18 @@ yang kamu butuhin."</string>
     <string name="profile_editor_disabled">Nonaktif</string>
     <string name="profile_editor_empty">Belum ada entri</string>
     <string name="profile_editor_enabled">Aktif</string>
-    <string name="profile_editor_fields">%1$d field</string>
+    <plurals name="profile_editor_fields">
+        <item quantity="one">%1$d field</item>
+        <item quantity="other">%1$d field</item>
+    </plurals>
     <string name="profile_editor_general">Umum</string>
     <string name="profile_editor_group">Grup · %1$s</string>
     <string name="profile_editor_hint">Simpan, lalu sambungkan ulang. Edit visual menghapus komentar YAML.</string>
     <string name="profile_editor_item">Entri %1$d</string>
-    <string name="profile_editor_items">%1$d entri</string>
+    <plurals name="profile_editor_items">
+        <item quantity="one">%1$d entri</item>
+        <item quantity="other">%1$d entri</item>
+    </plurals>
     <string name="profile_editor_log_level">Level log</string>
     <string name="profile_editor_mixed_port">Mixed port</string>
     <string name="profile_editor_mode">Mode routing</string>

@@ -11,8 +11,14 @@
     <string name="profile_editor_general">General</string>
     <string name="profile_editor_sections">Configuration</string>
     <string name="profile_editor_empty">No entries yet</string>
-    <string name="profile_editor_fields">%1$d fields</string>
-    <string name="profile_editor_items">%1$d entries</string>
+    <plurals name="profile_editor_fields">
+        <item quantity="one">%1$d field</item>
+        <item quantity="other">%1$d fields</item>
+    </plurals>
+    <plurals name="profile_editor_items">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
     <string name="profile_editor_item">Item %1$d</string>
     <string name="profile_editor_enabled">Enabled</string>
     <string name="profile_editor_disabled">Disabled</string>

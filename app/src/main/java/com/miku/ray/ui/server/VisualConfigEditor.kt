@@ -135,8 +135,8 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
             else -> value?.toString() ?: "null"
         }
         val summary = when {
-            value is Map<*, *> -> listOfNotNull(value["type"], value["server"]).joinToString(" · ").ifBlank { context.getString(R.string.profile_editor_fields, value.size) }
-            value is List<*> -> context.getString(R.string.profile_editor_items, value.size)
+            value is Map<*, *> -> listOfNotNull(value["type"], value["server"]).joinToString(" · ").ifBlank { context.resources.getQuantityString(R.plurals.profile_editor_fields, value.size, value.size) }
+            value is List<*> -> context.resources.getQuantityString(R.plurals.profile_editor_items, value.size, value.size)
             path.lastOrNull() == "rules" -> value.toString().substringAfter(',')
             value is Boolean -> if (value) text(R.string.profile_editor_enabled) else text(R.string.profile_editor_disabled)
             key is String -> value?.toString() ?: "null"

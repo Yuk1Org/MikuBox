@@ -71,66 +71,45 @@
         android:clipToPadding="false"
         app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/recycler_view"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:nestedScrollingEnabled="false"
-                tools:listitem="@layout/item_recycler_routing_setting" />
-
-    </androidx.core.widget.NestedScrollView>
-
-    <FrameLayout
-        android:id="@+id/layout_empty_state"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone"
-        app:layout_behavior="@string/appbar_scrolling_view_behavior">
-
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:layout_marginBottom="40dp"
-            android:gravity="center"
             android:orientation="vertical"
-            android:paddingEnd="40dp"
-            android:paddingStart="40dp">
-
-            <FrameLayout
-                android:layout_width="152dp"
-                android:layout_height="152dp"
-                android:layout_marginBottom="20dp">
-
-                <ImageView
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:alpha="0.30"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/uwu_bg_icon"
-                    app:tint="?attr/colorPrimary" />
-
-                <ImageView
-                    android:layout_width="100dp"
-                    android:layout_height="100dp"
-                    android:layout_gravity="center"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/rmx_device_router_line"
-                    app:tint="?attr/colorPrimary" />
-
-            </FrameLayout>
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="16dp">
 
             <TextView
-                android:id="@+id/text_empty_state"
-                android:layout_width="wrap_content"
+                android:id="@+id/routing_description"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center"
-                android:text="@string/empty_routing_list_message"
-                android:textAppearance="?attr/textAppearanceTitleMedium"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/mihomo_routing_description"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
                 android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/routing_apply_now"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:minHeight="48dp"
+                android:text="@string/mihomo_routing_apply_now"
+                android:textAllCaps="false"
+                app:cornerRadius="24dp" />
+
+            <LinearLayout
+                android:id="@+id/routing_profile_container"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:orientation="vertical" />
 
         </LinearLayout>
 
-    </FrameLayout>
+    </androidx.core.widget.NestedScrollView>
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

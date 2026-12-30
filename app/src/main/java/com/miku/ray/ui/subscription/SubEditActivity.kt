@@ -15,6 +15,7 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputLayout
 import com.miku.ray.MikuSubscriptions
 import com.miku.ray.R
+import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.ui.base.HelperBaseActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -73,6 +74,8 @@ class SubEditActivity : HelperBaseActivity() {
         formPopulated = savedInstanceState?.getBoolean("formPopulated", false) == true
         restoreCompleted = savedInstanceState == null
         setContentView(R.layout.activity_sub_edit)
+
+        findViewById<View>(R.id.edit_scroll_content).applyEdgeToEdgeListInsets()
 
         setupToolbar(
             findViewById<MaterialToolbar>(R.id.toolbar),

@@ -17,6 +17,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.miku.ray.MikuSubscriptions
 import com.miku.ray.R
+import com.miku.ray.extension.applyEdgeToEdgeListInsets
 import com.miku.ray.ui.base.HelperBaseActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +75,8 @@ class SubSettingActivity : HelperBaseActivity() {
         )
         recycler.layoutManager = LinearLayoutManager(this)
         recycler.adapter = adapter
+        recycler.clipToPadding = false
+        recycler.applyEdgeToEdgeListInsets()
         reload()
     }
 

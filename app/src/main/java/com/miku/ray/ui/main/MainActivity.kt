@@ -193,6 +193,9 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         window.statusBarColor = Color.TRANSPARENT
 
         binding.blurBottomStatus.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+                return@addOnLayoutChangeListener
+            }
             val status = binding.blurBottomStatus
             val margin = (status.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
             binding.routingMode.updateLayoutParams<ViewGroup.MarginLayoutParams> {
@@ -475,16 +478,31 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             val bottomStatus = view.findViewById<View>(R.id.blur_bottom_status)
             val quickActions = view.findViewById<View>(R.id.layout_quick_actions)
             val routingMode = view.findViewById<View>(R.id.routing_mode)
+            val bottomOverlay = view.findViewById<View>(R.id.layout_bottom_overlay)
             val routingBaseMargin = (routingMode?.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
 
             val baseMarginBottom = (16 * resources.displayMetrics.density).toInt() + systemBars.bottom
             val statusGap = resources.getDimensionPixelSize(R.dimen.padding_spacing_dp8)
+            val landscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
             fun applyBottomStatusMargin() {
                 val shifted = quickActionsEnabled && quickActions?.isVisible == true
+                if (landscape && bottomOverlay != null) {
+                    val resting = (8 * resources.displayMetrics.density).toInt() + systemBars.bottom
+                    (bottomOverlay.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+                        it.bottomMargin = if (shifted) resting + quickActions.height + statusGap else resting
+                        bottomOverlay.layoutParams = it
+                    }
+                    return
+                }
                 val bottomStatusParams = bottomStatus?.layoutParams as? ViewGroup.MarginLayoutParams
                 bottomStatusParams?.let {
-                    it.bottomMargin = if (shifted) baseMarginBottom + quickActions.height + statusGap else baseMarginBottom
+                    val resting = if (landscape) {
+                        (8 * resources.displayMetrics.density).toInt() + systemBars.bottom
+                    } else {
+                        baseMarginBottom
+                    }
+                    it.bottomMargin = if (shifted) resting + quickActions.height + statusGap else resting
                     bottomStatus.layoutParams = it
                 }
                 // The routing bar rides above the status strip; when the quick
@@ -492,7 +510,12 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                 // row covers its lower clickable half.
                 routingMode?.let { bar ->
                     (bar.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
-                        it.bottomMargin = routingBaseMargin + if (shifted) quickActions.height + statusGap else 0
+                        it.bottomMargin = if (landscape) {
+                            val resting = (8 * resources.displayMetrics.density).toInt() + systemBars.bottom
+                            if (shifted) resting + quickActions.height + statusGap else resting
+                        } else {
+                            routingBaseMargin + if (shifted) quickActions.height + statusGap else 0
+                        }
                         bar.layoutParams = it
                     }
                 }
@@ -845,7 +868,11 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         val heightPx = (heightDp * resources.displayMetrics.density).toInt()
 
         val lp = binding.bannerHome.layoutParams
-        lp.height = heightPx
+        lp.height = if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            minOf(heightPx, (72 * resources.displayMetrics.density).toInt())
+        } else {
+            heightPx
+        }
         binding.bannerHome.layoutParams = lp
         binding.headerImage.scaleType = ImageView.ScaleType.CENTER_CROP
     }
@@ -872,10 +899,15 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
         } else 0
 
         val paddingPx = (paddingDp * resources.displayMetrics.density).toInt()
+        val landscapePad = if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            minOf(paddingPx, (4 * resources.displayMetrics.density).toInt())
+        } else {
+            paddingPx
+        }
 
         binding.headerTopRow.setPadding(
             binding.headerTopRow.paddingLeft,
-            paddingPx,
+            landscapePad,
             binding.headerTopRow.paddingRight,
             binding.headerTopRow.paddingBottom
         )
@@ -1446,6 +1478,8 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
             withContext(Dispatchers.Main) {
                 if (isFinishing || isDestroyed || !isActive || generation != setupGroupTabGeneration) return@withContext
 
+                TabStripSupport.attach(binding.tabGroup)
+
                 val currentIds = (0 until binding.tabGroup.tabCount).map { binding.tabGroup.getTabAt(it)?.tag }
                 val structureUnchanged = currentIds == groups.map { it.id } &&
                 groupPagerAdapter.groups.map { it.icon } == groups.map { it.icon } &&
@@ -1456,6 +1490,8 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
 
                 if (structureUnchanged && binding.tabGroup.tabCount == groups.size) {
                     refreshTabBadges()
+                    TabStripSupport.syncGeometry(binding.tabGroup)
+                    TabStripSupport.scrollSelectedIntoView(binding.tabGroup)
                     return@withContext
                 }
 
@@ -1471,7 +1507,7 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                 tabMediator = TabLayoutMediator(binding.tabGroup, binding.viewPager) { tab, position ->
                     groupPagerAdapter.groups.getOrNull(position)?.let { group ->
                         tab.tag = group.id
-                        val tabView = LayoutInflater.from(this@MainActivity).inflate(R.layout.item_tab_group, null)
+                        val tabView = TabStripSupport.inflateTabView(layoutInflater, binding.tabGroup)
 
                         val tabIcon = tabView.findViewById<ImageView>(R.id.tab_icon)
                         val tabLabel = tabView.findViewById<TextView>(R.id.tab_label)
@@ -1494,11 +1530,10 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
 
                 if (targetIndex >= 0) {
                     binding.viewPager.setCurrentItem(targetIndex, false)
-
-                    binding.tabGroup.post {
-                        binding.tabGroup.setScrollPosition(targetIndex, 0f, true)
-                    }
+                    TabStripSupport.scrollSelectedIntoView(binding.tabGroup)
                 }
+
+                TabStripSupport.syncGeometry(binding.tabGroup)
 
                 val hasAnyGroup = groups.isNotEmpty()
                 binding.layoutTabWrapper.isVisible = hasAnyGroup
@@ -1527,6 +1562,8 @@ ShareConfigBottomSheet.OnShareOptionClickListener {
                     val count = groups.getOrNull(i)?.serverCount ?: 0
                     setBadgeVisibility(tabBadge, tabLabel, count)
                 }
+                TabStripSupport.syncGeometry(binding.tabGroup)
+                TabStripSupport.scrollSelectedIntoView(binding.tabGroup)
             }
         }
     }

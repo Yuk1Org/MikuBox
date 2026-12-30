@@ -96,11 +96,15 @@
                 <com.google.android.material.tabs.TabLayout
                     android:id="@+id/group_tab"
                     android:layout_width="match_parent"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="40dp"
                     android:background="@android:color/transparent"
+                    android:fadingEdgeLength="24dp"
+                    android:requiresFadingEdge="horizontal"
                     app:tabIndicator="@drawable/uwu_tabs_rounded_indicator"
                     app:tabIndicatorColor="?attr/colorPrimary"
                     app:tabIndicatorFullWidth="true"
+                    app:tabIndicatorGravity="stretch"
                     app:tabIndicatorHeight="40dp"
                     app:tabMinWidth="0dp"
                     app:tabMode="scrollable"
@@ -139,12 +143,14 @@
             android:layout_weight="1.0"
             android:clipToPadding="false"
             android:paddingBottom="16dp"
-            android:overScrollMode="never" />
+            android:overScrollMode="ifContentScrolls"
+            android:scrollbars="vertical" />
 
         <TextView
             android:id="@+id/groups_empty"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="0dp"
+            android:layout_weight="1"
             android:gravity="center"
             android:paddingBottom="32dp"
             android:paddingEnd="32dp"

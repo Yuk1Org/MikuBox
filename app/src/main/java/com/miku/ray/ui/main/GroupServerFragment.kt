@@ -175,16 +175,11 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
         val container = binding.layoutScrollButtons
         if (statusCard.height <= 0) return
 
-        val cardMarginBottom = (statusCard.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+        val cardMarginBottom = overlayBottomInset(statusCard)
         val gap = (16 * resources.displayMetrics.density).toInt()
         val desiredMargin = statusCard.height + cardMarginBottom + gap
         val recyclerView = binding.recyclerView
-        val listModeReduction = (32 * resources.displayMetrics.density).toInt()
-        val desiredBottomPadding = if (isDoubleColumnEnabled()) {
-            statusCard.height + cardMarginBottom + gap
-        } else {
-            maxOf(0, statusCard.height + cardMarginBottom - listModeReduction)
-        }
+        val desiredBottomPadding = statusCard.height + cardMarginBottom + gap
         if (recyclerView.paddingBottom != desiredBottomPadding) {
             recyclerView.setPadding(
                 recyclerView.paddingLeft,
@@ -199,6 +194,18 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
             containerParams.bottomMargin = desiredMargin
             container.layoutParams = containerParams
         }
+    }
+
+    private fun overlayBottomInset(view: View): Int {
+        var inset = 0
+        var current: View? = view
+        while (current != null) {
+            inset += (current.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+            val parent = current.parent as? View ?: break
+            if (parent.id == R.id.main_content) break
+            current = parent
+        }
+        return inset
     }
 
     private fun setScrollButtonsVisible(wantVisible: Boolean) {

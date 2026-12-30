@@ -12,13 +12,13 @@ An Android universal proxy toolchain powered by **Mihomo**.
 
 [![Banner](https://raw.githubusercontent.com/HatsuneMikuUwU/MikuBoxForAndroid/main/image/uwu_banner.png)]()
 
-## v0.2.14 VPN 路由就绪门禁与核心稳定性加固
+## v0.2.15 嵌入界面重构与后台更新检查修复
 
-- **VPN 路由就绪门禁（R5RC-08）**：`MikuVpnService` 在本轮 VPN `Network`、接口名、链路地址及 `TunSpec` 期望单播路由全部就绪后，才统一发布 `running`、`ConnectionStatus.Phase.CONNECTED` 与 `MSG_STATE_START_SUCCESS`（支持默认路由、`bypassLan="1"` 拆分公网路由与自定义路由），消除真实主界面刚显示“已连接”时外部应用新建连接命中物理网络并发生 `Connection reset` 的竞态。
-- **核心生命周期与深度审计加固**：合入退出 IP 探测直连隔离与退避、核心关闭准入排空与本地日志时区、48 项深度审计修复（隧道/解析器/Mixed/DoH/DoQ/Goja 沙箱/JNI、跨进程 MMKV 锁、WebDAV 重定向、导入/YAML 防护及不可变 UI 快照）。
-- **Round-5 根因修复（01–07）**：窗口模糊按 attach 生命周期驱动、滑块规格统一与越界钳制、天气缓存与时区一致性、UI 并发/掩码/搜索状态修复、Go Bridge 构造清理与 NAT socket 归属修复、Kotlin 核心与服务序列化/DNS 前缀校验，以及设备端探针跨轮结果隔离。
+- **二维码导出与嵌入界面重构（P0/P1/P2）**：二维码导出改为与分享菜单一致的 `uwu_*` `BottomSheet`（`#FFFFFFFF` 静区卡片、`MARGIN=4`、自适应尺寸、横屏双栏）；升级自定义取色器（HEX 预览卡片、亮度条、限高与横屏双栏）；修复更多菜单分组圆角动态重算、程序化表单真 M3 OutlinedBox 与四语种多语言化、测速进度列表限高与对比度、滑块/粒子/雪花/模糊弹窗边距与滚动、字体/指示器弹层高度、扫码系统栏 insets、主题色块无障碍与 `ExitPickerPanel` `48dp` 点击区；清理死布局 `dialog_custom_color.xml` 与 `dialog_config_filter.xml`。
+- **修复后台误触发自动检查更新**：将 `MikuApp` 的可选自动检查更新从 `onCreate()` 移至 `onActivityResumed()`（仅主进程且真实用户页面触发、每冷启动最多一次、结果返回仍在前景才弹提示），杜绝 WorkManager、小组件、磁贴或系统后台唤醒时频繁检查更新与弹窗。
+- **CI 测试稳定性**：预加载 Robolectric SQLite 并等待 WorkManager 启动完成，同时在启动测试后恢复默认未捕获异常处理器，消除 `CrashHandler.System.exit(10)` 偶发杀掉 Gradle 测试进程的问题。
 
-详见 [v0.2.14 更新说明](docs/releases/v0.2.14.md) 与 [v0.2.13 更新说明](docs/releases/v0.2.13.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
+详见 [v0.2.15 更新说明](docs/releases/v0.2.15.md) 与 [v0.2.14 更新说明](docs/releases/v0.2.14.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
 
 ## 配置与连接管理
 

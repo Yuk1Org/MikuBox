@@ -3,6 +3,7 @@ package com.miku.ray.ui.main
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
+import android.graphics.RectF
 import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
@@ -10,7 +11,6 @@ import android.view.View.MeasureSpec
 import android.view.ViewTreeObserver
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
 import com.google.android.material.tabs.TabLayout
@@ -22,8 +22,8 @@ import java.util.WeakHashMap
  * Shared sliding-tab chrome for the home group strip and the proxy-group strip.
  *
  * Material [TabLayout] flips `state_selected` as soon as a tab is chosen, while
- * the pill is still travelling. Label, icon, and badge colors therefore follow
- * the indicator's real horizontal overlap with each tab.
+ * the pill is still travelling. Each tab therefore clips label, icon, and badge
+ * painting to the indicator's real bounds instead of blending one flat color.
  */
 object TabStripSupport {
 
@@ -73,7 +73,7 @@ object TabStripSupport {
         val indicator = indicatorBounds(tabLayout)
         for (index in 0 until tabLayout.tabCount) {
             val tab = tabLayout.getTabAt(index) ?: continue
-            applyOverlapTint(tab, coverage(tab.view, indicator))
+            applyPillMask(tab, indicator)
         }
     }
 
@@ -99,7 +99,15 @@ object TabStripSupport {
 
     private fun indicatorBounds(tabLayout: TabLayout): Rect {
         val drawn = tabLayout.tabSelectedIndicator?.bounds
-        if (drawn != null && drawn.width() > 0) return Rect(drawn)
+        if (drawn != null && drawn.width() > 0) {
+            val bounds = Rect(drawn)
+            if (bounds.height() <= 0) {
+                val hostHeight = tabLayout.height.takeIf { it > 0 } ?: tabLayout.measuredHeight
+                bounds.top = 0
+                bounds.bottom = hostHeight.coerceAtLeast(0)
+            }
+            return bounds
+        }
         val selected = tabLayout.getTabAt(tabLayout.selectedTabPosition)?.view
         return if (selected != null && selected.width > 0) {
             Rect(selected.left, selected.top, selected.right, selected.bottom)
@@ -149,38 +157,41 @@ object TabStripSupport {
         }
     }
 
-    private fun coverage(tabView: View, indicator: Rect): Float {
-        if (indicator.width() <= 0 || tabView.width <= 0) {
-            return if (tabView.isSelected) 1f else 0f
+    private fun applyPillMask(tab: TabLayout.Tab, indicator: Rect) {
+        val mask = tab.customView as? TabPillMaskLayout ?: return
+        val tabView = tab.view
+        if (indicator.width() <= 0 || mask.width <= 0 || tabView.width <= 0) {
+            mask.clearIndicatorMask()
+            mask.applyRestingColors(tabView.isSelected || tab.isSelected)
+            return
         }
-        val overlap = (minOf(tabView.right, indicator.right) - maxOf(tabView.left, indicator.left)).coerceAtLeast(0)
-        return (overlap.toFloat() / tabView.width.toFloat()).coerceIn(0f, 1f)
+        val offset = offsetWithin(mask, tabView)
+        val left = (indicator.left - tabView.left - offset.first).toFloat()
+        val top = (indicator.top - tabView.top - offset.second).toFloat()
+        val right = (indicator.right - tabView.left - offset.first).toFloat()
+        val bottom = (indicator.bottom - tabView.top - offset.second).toFloat()
+        val overlaps = right > 0f && left < mask.width && bottom > 0f && top < mask.height
+        if (!overlaps) {
+            mask.clearIndicatorMask()
+            mask.applyRestingColors(false)
+            return
+        }
+        val radius = RectF(left, top, right, bottom).height() / 2f
+        mask.setIndicatorMask(left, top, right, bottom, radius)
+        val fullyCovered = left <= 0f && right >= mask.width.toFloat()
+        mask.applyRestingColors(fullyCovered)
     }
 
-    private fun applyOverlapTint(tab: TabLayout.Tab, coverage: Float) {
-        val custom = tab.customView ?: return
-        val context = custom.context
-        val uncovered = context.getColorAttr(com.google.android.material.R.attr.colorOnSurfaceVariant)
-        val covered = context.getColorAttr(com.google.android.material.R.attr.colorOnPrimary)
-        val primary = context.getColorAttr(androidx.appcompat.R.attr.colorPrimary)
-        val content = ColorUtils.blendARGB(uncovered, covered, coverage)
-
-        custom.findViewById<TextView>(R.id.tab_label)?.let { label ->
-            if (label.currentTextColor != content) label.setTextColor(content)
+    private fun offsetWithin(view: View, ancestor: View): Pair<Int, Int> {
+        var x = 0
+        var y = 0
+        var current: View? = view
+        while (current != null && current !== ancestor) {
+            x += current.left - current.scrollX
+            y += current.top - current.scrollY
+            current = current.parent as? View
         }
-        custom.findViewById<ImageView>(R.id.tab_icon)?.let { icon ->
-            if (icon.imageTintList?.defaultColor != content) {
-                icon.imageTintList = ColorStateList.valueOf(content)
-            }
-        }
-
-        val badge = custom.findViewById<TextView>(R.id.tab_badge) ?: return
-        val badgeText = ColorUtils.blendARGB(covered, primary, coverage)
-        val badgeFill = ColorUtils.blendARGB(primary, covered, coverage)
-        if (badge.currentTextColor != badgeText) badge.setTextColor(badgeText)
-        if (badge.backgroundTintList?.defaultColor != badgeFill) {
-            ViewCompat.setBackgroundTintList(badge, ColorStateList.valueOf(badgeFill))
-        }
+        return x to y
     }
 
     private class Attachment(

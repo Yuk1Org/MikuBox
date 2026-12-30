@@ -216,20 +216,21 @@ private fun showSnackbar(
 
         val layoutParams = snackbarLayout.layoutParams
         when (layoutParams) {
-            is CoordinatorLayout.LayoutParams -> layoutParams.gravity = Gravity.TOP
-            is FrameLayout.LayoutParams -> layoutParams.gravity = Gravity.TOP
+            is CoordinatorLayout.LayoutParams -> layoutParams.gravity = Gravity.BOTTOM
+            is FrameLayout.LayoutParams -> layoutParams.gravity = Gravity.BOTTOM
         }
         snackbarLayout.layoutParams = layoutParams
 
         ViewCompat.setOnApplyWindowInsetsListener(snackbarLayout) { view, insets ->
-            val statusBarTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            val navigationBarBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val systemBarBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
 
             val margin5dp = (5f * view.context.resources.displayMetrics.density).toInt()
             val margin16dp = (16f * view.context.resources.displayMetrics.density).toInt()
 
             view.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-                topMargin = statusBarTop + margin5dp
-                bottomMargin = margin5dp
+                topMargin = margin5dp
+                bottomMargin = maxOf(navigationBarBottom, systemBarBottom) + margin5dp
                 leftMargin = margin16dp
                 rightMargin = margin16dp
             }
@@ -239,7 +240,7 @@ private fun showSnackbar(
         snackbar.animationMode = BaseTransientBottomBar.ANIMATION_MODE_FADE
 
         snackbarLayout.doOnPreDraw { view ->
-            view.translationY = -view.height.toFloat()
+            view.translationY = view.height.toFloat()
             view.animate()
             .translationY(0f)
             .setDuration(300L)

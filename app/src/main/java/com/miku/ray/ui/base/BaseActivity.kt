@@ -151,6 +151,25 @@ abstract class BaseActivity : AppCompatActivity() {
             )
             insets
         }
+        val contentContainer = findViewById<View>(R.id.content_container)
+        if (contentContainer != null) {
+            val listView = findViewById<View>(R.id.listview)
+            val bottomTarget = listView ?: contentContainer
+            if (bottomTarget is ViewGroup) {
+                bottomTarget.clipToPadding = false
+            }
+            ViewCompat.setOnApplyWindowInsetsListener(bottomTarget) { view, insets ->
+                val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                val displayCutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                view.updatePadding(
+                    bottom = maxOf(systemBars.bottom, displayCutout.bottom, ime.bottom)
+                )
+                insets
+            }
+            ViewCompat.requestApplyInsets(bottomTarget)
+        }
+        ViewCompat.requestApplyInsets(root)
     }
 
     override fun onOptionsItemSelected(item: MenuItem) = when (item.itemId) {

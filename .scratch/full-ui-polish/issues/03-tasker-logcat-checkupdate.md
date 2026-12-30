@@ -71,6 +71,8 @@ Related suites, all `failures=0 errors=0`:
 
 No emulator run.
 
+Implementation commit: `1770a37f2fdb28f6e4606271f1595ae234210a36`
+
 ## Notes
 
 - `title_tasker` is absent, so the Tasker toolbar uses existing `@string/app_name`.

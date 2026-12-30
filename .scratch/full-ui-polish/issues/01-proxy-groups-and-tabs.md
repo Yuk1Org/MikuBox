@@ -67,3 +67,4 @@ Green proof:
 - `./gradlew :app:lintDebug` finished with 0 errors. The existing `NotifyDataSetChanged` warning on `ProxyMemberAdapter` was not introduced by this ticket.
 - `git diff --check` was clean.
 - Emulator `eta34` was not run; Wave 3 owns device recapture.
+- Implementation commit: `0db0fafcbec23c13a658de4d381166c8f4cf8015`.

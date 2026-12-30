@@ -77,7 +77,7 @@
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/search_card"
         android:layout_width="0dp"
-        android:layout_height="50dp"
+        android:layout_height="56dp"
         android:layout_weight="1"
         app:cardBackgroundColor="?attr/colorCard"
         app:cardCornerRadius="28dp"
@@ -114,11 +114,13 @@
             <LinearLayout
                 android:id="@+id/layout_weather_chip"
                 android:layout_width="wrap_content"
-                android:layout_height="32dp"
+                android:layout_height="48dp"
                 android:background="@drawable/bg_weather_chip"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:orientation="horizontal"
                 android:paddingEnd="10dp"
                 android:paddingStart="8dp"

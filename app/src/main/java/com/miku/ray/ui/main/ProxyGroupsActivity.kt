@@ -64,6 +64,22 @@ class ProxyGroupsActivity : HelperBaseActivity() {
 
     private val adapter = ProxyMemberAdapter(onPick = ::pick, onTest = ::probe)
 
+    private val tabSelectedListener = object : TabLayout.OnTabSelectedListener {
+        override fun onTabSelected(selected: TabLayout.Tab) {
+            val index = (selected.tag as? Int) ?: return
+            if (index == current) return
+            current = index
+            pickJob?.cancel()
+            cancelProbes()
+            probes.clear()
+            renderMembers()
+            invalidateOptionsMenu()
+        }
+
+        override fun onTabUnselected(selected: TabLayout.Tab) = Unit
+        override fun onTabReselected(selected: TabLayout.Tab) = Unit
+    }
+
     /** Whether the running core carries this profile: the only live state. */
     private val live: Boolean get() = profileId != null && impl?.activeProfileId() == profileId
 
@@ -81,6 +97,7 @@ class ProxyGroupsActivity : HelperBaseActivity() {
         binding.memberList.applyEdgeToEdgeListInsets()
         binding.memberList.layoutManager = LinearLayoutManager(this)
         binding.memberList.adapter = adapter
+        TabStripSupport.attach(binding.groupTab)
         load()
     }
 
@@ -121,10 +138,11 @@ class ProxyGroupsActivity : HelperBaseActivity() {
     /** The group strip is the home screen's tab bar, item for item. */
     private fun renderTabs() {
         val tab = binding.groupTab
+        tab.removeOnTabSelectedListener(tabSelectedListener)
         tab.removeAllTabs()
         binding.groupTabCard.visibility = if (groups.isEmpty()) View.GONE else View.VISIBLE
         groups.forEachIndexed { index, group ->
-            val view = layoutInflater.inflate(R.layout.item_tab_group, tab, false)
+            val view = TabStripSupport.inflateTabView(layoutInflater, tab)
             // A strategy group carries no icon of its own; the home tabs do.
             view.findViewById<ImageView>(R.id.tab_icon).visibility = View.GONE
             view.findViewById<TextView>(R.id.tab_label).text = group.name
@@ -133,21 +151,9 @@ class ProxyGroupsActivity : HelperBaseActivity() {
             tab.addTab(tab.newTab().setCustomView(view).also { it.tag = index })
         }
         if (tab.tabCount > 0) tab.getTabAt(current)?.select()
-        tab.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(selected: TabLayout.Tab) {
-                val index = (selected.tag as? Int) ?: return
-                if (index == current) return
-                current = index
-                pickJob?.cancel()
-                cancelProbes()
-                probes.clear()
-                renderMembers()
-                invalidateOptionsMenu()
-            }
-
-            override fun onTabUnselected(selected: TabLayout.Tab) = Unit
-            override fun onTabReselected(selected: TabLayout.Tab) = Unit
-        })
+        tab.addOnTabSelectedListener(tabSelectedListener)
+        TabStripSupport.syncGeometry(tab)
+        TabStripSupport.scrollSelectedIntoView(tab)
     }
 
     private fun renderMembers() {
@@ -172,7 +178,10 @@ class ProxyGroupsActivity : HelperBaseActivity() {
             rows.sortWith(
                 compareBy<ProxyMemberAdapter.Member>(
                     { !it.automatic },
-                    { row -> row.probed?.takeIf { it >= 0 } ?: row.delay.takeIf { it >= 0 } ?: Int.MAX_VALUE },
+                    { row ->
+                        val delay = row.probed ?: row.delay
+                        if (delay > 0) delay else Int.MAX_VALUE
+                    },
                 ),
             )
         }

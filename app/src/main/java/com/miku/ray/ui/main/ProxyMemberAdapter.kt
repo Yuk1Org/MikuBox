@@ -12,6 +12,7 @@ import com.miku.ray.R
 import com.miku.ray.databinding.ItemProxyMemberBinding
 import com.miku.ray.remixicon.R as RemixR
 import com.miku.ray.util.Utils
+import com.miku.ray.util.getColorAttr
 
 /**
  * The member list of one strategy group.
@@ -93,7 +94,9 @@ class ProxyMemberAdapter(
                 if (isSelected) context.getString(R.string.a11y_selected) else null,
             )
 
-            binding.memberType.visibility = if (member.type.isBlank()) View.GONE else View.VISIBLE
+            val typeVisible = member.type.isNotBlank()
+            binding.memberType.visibility = if (typeVisible) View.VISIBLE else View.GONE
+            (binding.memberType.parent as? View)?.visibility = if (typeVisible) View.VISIBLE else View.GONE
             binding.memberType.text = member.type
 
             bindDelay(member)
@@ -131,6 +134,14 @@ class ProxyMemberAdapter(
                 value < 0 -> "—"
                 else -> context.getString(R.string.proxy_delay_ms, value)
             }
+            binding.memberDelay.setTextColor(
+                when {
+                    value == null -> context.getColor(R.color.colorPing)
+                    value == TESTING -> context.getColorAttr(com.google.android.material.R.attr.colorOnSurfaceVariant)
+                    value < 0 -> context.getColorAttr(androidx.appcompat.R.attr.colorError)
+                    else -> context.getColor(R.color.colorPing)
+                },
+            )
         }
 
         /** Flag of the node, the group icon for a nested group, "auto" for the pin entry. */

@@ -86,4 +86,3 @@ Emulator was not run.
 ## Commit
 
 SHA: 7871453adfebfcac5c89d500567a2f72896ff1f7
-

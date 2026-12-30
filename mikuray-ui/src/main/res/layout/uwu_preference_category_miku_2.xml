@@ -47,6 +47,4 @@
             android:textColor="?android:attr/textColorPrimary"
             android:visibility="gone" />
     </RelativeLayout>
-    <include
-        layout="@layout/image_frame" />
 </LinearLayout>

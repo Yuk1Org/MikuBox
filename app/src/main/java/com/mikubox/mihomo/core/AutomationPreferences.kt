@@ -2,12 +2,18 @@ package com.mikubox.mihomo.core
 
 import android.graphics.Typeface
 import android.text.InputType
-import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.miku.ray.R
+import com.miku.ray.ui.dialog.CappedNestedScrollView
+import com.miku.ray.ui.server.dialogPreferredPaddingPx
+import com.miku.ray.ui.server.outlinedDialogEditText
+import com.miku.ray.ui.server.outlinedDialogInputLayout
+import com.miku.ray.util.showBlur
 import kotlinx.coroutines.*
 import com.mikubox.mihomo.profile.MihomoProfileStore
 
@@ -47,7 +53,7 @@ object AutomationPreferences {
         val previewProfile = MihomoProfileStore.profiles(ctx).firstOrNull { it.id == previewProfileId } ?: MihomoProfileStore.selected(ctx)
         val config = previewProfile?.config
         if (config.isNullOrBlank()) { Toast.makeText(ctx, R.string.mihomo_script_select_profile, Toast.LENGTH_LONG).show(); return }
-        val editor = EditText(ctx).apply {
+        val editor = outlinedDialogEditText(ctx) {
             typeface = Typeface.MONOSPACE
             textSize = 14f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -57,53 +63,52 @@ object AutomationPreferences {
             setText((initialSource ?: CoreOverrides.extra(ctx, "script.source")).ifBlank { "function main(config) {\n  // config.rules.unshift(\"DOMAIN,example.com,DIRECT\");\n  return config;\n}" })
             filters = scriptEditorFilters()
         }
-        val padding = (20 * ctx.resources.displayMetrics.density).toInt()
-        val container = android.widget.FrameLayout(ctx).apply { setPadding(padding, 0, padding, 0); addView(editor) }
+        val padding = ctx.dialogPreferredPaddingPx()
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, 0)
+            addView(outlinedDialogInputLayout(ctx).apply { addView(editor) })
+        }
         val dialog = MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script)
             .setMessage(ctx.getString(R.string.mihomo_script_hint) + "\n" + ctx.getString(R.string.mihomo_script_preview_profile, previewProfile?.name.orEmpty())).setView(container)
             .setPositiveButton(R.string.mihomo_script_save, null)
             .setNeutralButton(R.string.mihomo_script_test, null)
-            .setNegativeButton(android.R.string.cancel, null).create()
-        dialog.setOnShowListener {
-            fun evaluate(save: Boolean) {
-                val source = editor.text.toString()
-                val positive = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
-                val neutral = dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
-                positive.isEnabled = false; neutral.isEnabled = false
-                fragment.lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) { runCatching { MihomoCore.evaluateScript(config, source) } }
-                    if (!dialog.isShowing || !fragment.isAdded) return@launch
-                    positive.isEnabled = true; neutral.isEnabled = true
-                    result.fold(onSuccess = { output ->
-                        if (save) {
-                            val before = ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)
-                            val saved = runCatching {
-                                if (saveLibrary != null) saveLibrary(source)
-                                else CoreOverrides.setExtra(ctx, "script.source", source)
-                            }
-                            if (saved.isFailure) {
-                                MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script_error)
-                                    .setMessage(saved.exceptionOrNull()?.message).setPositiveButton(android.R.string.ok, null).show()
-                                return@fold
-                            }
-                            if (enableOnSave) {
-                                CoreOverrides.setExtra(ctx, "script.enabled", "true")
-                                fragment.findPreference<SwitchPreferenceCompat>("script.enabled")?.isChecked = true
-                            }
-                            if (before != ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)) com.mikubox.mihomo.service.VpnController.restart(ctx)
-                            dialog.dismiss()
-                        } else MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script_result)
-                            .setMessage(output.toString(2).take(16000)).setPositiveButton(android.R.string.ok, null).show()
-                    }, onFailure = { error ->
-                        MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script_error)
-                            .setMessage(error.message).setPositiveButton(android.R.string.ok, null).show()
-                    })
-                }
+            .setNegativeButton(android.R.string.cancel, null)
+            .showBlur()
+        fun evaluate(save: Boolean) {
+            val source = editor.text.toString()
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val neutral = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            positive.isEnabled = false; neutral.isEnabled = false
+            fragment.lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { MihomoCore.evaluateScript(config, source) } }
+                if (!dialog.isShowing || !fragment.isAdded) return@launch
+                positive.isEnabled = true; neutral.isEnabled = true
+                result.fold(onSuccess = { output ->
+                    if (save) {
+                        val before = ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)
+                        val saved = runCatching {
+                            if (saveLibrary != null) saveLibrary(source)
+                            else CoreOverrides.setExtra(ctx, "script.source", source)
+                        }
+                        if (saved.isFailure) {
+                            showScriptOutput(ctx, R.string.mihomo_script_error, saved.exceptionOrNull()?.message.orEmpty())
+                            return@fold
+                        }
+                        if (enableOnSave) {
+                            CoreOverrides.setExtra(ctx, "script.enabled", "true")
+                            fragment.findPreference<SwitchPreferenceCompat>("script.enabled")?.isChecked = true
+                        }
+                        if (before != ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)) com.mikubox.mihomo.service.VpnController.restart(ctx)
+                        dialog.dismiss()
+                    } else showScriptOutput(ctx, R.string.mihomo_script_result, output.toString(2).take(16000))
+                }, onFailure = { error ->
+                    showScriptOutput(ctx, R.string.mihomo_script_error, error.message.orEmpty())
+                })
             }
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener { evaluate(true) }
-            dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener { evaluate(false) }
         }
-        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { evaluate(true) }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { evaluate(false) }
     }
     private fun showLibrary(fragment: PreferenceFragmentCompat) {
         val ctx = fragment.requireContext()
@@ -130,38 +135,41 @@ object AutomationPreferences {
                                     ScriptLibrary.delete(ctx, script.id)
                                     if (before != ScriptLibrary.source(ctx, MihomoProfileStore.selected(ctx)?.id)) com.mikubox.mihomo.service.VpnController.restart(ctx)
                                     showLibrary(fragment)
-                                }.show()
+                                }.showBlur()
                         }
-                    }.setNegativeButton(android.R.string.cancel, null).show()
+                    }.setNegativeButton(android.R.string.cancel, null).showBlur()
             }
             .setPositiveButton(R.string.mihomo_script_add) { _, _ -> nameScript(fragment, null) }
-            .setNegativeButton(android.R.string.cancel, null).show()
+            .setNegativeButton(android.R.string.cancel, null).showBlur()
     }
 
     private fun nameScript(fragment: PreferenceFragmentCompat, script: ScriptLibrary.Script?) {
         val ctx = fragment.requireContext()
-        val input = EditText(ctx).apply {
+        val input = outlinedDialogEditText(ctx) {
             isSingleLine = true
             filters = arrayOf(android.text.InputFilter.LengthFilter(80))
             setText(script?.name.orEmpty())
         }
-        val dialog = MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script_name).setView(input)
-            .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val name = input.text.toString().trim()
-                if (name.isBlank() || ScriptLibrary.read(ctx).scripts.any { it.id != script?.id && it.name == name }) {
-                    input.error = ctx.getString(R.string.mihomo_script_name_invalid)
-                } else if (script != null) {
-                    ScriptLibrary.save(ctx, script.id, name, script.source)
-                    dialog.dismiss(); showLibrary(fragment)
-                } else {
-                    dialog.dismiss()
-                    editScript(fragment, initialSource = "", saveLibrary = { source -> ScriptLibrary.save(ctx, null, name, source) })
-                }
+        val padding = ctx.dialogPreferredPaddingPx()
+        val box = outlinedDialogInputLayout(ctx, ctx.getString(R.string.mihomo_script_name)).apply {
+            setPadding(padding, padding / 2, padding, 0)
+            addView(input)
+        }
+        val dialog = MaterialAlertDialogBuilder(ctx).setTitle(R.string.mihomo_script_name).setView(box)
+            .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null)
+            .showBlur()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isBlank() || ScriptLibrary.read(ctx).scripts.any { it.id != script?.id && it.name == name }) {
+                box.error = ctx.getString(R.string.mihomo_script_name_invalid)
+            } else if (script != null) {
+                ScriptLibrary.save(ctx, script.id, name, script.source)
+                dialog.dismiss(); showLibrary(fragment)
+            } else {
+                dialog.dismiss()
+                editScript(fragment, initialSource = "", saveLibrary = { source -> ScriptLibrary.save(ctx, null, name, source) })
             }
         }
-        dialog.show()
     }
 
     private fun showBindings(fragment: PreferenceFragmentCompat) {
@@ -190,8 +198,22 @@ object AutomationPreferences {
                         ScriptLibrary.bind(ctx, profile.id, ids[choice])
                         if (MihomoProfileStore.selected(ctx)?.id == profile.id && before != ScriptLibrary.source(ctx, profile.id)) com.mikubox.mihomo.service.VpnController.restart(ctx)
                         dialog.dismiss()
-                    }.setNegativeButton(android.R.string.cancel, null).show()
-            }.setNegativeButton(android.R.string.cancel, null).show()
+                    }.setNegativeButton(android.R.string.cancel, null).showBlur()
+            }.setNegativeButton(android.R.string.cancel, null).showBlur()
+    }
+
+    private fun showScriptOutput(ctx: android.content.Context, title: Int, message: String) {
+        val padding = ctx.dialogPreferredPaddingPx()
+        val output = android.widget.TextView(ctx).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            setTextIsSelectable(true)
+            text = message
+            setPadding(padding, padding / 2, padding, padding / 2)
+        }
+        val scroll = CappedNestedScrollView(ctx).apply { addView(output) }
+        MaterialAlertDialogBuilder(ctx).setTitle(title).setView(scroll)
+            .setPositiveButton(android.R.string.ok, null).showBlur()
     }
 
 }

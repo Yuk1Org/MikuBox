@@ -5,8 +5,11 @@ import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.text.TextUtils
+import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.appcompat.widget.PopupMenu
@@ -20,6 +23,8 @@ import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
 import androidx.core.view.ViewCompat
 import com.miku.ray.R
+import com.miku.ray.util.showBlur
+import androidx.appcompat.app.AlertDialog
 
 /** Section cards and editable preference rows over the complete YAML document. */
 class VisualConfigEditor(context: Context, private val changed: (String) -> Unit) : LinearLayout(context) {
@@ -285,19 +290,23 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
         if (options != null && old is String) {
             MaterialAlertDialogBuilder(context).setTitle(labelFor(key.toString()))
                 .setSingleChoiceItems(options, options.indexOf(old)) { dialog, index -> set(key, options[index]); dialog.dismiss() }
-                .setNegativeButton(android.R.string.cancel, null).show()
+                .setNegativeButton(android.R.string.cancel, null).showBlur()
             return
         }
-        val input = TextInputEditText(context).apply {
+        val input = outlinedDialogEditText(context) {
             setText(old?.toString().orEmpty())
             inputType = if (old is Number) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
-        val box = TextInputLayout(context).apply { hint = labelFor(key.toString()); setPadding(dp(24), dp(8), dp(24), 0); addView(input) }
-        val dialog = MaterialAlertDialogBuilder(context).setTitle("编辑字段").setView(box)
-            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(-1).setOnClickListener {
+        val padding = context.dialogPreferredPaddingPx()
+        val box = outlinedDialogInputLayout(context, labelFor(key.toString())).apply {
+            setPadding(padding, padding / 2, padding, 0)
+            addView(input)
+        }
+        val dialog = MaterialAlertDialogBuilder(context).setTitle(R.string.profile_editor_edit_field).setView(box)
+            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null)
+            .showBlur()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 runCatching {
                     val text = input.text.toString()
                     val value: Any = when (old) {
@@ -308,10 +317,10 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
                         else -> text
                     }
                     set(key, value)
-                }.onSuccess { dialog.dismiss() }.onFailure { box.error = "值无效：${it.message}" }
-            }
+                }.onSuccess { dialog.dismiss() }.onFailure {
+                    box.error = context.getString(R.string.profile_editor_invalid_value, it.message.orEmpty())
+                }
         }
-        dialog.show()
     }
 
     private fun editRule(source: String, save: (String) -> Unit) {
@@ -332,35 +341,33 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
         val rule = parts.dropLast(rawFlags.size)
         val fields = LinearLayout(context).apply {
             orientation = VERTICAL
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, 0, padding, 0)
+            val padding = context.dialogPreferredPaddingPx()
+            setPadding(padding, padding / 2, padding, 0)
         }
         fun field(label: String, value: String): TextInputEditText {
-            val input = TextInputEditText(context).apply { setSingleLine(); setText(value) }
-            fields.addView(TextInputLayout(context).apply { hint = label; addView(input) })
+            val input = outlinedDialogEditText(context) { setSingleLine(); setText(value) }
+            fields.addView(outlinedDialogInputLayout(context, label).apply { addView(input) })
             return input
         }
-        val type = field("规则类型", rule.firstOrNull().orEmpty())
-        val payload = field("匹配内容（MATCH 留空）", rule.drop(1).dropLast(1).joinToString(","))
-        val target = field("目标策略", rule.lastOrNull().orEmpty())
+        val type = field(text(R.string.profile_editor_rule_type), rule.firstOrNull().orEmpty())
+        val payload = field(text(R.string.profile_editor_rule_payload), rule.drop(1).dropLast(1).joinToString(","))
+        val target = field(text(R.string.profile_editor_rule_target), rule.lastOrNull().orEmpty())
         val noResolve = MaterialSwitch(context).apply { text = "no-resolve"; isChecked = "no-resolve" in flags }
         fields.addView(noResolve)
-        val dialog = MaterialAlertDialogBuilder(context).setTitle("编辑分流规则").setView(fields)
-            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(-1).setOnClickListener {
+        val dialog = MaterialAlertDialogBuilder(context).setTitle(R.string.profile_editor_edit_rule).setView(fields)
+            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null)
+            .showBlur()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val kind = type.text.toString().trim().uppercase()
                 val value = payload.text.toString().trim()
                 val destination = target.text.toString().trim()
-                if (kind.isBlank() || ',' in kind) { type.error = "请输入规则类型"; return@setOnClickListener }
-                if (destination.isBlank() || ',' in destination) { target.error = "请输入目标策略"; return@setOnClickListener }
-                if (kind != "MATCH" && value.isBlank()) { payload.error = "请输入匹配内容"; return@setOnClickListener }
+                if (kind.isBlank() || ',' in kind) { type.error = text(R.string.profile_editor_rule_type_required); return@setOnClickListener }
+                if (destination.isBlank() || ',' in destination) { target.error = text(R.string.profile_editor_rule_target_required); return@setOnClickListener }
+                if (kind != "MATCH" && value.isBlank()) { payload.error = text(R.string.profile_editor_rule_payload_required); return@setOnClickListener }
                 val result = if (kind == "MATCH") "$kind,$destination" else "$kind,$value,$destination"
                 save(result + (if (noResolve.isChecked) ",no-resolve" else "") + (if ("src" in flags) ",src" else ""))
                 dialog.dismiss()
-            }
         }
-        dialog.show()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -372,31 +379,60 @@ class VisualConfigEditor(context: Context, private val changed: (String) -> Unit
             }
             return
         }
-        val container = LinearLayout(context).apply { orientation = VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
-        val keyInput = TextInputEditText(context).apply { hint = "字段名" }
-        val valueInput = TextInputEditText(context).apply { hint = "值（YAML：字符串、数字、true、{} 或 []）" }
-        if (current() is Map<*, *>) container.addView(keyInput)
-        container.addView(valueInput)
-        val dialog = MaterialAlertDialogBuilder(context).setTitle("添加")
-            .setView(container).setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(-1).setOnClickListener {
+        val padding = context.dialogPreferredPaddingPx()
+        val container = LinearLayout(context).apply { orientation = VERTICAL; setPadding(padding, padding / 2, padding, 0) }
+        val keyInput = outlinedDialogEditText(context)
+        val valueInput = outlinedDialogEditText(context)
+        if (current() is Map<*, *>) {
+            container.addView(outlinedDialogInputLayout(context, text(R.string.profile_editor_field_name)).apply { addView(keyInput) })
+        }
+        container.addView(outlinedDialogInputLayout(context, text(R.string.profile_editor_field_value)).apply { addView(valueInput) })
+        val dialog = MaterialAlertDialogBuilder(context).setTitle(R.string.profile_editor_add)
+            .setView(container).setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null)
+            .showBlur()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 runCatching {
                     val parsed = ConfigDocument.parse("value: ${valueInput.text}")
-                    require(parsed.size == 1 && parsed.containsKey("value")) { "值不能包含额外的 YAML 字段" }
+                    require(parsed.size == 1 && parsed.containsKey("value")) { text(R.string.profile_editor_value_extra_fields) }
                     val value = parsed["value"]
                     when (val parent = cloneIfAliasedAlongPath()) {
                         is MutableMap<*, *> -> {
                             val key = keyInput.text.toString().trim()
-                            require(key.isNotEmpty() && !parent.containsKey(key)) { "字段名为空或已存在" }
+                            require(key.isNotEmpty() && !parent.containsKey(key)) { text(R.string.profile_editor_field_name_invalid) }
                             (parent as MutableMap<String, Any?>)[key] = value
                         }
                         is MutableList<*> -> (parent as MutableList<Any?>).add(value)
                     }
                     changed(ConfigDocument.dump(document)); render()
                 }.onSuccess { dialog.dismiss() }.onFailure { valueInput.error = it.message }
-            }
         }
-        dialog.show()
+    }
+}
+
+fun Context.dialogPreferredPaddingPx(): Int {
+    val typed = TypedValue()
+    theme.resolveAttribute(android.R.attr.dialogPreferredPadding, typed, true)
+    return TypedValue.complexToDimensionPixelSize(typed.data, resources.displayMetrics)
+}
+
+fun outlinedDialogInputLayout(context: Context, hint: CharSequence? = null): TextInputLayout =
+    TextInputLayout(context, null, com.google.android.material.R.attr.textInputOutlinedStyle).apply {
+        this.hint = hint
+        boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+fun outlinedDialogEditText(
+    context: Context,
+    configure: TextInputEditText.() -> Unit = {},
+): TextInputEditText {
+    val outlinedEditContext = ContextThemeWrapper(
+        context,
+        com.google.android.material.R.style.ThemeOverlay_Material3_TextInputEditText_OutlinedBox,
+    )
+    return TextInputEditText(outlinedEditContext).apply {
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        configure()
+        background = null
     }
 }

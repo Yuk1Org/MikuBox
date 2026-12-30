@@ -90,6 +90,6 @@ object ImportConfirmation {
             // A rotation tears the dialog down with the activity; the recreated
             // instance asks again, so that dismissal is not an answer.
             .setOnDismissListener { if (!activity.isChangingConfigurations) decide(false) }
-            .show()
+            .showBlur()
     }
 }

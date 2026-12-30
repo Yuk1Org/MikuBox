@@ -1,72 +1,93 @@
 package com.miku.ray.ui.bottomsheet
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.os.Bundle
 import android.view.LayoutInflater
-import androidx.core.view.ViewCompat
-import android.view.WindowManager
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.updatePadding
+import android.view.View
+import android.view.ViewGroup
+import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.google.android.material.bottomsheet.BottomSheetBehavior
-import com.google.android.material.bottomsheet.BottomSheetDialog
+import androidx.recyclerview.widget.RecyclerView
 import com.miku.ray.R
 import com.miku.ray.util.FontPickerAdapter
-import com.miku.ray.util.WindowBlurUtils
 
-class FontPickerBottomSheet(
-    private val context: Context,
-    private val selectedValue: String,
-    private val onSelected: (value: String, label: String) -> Unit
-) {
+class FontPickerBottomSheet() : BaseBottomSheetFragment() {
+
+    private var hostContext: Context? = null
+    private var selectedValue: String = DEFAULT_FONT
+    private var onSelected: ((value: String, label: String) -> Unit)? = null
+
+    constructor(
+        context: Context,
+        selectedValue: String,
+        onSelected: (value: String, label: String) -> Unit,
+    ) : this() {
+        hostContext = context
+        this.selectedValue = selectedValue
+        this.onSelected = onSelected
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        selectedValue = arguments?.getString(ARG_SELECTED_VALUE) ?: selectedValue
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        return inflater.inflate(R.layout.uwu_layout_bottom_sheet_font_picker, container, false)
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
+        val recycler = view.findViewById<RecyclerView>(R.id.recyclerFont)
+        val values = resources.getStringArray(R.array.app_font_values)
+        val labels = resources.getStringArray(R.array.app_font_entries)
+
+        recycler.layoutManager = LinearLayoutManager(requireContext())
+        recycler.adapter = FontPickerAdapter(requireContext(), values, labels, selectedValue) { value, label ->
+            onSelected?.invoke(value, label)
+            dismiss()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        view?.layoutParams = view?.layoutParams?.apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+    }
+
     fun show() {
-        val dialog = BottomSheetDialog(context)
-        val view = LayoutInflater.from(context).inflate(R.layout.uwu_layout_bottom_sheet_font_picker, null)
-        val recycler = view.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.recyclerFont)
-
-        val values = context.resources.getStringArray(R.array.app_font_values)
-        val labels = context.resources.getStringArray(R.array.app_font_entries)
-
-        recycler.layoutManager = LinearLayoutManager(context)
-        recycler.adapter = FontPickerAdapter(context, values, labels, selectedValue) { value, label ->
-            onSelected(value, label)
-            dialog.dismiss()
-        }
-
-        dialog.setContentView(view)
-
-        dialog.behavior.apply {
-            state = BottomSheetBehavior.STATE_EXPANDED
-            skipCollapsed = true
-        }
-
-        val bottomSheet = dialog.findViewById<android.view.View>(
-            com.google.android.material.R.id.design_bottom_sheet
-        )
-        if (bottomSheet != null) {
-            bottomSheet.clipToOutline = true
-
-            ViewCompat.setOnApplyWindowInsetsListener(bottomSheet) { bottomSheetView, insets ->
-                val statusBarInset = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
-                val navBarInset = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-
-                val screenHeight = bottomSheetView.resources.displayMetrics.heightPixels
-                val baseSizePx = (8 * bottomSheetView.resources.displayMetrics.density).toInt()
-
-                dialog.behavior.maxHeight = screenHeight - statusBarInset - baseSizePx
-
-                bottomSheetView.findViewById<android.view.View>(R.id.bottom_sheet)?.updatePadding(
-                    bottom = baseSizePx + navBarInset
-                )
-
-                insets
+        val activity = hostContext?.findFragmentActivity() ?: return
+        if (arguments == null) {
+            arguments = Bundle().apply {
+                putString(ARG_SELECTED_VALUE, selectedValue)
             }
         }
-
-        dialog.window?.let { window ->
-            WindowBlurUtils.applyWindowBlur(window)
-            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-        }
-
-        dialog.show()
+        val fragmentManager = activity.supportFragmentManager
+        if (fragmentManager.findFragmentByTag(TAG) != null) return
+        show(fragmentManager, TAG)
+        fragmentManager.executePendingTransactions()
     }
+
+    companion object {
+        const val TAG = "FontPickerBottomSheet"
+        private const val ARG_SELECTED_VALUE = "selected_font"
+        private const val DEFAULT_FONT = "default"
+    }
+}
+
+private fun Context.findFragmentActivity(): FragmentActivity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is FragmentActivity) return current
+        current = current.baseContext
+    }
+    return current as? FragmentActivity
 }

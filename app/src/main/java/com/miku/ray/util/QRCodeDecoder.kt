@@ -30,7 +30,7 @@ object QRCodeDecoder {
             val hints = mapOf(
                 EncodeHintType.CHARACTER_SET to Charsets.UTF_8.name(),
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
-                EncodeHintType.MARGIN to 2,
+                EncodeHintType.MARGIN to 4,
             )
             val bitMatrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, hints)
             val pixels = IntArray(size * size) { i ->

@@ -44,9 +44,10 @@
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/list_view"
         android:layout_width="match_parent"
-        android:layout_height="320dp"
+        android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:clipToPadding="false"
+        android:nestedScrollingEnabled="true"
         tools:listitem="@layout/item_url_test_result" />
 
 </LinearLayout>

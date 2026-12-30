@@ -5,17 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import android.view.LayoutInflater
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.miku.ray.AppConfig
 import com.miku.ray.R
-import com.miku.ray.databinding.ItemQrcodeBinding
 import com.miku.ray.extension.snackbarError
 import com.miku.ray.extension.snackbarSuccess
-import com.miku.ray.remixicon.R as RemixR
+import com.miku.ray.ui.bottomsheet.QrCodeExportBottomSheet
+import com.miku.ray.ui.bottomsheet.QrCodeExportRequests
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -107,26 +105,18 @@ object QrCodeExportDialog {
         name: String,
         onSaveRequested: (Bitmap, String) -> Unit,
     ) {
-        val fileName = suggestedFileName(name)
-        val binding = ItemQrcodeBinding.inflate(LayoutInflater.from(activity))
-        binding.ivQcode.setImageBitmap(bitmap)
-        binding.ivQcode.contentDescription = activity.getString(R.string.qr_code_description)
-
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.title_qr_code)
-            .setIcon(RemixR.drawable.rmx_qr_code_line)
-            .setView(binding.root)
-            .setPositiveButton(R.string.qr_save_image) { _, _ ->
-                onSaveRequested(bitmap, fileName)
-            }
-            .setNeutralButton(R.string.qr_share_image) { _, _ ->
-                shareImage(activity, bitmap, name)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .showBlur()
+        val fragmentManager = activity.supportFragmentManager
+        (fragmentManager.findFragmentByTag(QrCodeExportBottomSheet.TAG) as? QrCodeExportBottomSheet)
+            ?.dismissAllowingStateLoss()
+        fragmentManager.executePendingTransactions()
+        val token = QrCodeExportRequests.register(activity, bitmap, name, onSaveRequested)
+        QrCodeExportBottomSheet.newInstance(token).show(fragmentManager, QrCodeExportBottomSheet.TAG)
     }
 
-    private fun shareImage(activity: AppCompatActivity, bitmap: Bitmap, name: String) {
+    @androidx.annotation.VisibleForTesting
+    fun pendingExportRequestCount(): Int = QrCodeExportRequests.pendingCount()
+
+    internal fun shareImage(activity: AppCompatActivity, bitmap: Bitmap, name: String) {
         activity.lifecycleScope.launch {
             val shared = withContext(Dispatchers.IO) {
                 runCatching {

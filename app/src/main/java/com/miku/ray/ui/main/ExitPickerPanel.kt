@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.Editable
@@ -12,7 +13,6 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -21,7 +21,8 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
-import androidx.core.widget.TextViewCompat
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.miku.ray.MikuRouting
@@ -65,7 +66,8 @@ class ExitPickerPanel(
     private var filtering = false
     private val rows = mutableListOf<Row>()
 
-    private val search = EditText(context)
+    private val searchField = TextInputEditText(context)
+    private val search = TextInputLayout(context)
     private val regionScroll = HorizontalScrollView(context)
     private val regionRow = LinearLayout(context)
     private val list = RecyclerView(context)
@@ -78,22 +80,26 @@ class ExitPickerPanel(
 
         search.apply {
             hint = context.getString(R.string.mihomo_exit_search)
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
+            startIconDrawable = ContextCompat.getDrawable(context, RemixR.drawable.rmx_search_line)?.mutate()
+            setStartIconTintList(ColorStateList.valueOf(variant))
+            setHintTextColor(ColorStateList.valueOf(variant))
+            boxStrokeColor = accent
+        }
+        searchField.apply {
             setSingleLine()
             textSize = 15f
             setTextColor(onSurface)
             setHintTextColor(variant)
-            background = fill(fieldColor, 22)
-            val icon = ContextCompat.getDrawable(context, RemixR.drawable.rmx_search_line)?.mutate()
-            TextViewCompat.setCompoundDrawableTintList(this, ColorStateList.valueOf(variant))
-            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
-            compoundDrawablePadding = dp(10)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = null
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun afterTextChanged(s: Editable?) = refilter()
             })
         }
+        search.addView(searchField)
         addView(search, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             setMargins(0, dp(8), 0, dp(8))
         })
@@ -140,7 +146,7 @@ class ExitPickerPanel(
         if (filtering) return
         filtering = true
         try {
-        val text = search.text?.toString()?.trim()?.lowercase().orEmpty()
+        val text = searchField.text?.toString()?.trim()?.lowercase().orEmpty()
         val matches = state.options.filter { text.isEmpty() || it.name.lowercase().contains(text) }
         val wantedGroups = category != Category.NODES
         val wantedNodes = category != Category.GROUPS
@@ -230,20 +236,25 @@ class ExitPickerPanel(
             text = label
             textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(dp(14), 0, dp(14), 0)
+            maxLines = 1
+            setSingleLine()
             isClickable = true
             isFocusable = true
+            minimumHeight = dp(48)
+            minimumWidth = dp(56)
             applyPillSelection(selected)
+            val visual = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_selected), fill(accent, 18))
+                addState(intArrayOf(), fill(fieldColor, 18))
+            }
             background = RippleDrawable(
                 ColorStateList.valueOf(ColorUtils.setAlphaComponent(accent, 31)),
-                StateListDrawable().apply {
-                    addState(intArrayOf(android.R.attr.state_selected), fill(accent, 17))
-                    addState(intArrayOf(), fill(fieldColor, 17))
-                },
+                InsetDrawable(visual, 0, dp(6), 0, dp(6)),
                 null,
             )
+            setPadding(dp(16), 0, dp(16), 0)
             setOnClickListener { onClick() }
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) }
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)).apply { marginEnd = dp(8) }
         }
 
     private fun fill(color: Int, radiusDp: Int) = GradientDrawable().apply {

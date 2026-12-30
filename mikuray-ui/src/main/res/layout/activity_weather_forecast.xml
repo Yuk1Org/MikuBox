@@ -266,7 +266,9 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:clipToPadding="false"
+                        android:fadingEdgeLength="24dp"
                         android:paddingHorizontal="12dp"
+                        android:requiresFadingEdge="horizontal"
                         tools:itemCount="6"
                         tools:listitem="@layout/item_weather_hourly" />
 
@@ -323,7 +325,9 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:clipToPadding="false"
+                        android:fadingEdgeLength="24dp"
                         android:paddingHorizontal="12dp"
+                        android:requiresFadingEdge="horizontal"
                         tools:itemCount="7"
                         tools:listitem="@layout/item_weather_daily" />
 

@@ -39,6 +39,7 @@
             android:layout_height="22dp"
             android:layout_marginStart="12dp"
             android:contentDescription="@null"
+            android:importantForAccessibility="no"
             android:src="@drawable/rmx_checkbox_circle_line"
             android:visibility="gone"
             app:tint="?attr/colorPrimary" />

@@ -15,6 +15,7 @@
         android:layout_height="50dp"
         android:layout_gravity="center"
         android:contentDescription="@null"
+        android:importantForAccessibility="no"
         android:elevation="0dp" />
 
     <ImageView
@@ -24,6 +25,7 @@
         android:layout_gravity="center"
         android:contentDescription="@null"
         android:elevation="0dp"
+        android:importantForAccessibility="no"
         android:src="@drawable/rmx_checkbox_circle_line"
         android:visibility="gone" />
 

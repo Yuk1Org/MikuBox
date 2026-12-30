@@ -5,11 +5,11 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.tabs.TabLayout
 import com.miku.ray.AppConfig
@@ -77,7 +77,7 @@ class RoutingModeAndHomeLayoutTest {
     }
 
     @Test
-    fun routingModeMidSlideKeepsUncoveredLabelReadableAndBlendsWithPillOverlap() {
+    fun routingModeMidSlideKeepsUncoveredLabelsCrispAndClipsCoveredRowToPill() {
         val themed = themedContext()
         val view = RoutingModeView(themed)
         layoutModeView(view, widthPx = 360)
@@ -94,35 +94,55 @@ class RoutingModeAndHomeLayoutTest {
 
         val indicator = indicatorOf(view)
         val track = trackOf(view)
-        val globalCoverage = coverage(global, indicator, track)
-        assertTrue(
-            "Frame 0 of Rule->Global must leave Global mostly uncovered, coverage=$globalCoverage",
-            globalCoverage < 0.35f,
-        )
-        assertTrue(
-            "Global must not flip to full colorOnPrimary while the pill still sits on Rule; color=${hex(global.currentTextColor)} covered=${hex(covered)}",
-            colorDistance(global.currentTextColor, covered) > 24,
-        )
-        val expectedGlobal = ColorUtils.blendARGB(uncovered, covered, globalCoverage)
-        assertTrue(
-            "Global label must blend with indicator coverage; actual=${hex(global.currentTextColor)} expected=${hex(expectedGlobal)} coverage=$globalCoverage",
-            colorDistance(global.currentTextColor, expectedGlobal) <= 24,
-        )
-        assertTrue(
-            "Rule must stay readable on the still-covering pill; color=${hex(rule.currentTextColor)}",
-            colorDistance(rule.currentTextColor, covered) <= 36 || coverage(rule, indicator, track) < 0.5f,
-        )
-
         indicator.translationX = track.width / 3f * 0.5f
         view.refreshTheme()
         val midCoverage = coverage(global, indicator, track)
         assertTrue("Halfway slide should partially cover Global, coverage=$midCoverage", midCoverage in 0.2f..0.8f)
-        val expectedMid = ColorUtils.blendARGB(uncovered, covered, midCoverage)
-        assertTrue(
-            "Mid-slide Global color must interpolate with coverage; actual=${hex(global.currentTextColor)} expected=${hex(expectedMid)} coverage=$midCoverage",
-            colorDistance(global.currentTextColor, expectedMid) <= 24 &&
-                colorDistance(global.currentTextColor, covered) > 18,
+
+        assertEquals(
+            "Uncovered Rule label must stay crisp colorOnSurface, not blended grey; actual=${hex(rule.currentTextColor)}",
+            uncovered,
+            rule.currentTextColor,
         )
+        assertTrue(
+            "Uncovered Global label must stay crisp colorOnSurface, not blended grey; actual=${hex(global.currentTextColor)} uncovered=${hex(uncovered)}",
+            colorDistance(global.currentTextColor, uncovered) <= 2,
+        )
+
+        val clipHost = clipHostOf(view)
+        val coveredRule = coveredLabel(view, 0)
+        val coveredGlobal = coveredLabel(view, 1)
+        assertEquals(
+            "Covered Rule label must be crisp colorOnPrimary; actual=${hex(coveredRule.currentTextColor)}",
+            covered,
+            coveredRule.currentTextColor,
+        )
+        assertEquals(
+            "Covered Global label must be crisp colorOnPrimary; actual=${hex(coveredGlobal.currentTextColor)}",
+            covered,
+            coveredGlobal.currentTextColor,
+        )
+        assertEquals(
+            "Covered overlay must stay hidden from TalkBack",
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+            clipHost.importantForAccessibility,
+        )
+        assertFalse("Covered overlay must not take clicks", clipHost.isClickable || coveredRule.isClickable)
+
+        val clip = clipHost.clipBounds
+        assertNotNull("Covered row must clip to the sliding pill", clip)
+        val expectedLeft = indicator.translationX
+        val expectedRight = indicator.translationX + indicator.width
+        assertTrue(
+            "Covered clip left must equal indicator.translationX; clipLeft=${clip!!.left} translationX=$expectedLeft",
+            abs(clip.left - expectedLeft) <= 1f,
+        )
+        assertTrue(
+            "Covered clip right must equal translationX + indicator.width; clipRight=${clip.right} expected=$expectedRight",
+            abs(clip.right - expectedRight) <= 1f,
+        )
+        assertEquals("Covered clip top must be the track top", 0, clip.top)
+        assertEquals("Covered clip bottom must be the track height", clipHost.height, clip.bottom)
     }
 
     @Test
@@ -216,6 +236,48 @@ class RoutingModeAndHomeLayoutTest {
         assertTrue(
             "List-mode paddingBottom must clear routing_mode 60dp+114dp with no 32dp deficit; padding=${recycler.paddingBottom} minimum=$minimum height=${routing.height} margin=${(routing.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin}",
             recycler.paddingBottom >= minimum,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
+    fun groupServerDockedLandscapePadsWithoutRoutingModeDeadSpace() {
+        MmkvManager.encodeSettings(AppConfig.PREF_DOUBLE_COLUMN_DISPLAY, false)
+        val activity = launchMain()
+        shadowOf(Looper.getMainLooper()).idle()
+        val fragment = GroupServerFragment.newInstance(AppConfig.DEFAULT_SUBSCRIPTION_ID)
+        activity.supportFragmentManager.beginTransaction()
+            .add(android.R.id.content, fragment, "home-list-land")
+            .commitNow()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val density = activity.resources.displayMetrics.density
+        val routing = activity.findViewById<View>(R.id.routing_mode)
+        val overlay = activity.findViewById<View>(R.id.layout_bottom_overlay)
+        val pager = activity.findViewById<View>(R.id.view_pager)
+        val root = activity.findViewById<View>(R.id.main_content)
+        assertNotNull("Landscape home must keep layout_bottom_overlay", overlay)
+        assertTrue("Landscape routing_mode must be laid out", routing.height > 0)
+        assertTrue(
+            "Docked landscape overlay must sit below view_pager, pagerBottom=${absoluteBottom(pager, root)} overlayTop=${absoluteTop(overlay, root)}",
+            absoluteTop(overlay, root) >= absoluteBottom(pager, root) - 1,
+        )
+
+        val recycler = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_view)
+        val breathing = (16 * density).toInt()
+        assertTrue(
+            "Docked landscape must not add routing_mode.height dead padding; padding=${recycler.paddingBottom} routingHeight=${routing.height} breathing=$breathing",
+            recycler.paddingBottom in 1..breathing + 2,
+        )
+        assertTrue(
+            "Docked landscape padding must stay below a full routing_mode clearance; padding=${recycler.paddingBottom} routingHeight=${routing.height}",
+            recycler.paddingBottom < routing.height,
+        )
+        val buttons = fragment.requireView().findViewById<View>(R.id.layout_scroll_buttons)
+        val buttonMargin = (buttons.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
+        assertTrue(
+            "Docked landscape scroll buttons must sit just above the list bottom, margin=$buttonMargin breathing=$breathing",
+            buttonMargin in 0..breathing + 2,
         )
     }
 
@@ -332,6 +394,12 @@ class RoutingModeAndHomeLayoutTest {
     }
 
     @Test
+    fun landscapeDockKeepsPagerAboveBottomBarAndFabInsideStatusCard() {
+        assertLandscapeDockFits(widthPx = 2400, heightPx = 1080, densityDpi = 420)
+        assertLandscapeDockFits(widthPx = 1920, heightPx = 1080, densityDpi = 420)
+    }
+
+    @Test
     fun narrowPortraitHomeKeepsHeaderReadableAndListClearOfBottomOverlays() {
         val narrow = themedContext()
         val root = LayoutInflater.from(narrow).inflate(R.layout.activity_main, null)
@@ -374,15 +442,31 @@ class RoutingModeAndHomeLayoutTest {
         return mainController!!.get()
     }
 
-    private fun themedContext(fontScale: Float = 1.0f, landscape: Boolean = false): Context {
+    private fun themedContext(
+        fontScale: Float = 1.0f,
+        landscape: Boolean = false,
+        densityDpi: Int = 0,
+        widthPx: Int = 0,
+        heightPx: Int = 0,
+    ): Context {
         val base = RuntimeEnvironment.getApplication()
         val configuration = Configuration(base.resources.configuration)
         configuration.fontScale = fontScale
+        if (densityDpi > 0) {
+            configuration.densityDpi = densityDpi
+        }
         if (landscape) {
             configuration.orientation = Configuration.ORIENTATION_LANDSCAPE
-            configuration.screenWidthDp = 914
-            configuration.screenHeightDp = 411
-            configuration.smallestScreenWidthDp = 411
+            val dpi = if (densityDpi > 0) densityDpi else configuration.densityDpi
+            if (widthPx > 0 && heightPx > 0 && dpi > 0) {
+                configuration.screenWidthDp = (widthPx * DisplayMetrics.DENSITY_DEFAULT) / dpi
+                configuration.screenHeightDp = (heightPx * DisplayMetrics.DENSITY_DEFAULT) / dpi
+                configuration.smallestScreenWidthDp = min(configuration.screenWidthDp, configuration.screenHeightDp)
+            } else {
+                configuration.screenWidthDp = 914
+                configuration.screenHeightDp = 411
+                configuration.smallestScreenWidthDp = 411
+            }
         }
         val created = base.createConfigurationContext(configuration)
         created.setTheme(R.style.AppThemeBase)
@@ -402,6 +486,85 @@ class RoutingModeAndHomeLayoutTest {
     }
 
     private fun indicatorOf(view: RoutingModeView): View = trackOf(view).getChildAt(0)
+
+    private fun clipHostOf(view: RoutingModeView): ViewGroup {
+        val track = trackOf(view)
+        assertTrue(
+            "RoutingModeView track must add a covered-row clip host above the labels, childCount=${track.childCount}",
+            track.childCount >= 3,
+        )
+        return track.getChildAt(2) as ViewGroup
+    }
+
+    private fun coveredLabel(view: RoutingModeView, index: Int): TextView {
+        val host = clipHostOf(view)
+        val coveredRow = host.getChildAt(0) as ViewGroup
+        return coveredRow.getChildAt(index) as TextView
+    }
+
+    private fun assertLandscapeDockFits(widthPx: Int, heightPx: Int, densityDpi: Int) {
+        val landscape = themedContext(
+            landscape = true,
+            densityDpi = densityDpi,
+            widthPx = widthPx,
+            heightPx = heightPx,
+        )
+        val root = LayoutInflater.from(landscape).inflate(R.layout.activity_main, null)
+        requiredHomeIds.forEach { id ->
+            assertNotNull(
+                "Landscape ${widthPx}x$heightPx must keep ${landscape.resources.getResourceEntryName(id)}",
+                root.findViewById<View>(id),
+            )
+        }
+
+        val fab = root.findViewById<com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton>(R.id.fab)
+        fab.text = "00:00:00"
+        fab.extend()
+
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, widthPx, heightPx)
+
+        val pager = root.findViewById<View>(R.id.view_pager)
+        val pagerParent = pager.parent as View
+        val overlay = root.findViewById<View>(R.id.layout_bottom_overlay)
+        val status = root.findViewById<View>(R.id.blur_bottom_status)
+        val density = landscape.resources.displayMetrics.density
+        val inset = (8 * density).toInt()
+
+        assertTrue(
+            "${widthPx}x$heightPx view_pager parent bottom must stay at or above layout_bottom_overlay top; parentBottom=${absoluteBottom(pagerParent, root)} overlayTop=${absoluteTop(overlay, root)}",
+            absoluteBottom(pagerParent, root) <= absoluteTop(overlay, root),
+        )
+        assertTrue(
+            "${widthPx}x$heightPx view_pager must not overlap the docked bottom bar",
+            absoluteBottom(pager, root) <= absoluteTop(overlay, root),
+        )
+        assertTrue(
+            "${widthPx}x$heightPx fab must stay inside blur_bottom_status horizontally; fabRight=${fab.right} statusWidth=${status.width}",
+            fab.right <= status.width,
+        )
+        assertTrue(
+            "${widthPx}x$heightPx fab must keep 8dp inside the status card end; fabRight=${absoluteLeft(fab, root) + fab.width} statusRight=${absoluteLeft(status, root) + status.width} inset=$inset",
+            absoluteLeft(fab, root) + fab.width <= absoluteLeft(status, root) + status.width - inset,
+        )
+        assertTrue(
+            "${widthPx}x$heightPx fab must stay inside blur_bottom_status vertically; fabBottom=${fab.bottom} statusHeight=${status.height}",
+            fab.bottom <= status.height,
+        )
+        assertTrue(
+            "${widthPx}x$heightPx docked pager must leave room for at least one profile card, pagerHeight=${pager.height / density}dp",
+            pager.height >= (72 * density).toInt(),
+        )
+        val routing = root.findViewById<View>(R.id.routing_mode)
+        val expectedStatus = (60 * density).toInt()
+        assertTrue(
+            "${widthPx}x$heightPx blur_bottom_status must stay near collapsed routing_mode 60dp; status=${status.height} routing=${routing.height} expected=$expectedStatus",
+            abs(status.height - expectedStatus) <= 2 && abs(routing.height - expectedStatus) <= 2,
+        )
+    }
 
     private fun coverage(label: View, indicator: View, track: View): Float {
         val labelLeft = label.left + (label.parent as View).left

@@ -175,11 +175,12 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
         val container = binding.layoutScrollButtons
         if (statusCard.height <= 0) return
 
-        val cardMarginBottom = overlayBottomInset(statusCard)
         val gap = (16 * resources.displayMetrics.density).toInt()
-        val desiredMargin = statusCard.height + cardMarginBottom + gap
+        val docked = bottomOverlayIsDocked()
+        val cardMarginBottom = if (docked) 0 else overlayBottomInset(statusCard)
+        val desiredMargin = if (docked) gap else statusCard.height + cardMarginBottom + gap
         val recyclerView = binding.recyclerView
-        val desiredBottomPadding = statusCard.height + cardMarginBottom + gap
+        val desiredBottomPadding = if (docked) gap else statusCard.height + cardMarginBottom + gap
         if (recyclerView.paddingBottom != desiredBottomPadding) {
             recyclerView.setPadding(
                 recyclerView.paddingLeft,
@@ -195,6 +196,29 @@ class GroupServerFragment : BaseFragment<FragmentGroupServerBinding>() {
             container.layoutParams = containerParams
         }
     }
+
+    private fun bottomOverlayIsDocked(): Boolean {
+        val overlay = ownerActivity.findViewById<View>(R.id.layout_bottom_overlay) ?: return false
+        val pager = ownerActivity.findViewById<View>(R.id.view_pager) ?: return overlay != null
+        val root = ownerActivity.findViewById<View>(R.id.main_content) ?: return true
+        if (overlay.height <= 0 || pager.height <= 0) {
+            return resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        }
+        return absoluteBottom(pager, root) <= absoluteTop(overlay, root) + 1
+    }
+
+    private fun absoluteTop(view: View, root: View): Int {
+        var top = 0
+        var current: View? = view
+        while (current != null && current !== root) {
+            top += current.top
+            current = current.parent as? View
+        }
+        return top
+    }
+
+    private fun absoluteBottom(view: View, root: View): Int = absoluteTop(view, root) + view.height
 
     private fun overlayBottomInset(view: View): Int {
         var inset = 0

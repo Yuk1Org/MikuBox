@@ -6,6 +6,10 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
@@ -17,7 +21,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.graphics.ColorUtils
 import com.miku.ray.util.getColorAttr
 import com.miku.ray.util.getActivity
 import com.miku.ray.util.showBlur
@@ -31,6 +34,9 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     private val track = FrameLayout(context)
     private val indicator = View(context)
     private val labels = mutableListOf<TextView>()
+    private val coveredLabels = mutableListOf<TextView>()
+    private val coveredRow = LinearLayout(context)
+    private val clipHost = PillClipLayout(context)
     private val exit = TextView(context)
     private var state = MikuRouting.State("rule", null, emptyList())
     var onSelectionChanged: (() -> Unit)? = null
@@ -57,7 +63,7 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
         background = shape(context.getColorAttr("colorCard"), 28)
         elevation = dp(3).toFloat()
         clipToOutline = true
-        column.addView(track, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
+        column.addView(track, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(60) - dp(6) * 2))
         indicator.background = shape(primary, 22)
         track.addView(indicator, indicatorLayoutParams())
         val row = LinearLayout(context)
@@ -78,7 +84,22 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
             }
             labels += label
             row.addView(label, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            val coveredLabel = TextView(context).apply {
+                setText(title); gravity = Gravity.CENTER; textSize = 14f
+                setTextColor(selectedTextColor)
+                isClickable = false; isFocusable = false
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            coveredLabels += coveredLabel
+            coveredRow.addView(coveredLabel, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
+        coveredRow.isClickable = false
+        coveredRow.isFocusable = false
+        clipHost.isClickable = false
+        clipHost.isFocusable = false
+        clipHost.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        clipHost.addView(coveredRow, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        track.addView(clipHost, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         exit.apply {
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -194,16 +215,42 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     private fun refreshLabelAppearance(settled: Boolean) {
         labels.forEachIndexed { index, label ->
             val covered = coverage(label)
-            val blended = ColorUtils.blendARGB(textColor, selectedTextColor, covered)
-            if (label.currentTextColor != blended) label.setTextColor(blended)
+            if (label.currentTextColor != textColor) label.setTextColor(textColor)
             val active = if (settled) modes[index] == shownMode else covered > 0.5f
             label.isSelected = active
-            label.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            val style = if (active) Typeface.BOLD else Typeface.NORMAL
+            label.setTypeface(null, style)
             androidx.core.view.ViewCompat.setStateDescription(
                 label,
                 if (active) context.getString(R.string.mihomo_mode_selected) else null,
             )
+            coveredLabels.getOrNull(index)?.let { coveredLabel ->
+                coveredLabel.text = label.text
+                coveredLabel.gravity = label.gravity
+                coveredLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, label.textSize)
+                if (coveredLabel.currentTextColor != selectedTextColor) {
+                    coveredLabel.setTextColor(selectedTextColor)
+                }
+                coveredLabel.setTypeface(label.typeface)
+            }
         }
+        syncCoveredClip()
+    }
+
+    private fun syncCoveredClip() {
+        val left = indicator.left + indicator.translationX
+        val right = left + indicator.width
+        clipHost.pillLeft = left
+        clipHost.pillRight = right
+        clipHost.pillRadius = dp(22).toFloat()
+        val clipBottom = if (clipHost.height > 0) clipHost.height else track.height
+        clipHost.clipBounds = Rect(
+            left.toInt(),
+            0,
+            right.toInt().coerceAtLeast(left.toInt()),
+            clipBottom.coerceAtLeast(0),
+        )
+        clipHost.invalidate()
     }
 
     private fun cancelAnimation() { generation++; animation?.cancel(); animation = null }
@@ -349,5 +396,24 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     override fun onDetachedFromWindow() {
         cancelAnimation(); picker?.dismiss(); picker = null
         super.onDetachedFromWindow()
+    }
+
+    private inner class PillClipLayout(context: Context) : FrameLayout(context) {
+        var pillLeft = 0f
+        var pillRight = 0f
+        var pillRadius = 0f
+        private val clipPath = Path()
+        private val clipRect = RectF()
+
+        override fun dispatchDraw(canvas: Canvas) {
+            if (pillRight <= pillLeft || height <= 0) return
+            clipRect.set(pillLeft, 0f, pillRight, height.toFloat())
+            clipPath.reset()
+            clipPath.addRoundRect(clipRect, pillRadius, pillRadius, Path.Direction.CW)
+            val save = canvas.save()
+            canvas.clipPath(clipPath)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(save)
+        }
     }
 }

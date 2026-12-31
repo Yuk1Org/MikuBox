@@ -102,9 +102,10 @@
 
                         <com.miku.ray.marquee.text.Greetings
                             android:id="@+id/tv_greeting_sub"
-                            android:layout_width="wrap_content"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:ellipsize="marquee"
+                            android:gravity="end"
                             android:marqueeRepeatLimit="marquee_forever"
                             android:singleLine="true"
                             android:textAppearance="?attr/textAppearanceBodySmall"
@@ -113,9 +114,10 @@
 
                         <com.miku.ray.marquee.text.UserNameTextView
                             android:id="@+id/tv_username"
-                            android:layout_width="wrap_content"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:ellipsize="marquee"
+                            android:gravity="end"
                             android:focusable="true"
                             android:focusableInTouchMode="true"
                             android:marqueeRepeatLimit="marquee_forever"
@@ -262,8 +264,7 @@
                 android:id="@+id/view_pager"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:nextFocusRight="@+id/fab"
-                android:scrollbars="vertical" />
+                android:nextFocusRight="@+id/fab" />
 
             <View
                 android:layout_width="match_parent"
@@ -302,7 +303,8 @@
                         <com.google.android.material.tabs.TabLayout
                             android:id="@+id/tab_group"
                             android:layout_width="match_parent"
-                            android:layout_height="40dp"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp"
                             android:background="@android:color/transparent"
                             app:tabIndicator="@drawable/uwu_tabs_rounded_indicator"
                             app:tabIndicatorColor="?attr/colorPrimary"
@@ -323,6 +325,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="4dp"
+                    android:contentDescription="@string/btn_add_sub_description"
                     android:minHeight="55dp"
                     android:minWidth="55dp"
                     app:backgroundTint="?attr/colorPrimary"

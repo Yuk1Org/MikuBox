@@ -98,6 +98,8 @@
                 android:textSize="12sp"
                 app:chipBackgroundColor="?attr/colorTertiaryContainer"
                 app:chipMinTouchTargetSize="0dp"
+                app:layout_constrainedWidth="true"
+                app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintStart_toEndOf="@id/tv_server_count"
                 app:layout_constraintTop_toTopOf="@id/tv_server_count" />
 
@@ -135,12 +137,14 @@
 
             <androidx.appcompat.widget.AppCompatImageButton
                 android:id="@+id/layout_remove"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:layout_marginTop="12dp"
                 android:background="@drawable/bg_icon_button"
                 android:contentDescription="@string/menu_item_del_config"
                 android:focusable="true"
+                android:padding="12dp"
+                android:scaleType="center"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintTop_toBottomOf="@id/tv_subscription_expire"
@@ -149,11 +153,13 @@
 
             <androidx.appcompat.widget.AppCompatImageButton
                 android:id="@+id/layout_edit"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/bg_icon_button"
                 android:contentDescription="@string/menu_item_edit_config"
                 android:focusable="true"
+                android:padding="12dp"
+                android:scaleType="center"
                 app:layout_constraintBottom_toBottomOf="@id/layout_remove"
                 app:layout_constraintEnd_toStartOf="@id/layout_remove"
                 app:layout_constraintTop_toTopOf="@id/layout_remove"
@@ -162,11 +168,13 @@
 
             <androidx.appcompat.widget.AppCompatImageButton
                 android:id="@+id/layout_share"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/bg_icon_button"
                 android:contentDescription="@string/title_configuration_share"
                 android:focusable="true"
+                android:padding="12dp"
+                android:scaleType="center"
                 app:layout_constraintBottom_toBottomOf="@id/layout_remove"
                 app:layout_constraintEnd_toStartOf="@id/layout_edit"
                 app:layout_constraintTop_toTopOf="@id/layout_remove"

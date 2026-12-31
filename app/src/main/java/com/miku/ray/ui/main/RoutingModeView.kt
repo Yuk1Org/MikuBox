@@ -3,8 +3,13 @@ package com.miku.ray.ui.main
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
@@ -29,6 +34,9 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     private val track = FrameLayout(context)
     private val indicator = View(context)
     private val labels = mutableListOf<TextView>()
+    private val coveredLabels = mutableListOf<TextView>()
+    private val coveredRow = LinearLayout(context)
+    private val clipHost = PillClipLayout(context)
     private val exit = TextView(context)
     private var state = MikuRouting.State("rule", null, emptyList())
     var onSelectionChanged: (() -> Unit)? = null
@@ -43,6 +51,7 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var picker: androidx.appcompat.app.AlertDialog? = null
     private var primary = color(androidx.appcompat.R.attr.colorPrimary)
     private var textColor = color(com.google.android.material.R.attr.colorOnSurface)
+    private var selectedTextColor = color(com.google.android.material.R.attr.colorOnPrimary)
     private fun color(attr: Int) = context.getColorAttr(attr)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun shape(fill: Int, radius: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(radius).toFloat() }
@@ -54,9 +63,9 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
         background = shape(context.getColorAttr("colorCard"), 28)
         elevation = dp(3).toFloat()
         clipToOutline = true
-        column.addView(track, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-        indicator.background = shape(primary, 23)
-        track.addView(indicator, FrameLayout.LayoutParams(0, LayoutParams.MATCH_PARENT))
+        column.addView(track, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(60) - dp(6) * 2))
+        indicator.background = shape(primary, 22)
+        track.addView(indicator, indicatorLayoutParams())
         val row = LinearLayout(context)
         track.addView(row, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         listOf(R.string.mihomo_mode_rule, R.string.mihomo_mode_global, R.string.mihomo_mode_direct).forEachIndexed { index, title ->
@@ -75,7 +84,22 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
             }
             labels += label
             row.addView(label, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            val coveredLabel = TextView(context).apply {
+                setText(title); gravity = Gravity.CENTER; textSize = 14f
+                setTextColor(selectedTextColor)
+                isClickable = false; isFocusable = false
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            coveredLabels += coveredLabel
+            coveredRow.addView(coveredLabel, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
+        coveredRow.isClickable = false
+        coveredRow.isFocusable = false
+        clipHost.isClickable = false
+        clipHost.isFocusable = false
+        clipHost.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        clipHost.addView(coveredRow, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        track.addView(clipHost, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         exit.apply {
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -90,9 +114,9 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
         track.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
             if (r - l != oldR - oldL && r > l) {
                 cancelAnimation()
-                indicator.layoutParams = indicator.layoutParams.apply { width = (r - l) / 3 }
-                indicator.translationX = targetX(state.mode)
+                placeIndicator(state.mode)
                 setExpanded(opensPicker(state.mode), false)
+                refreshLabelAppearance(settled = true)
             }
         }
     }
@@ -101,12 +125,11 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     fun refreshTheme() {
         primary = color(androidx.appcompat.R.attr.colorPrimary)
         textColor = color(com.google.android.material.R.attr.colorOnSurface)
+        selectedTextColor = color(com.google.android.material.R.attr.colorOnPrimary)
         background = shape(context.getColorAttr("colorCard"), 28)
-        indicator.background = shape(primary, 23)
+        indicator.background = shape(primary, 22)
         exit.setTextColor(textColor)
-        labels.forEach { label ->
-            label.setTextColor(if (label.isSelected) color(com.google.android.material.R.attr.colorOnPrimary) else textColor)
-        }
+        refreshLabelAppearance(settled = animation == null)
     }
 
     fun render(value: MikuRouting.State) {
@@ -136,10 +159,98 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
         render(state.copy(mode = mode))
     }
 
-    private fun targetX(mode: String): Float {
-        val position = modes.indexOf(mode).coerceAtLeast(0)
-        val visual = if (layoutDirection == LAYOUT_DIRECTION_RTL) 2 - position else position
-        return visual * track.width / 3f
+    private fun modeIndex(mode: String) = modes.indexOf(mode).coerceAtLeast(0)
+
+    private fun visualIndex(position: Int) =
+        if (layoutDirection == LAYOUT_DIRECTION_RTL) modes.lastIndex - position else position
+
+    private fun segmentLeft(position: Int): Int {
+        val width = track.width
+        if (width <= 0) return 0
+        return visualIndex(position) * width / modes.size
+    }
+
+    private fun segmentRight(position: Int): Int {
+        val width = track.width
+        if (width <= 0) return 0
+        val visual = visualIndex(position)
+        return if (visual == modes.lastIndex) width else (visual + 1) * width / modes.size
+    }
+
+    private fun placeIndicator(mode: String) {
+        val position = modeIndex(mode)
+        val left = segmentLeft(position)
+        val right = segmentRight(position)
+        indicator.layoutParams = indicatorLayoutParams((right - left).coerceAtLeast(0))
+        indicator.translationX = left.toFloat()
+    }
+
+    @SuppressLint("RtlHardcoded")
+    private fun indicatorLayoutParams(width: Int = 0) =
+        FrameLayout.LayoutParams(width, LayoutParams.MATCH_PARENT).apply { gravity = Gravity.LEFT }
+
+    private fun indicatorBounds(): Pair<Float, Float> {
+        val left = indicator.left + indicator.translationX
+        return left to (left + indicator.width)
+    }
+
+    private fun labelBounds(label: View): Pair<Float, Float> {
+        var left = 0
+        var current: View? = label
+        while (current != null && current !== track) {
+            left += current.left
+            current = current.parent as? View
+        }
+        return left.toFloat() to (left + label.width).toFloat()
+    }
+
+    private fun coverage(label: View): Float {
+        if (indicator.width <= 0 || label.width <= 0) return if (label.isSelected) 1f else 0f
+        val (indicatorLeft, indicatorRight) = indicatorBounds()
+        val (labelLeft, labelRight) = labelBounds(label)
+        val overlap = (minOf(labelRight, indicatorRight) - maxOf(labelLeft, indicatorLeft)).coerceAtLeast(0f)
+        return (overlap / label.width.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun refreshLabelAppearance(settled: Boolean) {
+        labels.forEachIndexed { index, label ->
+            val covered = coverage(label)
+            if (label.currentTextColor != textColor) label.setTextColor(textColor)
+            val active = if (settled) modes[index] == shownMode else covered > 0.5f
+            label.isSelected = active
+            val style = if (active) Typeface.BOLD else Typeface.NORMAL
+            label.setTypeface(null, style)
+            androidx.core.view.ViewCompat.setStateDescription(
+                label,
+                if (active) context.getString(R.string.mihomo_mode_selected) else null,
+            )
+            coveredLabels.getOrNull(index)?.let { coveredLabel ->
+                coveredLabel.text = label.text
+                coveredLabel.gravity = label.gravity
+                coveredLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, label.textSize)
+                if (coveredLabel.currentTextColor != selectedTextColor) {
+                    coveredLabel.setTextColor(selectedTextColor)
+                }
+                coveredLabel.setTypeface(label.typeface)
+            }
+        }
+        syncCoveredClip()
+    }
+
+    private fun syncCoveredClip() {
+        val left = indicator.left + indicator.translationX
+        val right = left + indicator.width
+        clipHost.pillLeft = left
+        clipHost.pillRight = right
+        clipHost.pillRadius = dp(22).toFloat()
+        val clipBottom = if (clipHost.height > 0) clipHost.height else track.height
+        clipHost.clipBounds = Rect(
+            left.toInt(),
+            0,
+            right.toInt().coerceAtLeast(left.toInt()),
+            clipBottom.coerceAtLeast(0),
+        )
+        clipHost.invalidate()
     }
 
     private fun cancelAnimation() { generation++; animation?.cancel(); animation = null }
@@ -147,25 +258,36 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     private fun transition(mode: String, animate: Boolean) {
         cancelAnimation()
         shownMode = mode
-        labels.forEachIndexed { i, label ->
-            label.isSelected = modes[i] == mode
-            label.setTypeface(null, if (label.isSelected) Typeface.BOLD else Typeface.NORMAL)
-            label.setTextColor(if (label.isSelected) color(com.google.android.material.R.attr.colorOnPrimary) else textColor)
-            androidx.core.view.ViewCompat.setStateDescription(label, if (label.isSelected) context.getString(R.string.mihomo_mode_selected) else null)
-        }
         if (!animate || track.width == 0) {
-            indicator.translationX = targetX(mode)
+            placeIndicator(mode)
             setExpanded(opensPicker(mode), false)
+            refreshLabelAppearance(settled = true)
             return
         }
+        refreshLabelAppearance(settled = false)
         val token = generation
-        animation = ValueAnimator.ofFloat(indicator.translationX, targetX(mode)).apply {
+        val startLeft = indicator.left + indicator.translationX
+        val startWidth = indicator.width.toFloat().coerceAtLeast(1f)
+        val endLeft = segmentLeft(modeIndex(mode)).toFloat()
+        val endWidth = (segmentRight(modeIndex(mode)) - segmentLeft(modeIndex(mode))).toFloat().coerceAtLeast(1f)
+        animation = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 230
             interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { indicator.translationX = it.animatedValue as Float }
+            addUpdateListener {
+                val fraction = it.animatedValue as Float
+                val left = startLeft + (endLeft - startLeft) * fraction
+                val width = startWidth + (endWidth - startWidth) * fraction
+                indicator.layoutParams = indicator.layoutParams.apply { this.width = width.toInt().coerceAtLeast(1) }
+                indicator.translationX = left - indicator.left
+                refreshLabelAppearance(settled = false)
+            }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    if (token == generation) setExpanded(opensPicker(mode), true)
+                    if (token == generation) {
+                        placeIndicator(mode)
+                        refreshLabelAppearance(settled = true)
+                        setExpanded(opensPicker(mode), true)
+                    }
                 }
             })
             start()
@@ -274,5 +396,24 @@ class RoutingModeView @JvmOverloads constructor(context: Context, attrs: Attribu
     override fun onDetachedFromWindow() {
         cancelAnimation(); picker?.dismiss(); picker = null
         super.onDetachedFromWindow()
+    }
+
+    private inner class PillClipLayout(context: Context) : FrameLayout(context) {
+        var pillLeft = 0f
+        var pillRight = 0f
+        var pillRadius = 0f
+        private val clipPath = Path()
+        private val clipRect = RectF()
+
+        override fun dispatchDraw(canvas: Canvas) {
+            if (pillRight <= pillLeft || height <= 0) return
+            clipRect.set(pillLeft, 0f, pillRight, height.toFloat())
+            clipPath.reset()
+            clipPath.addRoundRect(clipRect, pillRadius, pillRadius, Path.Direction.CW)
+            val save = canvas.save()
+            canvas.clipPath(clipPath)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(save)
+        }
     }
 }

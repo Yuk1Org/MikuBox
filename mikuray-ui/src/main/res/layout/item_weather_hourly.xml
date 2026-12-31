@@ -3,16 +3,19 @@
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
-    android:layout_width="64dp"
+    android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:gravity="center_horizontal"
+    android:minWidth="64dp"
     android:orientation="vertical"
     android:paddingHorizontal="4dp">
 
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/cardHourlyTemp"
-        android:layout_width="40dp"
-        android:layout_height="32dp"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="40dp"
+        android:minHeight="32dp"
         app:cardBackgroundColor="?attr/colorSurfaceContainerHighest"
         app:cardCornerRadius="99dp"
         app:cardElevation="0dp"
@@ -20,9 +23,14 @@
 
         <TextView
             android:id="@+id/tvHourlyTemp"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
             android:gravity="center"
+            android:minWidth="40dp"
+            android:minHeight="32dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp"
             android:textAppearance="?attr/textAppearanceLabelLarge"
             android:textColor="?attr/colorOnSurface"
             tools:text="28°" />

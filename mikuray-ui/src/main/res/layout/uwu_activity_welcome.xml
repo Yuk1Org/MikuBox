@@ -39,35 +39,40 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical">
-        <LinearLayout
+        <androidx.core.widget.NestedScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1.0"
-            android:gravity="bottom"
-            android:orientation="vertical"
-            android:paddingBottom="32dp"
-            android:paddingEnd="20dp"
-            android:paddingStart="20dp">
-            <TextView
+            android:fillViewport="true">
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/uwu_welcome_title"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="20sp" />
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/uwu_welcome_summary_1"
-                android:textColor="?attr/colorPrimary"
-                android:textSize="32sp" />
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/uwu_welcome_page1_desc"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="14sp" />
-        </LinearLayout>
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingBottom="32dp"
+                android:paddingEnd="20dp"
+                android:paddingStart="20dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/uwu_welcome_title"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="20sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/uwu_welcome_summary_1"
+                    android:textColor="?attr/colorPrimary"
+                    android:textSize="32sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/uwu_welcome_page1_desc"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -112,9 +117,12 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/page_1_skip"
                 style="@style/Widget.Material3Expressive.Button.OutlinedButton"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1.0"
                 android:layout_marginStart="12dp"
+                android:ellipsize="end"
+                android:maxLines="2"
                 android:padding="16dp"
                 android:text="@string/uwu_skip"
                 android:textColor="?attr/colorPrimary"
@@ -133,35 +141,40 @@
         android:layout_height="match_parent"
         android:orientation="vertical"
         android:visibility="gone">
-        <LinearLayout
+        <androidx.core.widget.NestedScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1.0"
-            android:gravity="bottom"
-            android:orientation="vertical"
-            android:paddingBottom="32dp"
-            android:paddingEnd="20dp"
-            android:paddingStart="20dp">
-            <TextView
+            android:fillViewport="true">
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/app_name"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="20sp" />
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/uwu_welcome_summary_2"
-                android:textColor="?attr/colorPrimary"
-                android:textSize="32sp" />
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/uwu_welcome_page2_desc"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="14sp" />
-        </LinearLayout>
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingBottom="32dp"
+                android:paddingEnd="20dp"
+                android:paddingStart="20dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_name"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="20sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/uwu_welcome_summary_2"
+                    android:textColor="?attr/colorPrimary"
+                    android:textSize="32sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/uwu_welcome_page2_desc"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -203,9 +216,12 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/page_2_skip"
                 style="@style/Widget.Material3Expressive.Button.OutlinedButton"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1.0"
                 android:layout_marginStart="12dp"
+                android:ellipsize="end"
+                android:maxLines="2"
                 android:padding="16dp"
                 android:text="@string/uwu_skip"
                 android:textColor="?attr/colorPrimary"
@@ -224,35 +240,40 @@
         android:layout_height="match_parent"
         android:orientation="vertical"
         android:visibility="gone">
-        <LinearLayout
+        <androidx.core.widget.NestedScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1.0"
-            android:gravity="bottom"
-            android:orientation="vertical"
-            android:paddingBottom="32dp"
-            android:paddingEnd="20dp"
-            android:paddingStart="20dp">
-            <TextView
+            android:fillViewport="true">
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/app_name"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="20sp" />
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/uwu_welcome_summary_3"
-                android:textColor="?attr/colorPrimary"
-                android:textSize="32sp" />
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/uwu_welcome_page3_desc"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="14sp" />
-        </LinearLayout>
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingBottom="32dp"
+                android:paddingEnd="20dp"
+                android:paddingStart="20dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_name"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="20sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/uwu_welcome_summary_3"
+                    android:textColor="?attr/colorPrimary"
+                    android:textSize="32sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/uwu_welcome_page3_desc"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

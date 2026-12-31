@@ -3,14 +3,14 @@
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="250dp"
+    android:layout_height="wrap_content"
     android:layout_marginBottom="8dp"
     android:layout_marginHorizontal="16dp"
     android:layout_marginTop="16dp"
     android:id="@+id/banner_settings_card"
     android:clickable="true"
     android:focusable="true"
-    android:minHeight="?android:attr/listPreferredItemHeightSmall"
+    android:minHeight="250dp"
     app:cardBackgroundColor="?attr/colorCard"
     app:cardCornerRadius="28dp"
     app:cardElevation="0dp"
@@ -18,27 +18,31 @@
 
     <ImageView
         android:layout_width="wrap_content"
-        android:layout_height="match_parent"
-        android:layout_gravity="end"
+        android:layout_height="250dp"
+        android:layout_gravity="end|bottom"
         android:adjustViewBounds="true"
+        android:importantForAccessibility="no"
         android:src="@drawable/uwu_addon_logo"
         android:tint="?attr/colorPrimary" />
 
     <ImageView
         android:id="@+id/iv_banner_settings_character"
         android:layout_width="wrap_content"
-        android:layout_height="match_parent"
-        android:layout_gravity="end|center"
-        android:adjustViewBounds="true" />
+        android:layout_height="250dp"
+        android:layout_gravity="end|bottom"
+        android:adjustViewBounds="true"
+        android:importantForAccessibility="no" />
 
     <LinearLayout
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical"
         android:layout_margin="16dp"
+        android:layout_marginEnd="112dp"
         android:orientation="vertical">
 
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:includeFontPadding="false"
             android:text="@string/uwu_banner_settings_title"
@@ -47,9 +51,8 @@
             android:textSize="17sp" />
 
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="0dp"
             android:layout_marginTop="5dp"
             android:includeFontPadding="false"
             android:text="@string/uwu_banner_settings_summary"

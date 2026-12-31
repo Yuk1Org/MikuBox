@@ -15,7 +15,7 @@
         <EditTextPreference android:key="global-ua" android:title="@string/mihomo_extra_global_ua" android:icon="@drawable/rmx_user_line" app:layout="@layout/uwu_mid" />
         <EditTextPreference android:key="authentication" android:title="@string/mihomo_extra_authentication" android:icon="@drawable/rmx_system_lock_password_line" app:layout="@layout/uwu_bot" />
     </com.miku.ray.widget.UwuPreferenceCategory>
-    <com.miku.ray.widget.UwuPreferenceCategory android:key="mihomo_dns_category" android:title="DNS" app:sectionIcon="@drawable/rmx_business_global_line">
+    <com.miku.ray.widget.UwuPreferenceCategory android:key="mihomo_dns_category" android:title="@string/profile_section_dns" app:sectionIcon="@drawable/rmx_business_global_line">
         <Preference android:title="@string/mihomo_section_dns_resolvers" android:selectable="false" app:layout="@layout/uwu_section_title" />
         <EditTextPreference android:icon="@drawable/rmx_device_server_line" android:key="dns.nameserver" android:title="@string/mihomo_setting_dns_nameserver" app:layout="@layout/uwu_top" />
         <EditTextPreference android:icon="@drawable/rmx_device_server_line" android:key="dns.direct-nameserver" android:title="@string/mihomo_setting_dns_direct_nameserver" app:layout="@layout/uwu_mid" />

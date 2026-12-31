@@ -869,6 +869,7 @@ you need."</string>
     <string name="uwu_version_code_title">Version Code</string>
     <string name="uwu_package_name_title">Package Name</string>
     <string name="uwu_mikubox_author_title">Author</string>
+    <string name="uwu_mikubox_author_summary" translatable="false">HatsuneMikuUwU</string>
     <string name="uwu_build_date_title">Build Date</string>
     <string name="uwu_update_summary">"Let\'s update %1$s master!"</string>
     <string name="uwu_about_version_title">About app</string>

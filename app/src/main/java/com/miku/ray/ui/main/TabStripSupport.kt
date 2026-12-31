@@ -1,18 +1,24 @@
 package com.miku.ray.ui.main
 
 import android.content.res.ColorStateList
-import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.MeasureSpec
 import android.view.ViewTreeObserver
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.isInvisible
+import androidx.core.view.updateLayoutParams
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.tabs.TabLayout
 import com.miku.ray.R
 import com.miku.ray.util.getColorAttr
@@ -27,7 +33,6 @@ import java.util.WeakHashMap
  */
 object TabStripSupport {
 
-    private val attachments = WeakHashMap<TabLayout, Attachment>()
     private val syncing = WeakHashMap<TabLayout, Boolean>()
 
     fun inflateTabView(inflater: LayoutInflater, tabLayout: TabLayout): View {
@@ -54,17 +59,14 @@ object TabStripSupport {
     }
 
     fun attach(tabLayout: TabLayout) {
-        val existing = attachments[tabLayout]
-        if (existing != null) {
+        if (tabLayout.getTag(R.id.tab_strip_attachment) != null) {
             syncGeometry(tabLayout)
             return
         }
+        tabLayout.isHorizontalFadingEdgeEnabled = false
         val attachment = Attachment(tabLayout)
-        attachments[tabLayout] = attachment
-        tabLayout.isHorizontalFadingEdgeEnabled = true
-        tabLayout.setFadingEdgeLength(
-            (FADING_EDGE_DP * tabLayout.resources.displayMetrics.density).toInt(),
-        )
+        attachment.updateEdgeFades()
+        tabLayout.setTag(R.id.tab_strip_attachment, attachment)
         tabLayout.viewTreeObserver.addOnPreDrawListener(attachment)
         tabLayout.post { syncGeometry(tabLayout) }
     }
@@ -84,6 +86,7 @@ object TabStripSupport {
             syncTabHeight(tabLayout)
             syncIndicatorGeometry(tabLayout)
             refresh(tabLayout)
+            (tabLayout.getTag(R.id.tab_strip_attachment) as? Attachment)?.updateEdgeFades()
         } finally {
             syncing[tabLayout] = false
         }
@@ -197,13 +200,52 @@ object TabStripSupport {
     private class Attachment(
         private val tabLayout: TabLayout,
     ) : ViewTreeObserver.OnPreDrawListener {
+        // Draw over the inner card's rounded clip. Clipping the fade and the
+        // tab content separately at the same outline leaves a one-pixel arc.
+        private val card = tabLayout.parent?.parent as? MaterialCardView
+        private val startFade = card?.addFade(R.id.tab_strip_fade_start, Gravity.START)
+        private val endFade = card?.addFade(R.id.tab_strip_fade_end, Gravity.END)
+
+        private fun MaterialCardView.addFade(fadeId: Int, gravity: Int): View {
+            val width = (FADE_WIDTH_DP * resources.displayMetrics.density).toInt()
+            val color = context.getColorAttr(R.attr.colorCard)
+            val fade = View(context).apply {
+                id = fadeId
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.INVISIBLE
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(color, ColorUtils.setAlphaComponent(color, 0)),
+                )
+            }
+            // MATCH_PARENT would expand the wrap-content home card to the full pager height.
+            addView(fade, FrameLayout.LayoutParams(width, tabLayout.layoutParams.height, gravity))
+            return fade
+        }
+
+        fun updateEdgeFades() {
+            val rtl = tabLayout.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            updateFade(if (rtl) endFade else startFade, -1, GradientDrawable.Orientation.LEFT_RIGHT)
+            updateFade(if (rtl) startFade else endFade, 1, GradientDrawable.Orientation.RIGHT_LEFT)
+        }
+
+        private fun updateFade(fade: View?, direction: Int, orientation: GradientDrawable.Orientation) {
+            if (fade == null) return
+            val tabHeight = tabLayout.layoutParams.height
+            if (fade.layoutParams.height != tabHeight) fade.updateLayoutParams { height = tabHeight }
+            val gradient = fade.background as GradientDrawable
+            if (gradient.orientation != orientation) gradient.orientation = orientation
+            fade.isInvisible = !tabLayout.canScrollHorizontally(direction)
+        }
+
         override fun onPreDraw(): Boolean {
             refresh(tabLayout)
+            updateEdgeFades()
             return true
         }
     }
 
     private const val LABEL_MAX_WIDTH_DP = 208
-    private const val FADING_EDGE_DP = 24
+    private const val FADE_WIDTH_DP = 28
     private const val MIN_TAB_HEIGHT_DP = 40
 }

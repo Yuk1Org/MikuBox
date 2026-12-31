@@ -303,8 +303,8 @@ class RoutingModeAndHomeLayoutTest {
         )
 
         val tabGroup = root.findViewById<TabLayout>(R.id.tab_group)
-        assertTrue(
-            "tab_group must enable horizontal fading edges",
+        assertFalse(
+            "tab_group must not use Android horizontal fading edges",
             tabGroup.isHorizontalFadingEdgeEnabled,
         )
 
@@ -312,15 +312,27 @@ class RoutingModeAndHomeLayoutTest {
         val scaledRoot = LayoutInflater.from(scaled).inflate(R.layout.activity_main, null)
         val scaledTabs = scaledRoot.findViewById<TabLayout>(R.id.tab_group)
         TabStripSupport.attach(scaledTabs)
+        assertFalse(
+            "Home TabStripSupport must keep horizontal fading edges disabled",
+            scaledTabs.isHorizontalFadingEdgeEnabled,
+        )
+        assertHomeFadesOutsideRoundedClip(scaledTabs)
         val tabView = TabStripSupport.inflateTabView(LayoutInflater.from(scaled), scaledTabs)
         tabView.findViewById<TextView>(R.id.tab_label).text = "ExtremelyLongHomeGroupName"
         scaledTabs.addTab(scaledTabs.newTab().setCustomView(tabView))
         TabStripSupport.syncGeometry(scaledTabs)
 
         val width = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
-        val height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        val height = View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY)
         scaledRoot.measure(width, height)
         scaledRoot.layout(0, 0, scaledRoot.measuredWidth, scaledRoot.measuredHeight)
+        val card = scaledTabs.parent.parent as ViewGroup
+        assertEquals(
+            "Edge fades must not stretch the card over the profile list",
+            scaledTabs.height + card.paddingTop + card.paddingBottom,
+            card.height,
+        )
+        assertEquals(scaledTabs.height, card.findViewById<View>(R.id.tab_strip_fade_end).height)
         tabView.measure(
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
@@ -335,10 +347,19 @@ class RoutingModeAndHomeLayoutTest {
         val activity = launchMain()
         shadowOf(Looper.getMainLooper()).idle()
         val liveTabs = activity.findViewById<TabLayout>(R.id.tab_group)
-        assertTrue(
-            "MainActivity must attach TabStripSupport so home tabs keep horizontal fading edges",
+        assertFalse(
+            "MainActivity must attach TabStripSupport without Android horizontal fading edges",
             liveTabs.isHorizontalFadingEdgeEnabled,
         )
+        assertHomeFadesOutsideRoundedClip(liveTabs)
+    }
+
+    private fun assertHomeFadesOutsideRoundedClip(tabs: TabLayout) {
+        val card = tabs.parent.parent as ViewGroup
+        for (id in listOf(R.id.tab_strip_fade_start, R.id.tab_strip_fade_end)) {
+            val fade = card.findViewById<View>(id)
+            assertTrue("Home fades must draw outside the rounded tab clip", fade?.parent === card)
+        }
     }
 
     @Test

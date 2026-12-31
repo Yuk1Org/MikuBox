@@ -6,4 +6,7 @@
     <item type="id" name="routing_mode_tab_rule" />
     <item type="id" name="routing_mode_tab_global" />
     <item type="id" name="routing_mode_tab_direct" />
+    <item type="id" name="tab_strip_attachment" />
+    <item type="id" name="tab_strip_fade_start" />
+    <item type="id" name="tab_strip_fade_end" />
 </resources>

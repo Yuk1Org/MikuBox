@@ -318,8 +318,6 @@
                                 android:layout_height="wrap_content"
                                 android:minHeight="40dp"
                                 android:background="@android:color/transparent"
-                                android:fadingEdgeLength="24dp"
-                                android:requiresFadingEdge="horizontal"
                                 app:tabIndicator="@drawable/uwu_tabs_rounded_indicator"
                                 app:tabIndicatorColor="?attr/colorPrimary"
                                 app:tabIndicatorFullWidth="true"

@@ -7,17 +7,21 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Looper
 import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.tabs.TabLayout
+import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.appbar.CollapsingToolbarLayout
+import com.google.android.material.shape.MaterialShapeDrawable
+import com.google.android.material.tabs.TabLayout
 import com.miku.ray.MikuRouting
 import com.miku.ray.R
 import com.miku.ray.ui.main.ProxyGroupsActivity
@@ -234,12 +238,14 @@ class ProxyGroupsAndTabStripTest {
                 label.measuredHeight <= tabView.measuredHeight - tabView.paddingTop - tabView.paddingBottom + 1,
             )
             assertTrue(
-                "fontScale=$fontScale horizontal fading edges must soften clipped labels",
-                tabLayout.isHorizontalFadingEdgeEnabled,
+                "fontScale=$fontScale tab strip must not use Android horizontal fading edges",
+                !tabLayout.isHorizontalFadingEdgeEnabled,
             )
+            val fadeHost = root.findViewById<ViewGroup>(R.id.group_tab_card)
             assertTrue(
-                "fontScale=$fontScale fading edge length should be about 24dp, was ${tabLayout.horizontalFadingEdgeLength}",
-                tabLayout.horizontalFadingEdgeLength >= (20 * density).toInt(),
+                "fontScale=$fontScale shared tab strip must install straight edge fades",
+                fadeHost.findViewById<View>(R.id.tab_strip_fade_start) != null &&
+                    fadeHost.findViewById<View>(R.id.tab_strip_fade_end) != null,
             )
             assertTrue(
                 "fontScale=$fontScale long labels must ellipsize at the end",
@@ -565,6 +571,92 @@ class ProxyGroupsAndTabStripTest {
             "Landscape member list scrollbar must stay visible instead of fading",
             list.isScrollbarFadingEnabled,
         )
+        assertProxyGroupsChromeMatchesColorBg(root, context)
+        val activity = launchProxyGroups()
+        val liveBar = activity.findViewById<AppBarLayout>(R.id.app_bar)
+        assertTrue(
+            "Live proxy AppBarLayout must not run a lift state-list animator, actual=${liveBar.stateListAnimator}",
+            liveBar.stateListAnimator == null,
+        )
+        assertEquals("Live proxy AppBarLayout elevation must stay 0", 0f, liveBar.elevation, 0.01f)
+    }
+
+    @Test
+    fun proxyGroupsAppBarMatchesColorBgWithoutLiftBand() {
+        val context = themedContext()
+        val root = LayoutInflater.from(context).inflate(R.layout.activity_proxy_groups, null)
+        assertProxyGroupsChromeMatchesColorBg(root, context)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun tabStripUsesCardGradientFadesInsteadOfHorizontalFadingEdges() {
+        val context = themedContext()
+        val root = LayoutInflater.from(context).inflate(R.layout.activity_proxy_groups, null)
+        root.findViewById<View>(R.id.group_tab_card).visibility = View.VISIBLE
+        val tabLayout = root.findViewById<TabLayout>(R.id.group_tab)
+        assertFalse(
+            "Inflated proxy tab strip must not request Android horizontal fading edges",
+            tabLayout.isHorizontalFadingEdgeEnabled,
+        )
+
+        TabStripSupport.attach(tabLayout)
+        assertFalse(
+            "TabStripSupport must keep horizontal fading edges disabled",
+            tabLayout.isHorizontalFadingEdgeEnabled,
+        )
+
+        val host = root.findViewById<ViewGroup>(R.id.group_tab_card)
+        val startFade = host.findViewById<View>(R.id.tab_strip_fade_start)
+        val endFade = host.findViewById<View>(R.id.tab_strip_fade_end)
+        assertTrue("Left fade must draw outside the rounded tab clip", startFade?.parent === host)
+        assertTrue("Right fade must draw outside the rounded tab clip", endFade?.parent === host)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, startFade.importantForAccessibility)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, endFade.importantForAccessibility)
+        assertFalse("Fade overlays must not steal tab taps", startFade.isClickable || endFade.isClickable)
+
+        val card = context.getColorAttr(R.attr.colorCard)
+        assertFadeGradient(startFade, card, start = true)
+        assertFadeGradient(endFade, card, start = false)
+
+        val density = context.resources.displayMetrics.density
+        val fadeWidth = (28 * density).toInt()
+        assertTrue(
+            "Fade overlays must span about 28dp, start=${startFade.layoutParams.width} end=${endFade.layoutParams.width}",
+            startFade.layoutParams.width in (fadeWidth - 2)..(fadeWidth + 2) &&
+                endFade.layoutParams.width in (fadeWidth - 2)..(fadeWidth + 2),
+        )
+
+        addTab(context, tabLayout, "A", "1")
+        addTab(context, tabLayout, "B", "2")
+        layoutProxyRoot(root)
+        TabStripSupport.syncGeometry(tabLayout)
+        assertFalse("Short tab strips must not scroll", tabLayout.canScrollHorizontally(1) || tabLayout.canScrollHorizontally(-1))
+        assertFadeHidden(startFade, "Short strips must hide the left fade")
+        assertFadeHidden(endFade, "Short strips must hide the right fade")
+
+        repeat(8) { index ->
+            addTab(context, tabLayout, "VeryLongProxyGroupName$index", "${index + 3}")
+        }
+        layoutProxyRoot(root)
+        TabStripSupport.syncGeometry(tabLayout)
+        assertTrue("Long tab strips must scroll toward the end", tabLayout.canScrollHorizontally(1))
+        assertFadeHidden(startFade, "Start of a long strip must hide the left fade")
+        assertFadeShown(endFade, "Start of a long strip must show the right fade")
+
+        val scrollRange = tabLayout.getChildAt(0).width - tabLayout.width
+        tabLayout.scrollTo(scrollRange / 2, 0)
+        TabStripSupport.syncGeometry(tabLayout)
+        assertFadeShown(startFade, "Middle of a long strip must show the left fade")
+        assertFadeShown(endFade, "Middle of a long strip must show the right fade")
+
+        tabLayout.scrollTo(scrollRange, 0)
+        layoutProxyRoot(root)
+        TabStripSupport.syncGeometry(tabLayout)
+        assertTrue("Scrolled tab strip must still be able to scroll back", tabLayout.canScrollHorizontally(-1))
+        assertFadeShown(startFade, "Scrolled strip must show the left fade")
+        assertFalse("Tab strip must be at the end", tabLayout.canScrollHorizontally(1))
+        assertFadeHidden(endFade, "End of a long strip must hide the right fade")
     }
 
     private fun themedContext(fontScale: Float = 1.0f): Context {
@@ -692,5 +784,84 @@ class ProxyGroupsAndTabStripTest {
         val names = rowNames(recycler)
         val index = names.indexOf(name)
         recycler.getChildAt(index).findViewById<View>(R.id.member_test).performClick()
+    }
+
+    private fun assertProxyGroupsChromeMatchesColorBg(root: View, context: Context) {
+        val colorBg = context.getColorAttr(R.attr.colorBg)
+        val appBar = root.findViewById<AppBarLayout>(R.id.app_bar)
+        assertEquals(
+            "Proxy AppBarLayout background must resolve to colorBg, not the default Material surface",
+            colorBg,
+            backgroundColor(appBar),
+        )
+        assertFalse("Proxy AppBarLayout must not lift on scroll", appBar.isLiftOnScroll)
+        assertEquals("Proxy AppBarLayout elevation must stay 0", 0f, appBar.elevation, 0.01f)
+        val liftColor = AppBarLayout::class.java.getDeclaredField("liftOnScrollColor").apply {
+            isAccessible = true
+        }.get(appBar) as android.content.res.ColorStateList?
+        assertEquals(
+            "Scrolled AppBarLayout color must stay colorBg",
+            colorBg,
+            liftColor?.defaultColor,
+        )
+        assertEquals(
+            "Proxy screen chrome must match colorBg",
+            colorBg,
+            backgroundColor(root),
+        )
+        val note = root.findViewById<TextView>(R.id.groups_note)
+        val density = context.resources.displayMetrics.density
+        assertEquals("groups_note must keep 4dp top breathing room", (4 * density).toInt(), note.paddingTop)
+        assertEquals("groups_note must keep 8dp bottom breathing room", (8 * density).toInt(), note.paddingBottom)
+    }
+
+    private fun backgroundColor(view: View): Int {
+        val background = view.background ?: return Color.TRANSPARENT
+        if (background is ColorDrawable) return background.color
+        if (background is MaterialShapeDrawable) {
+            return background.fillColor?.defaultColor ?: background.resolvedTintColor
+        }
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        background.setBounds(0, 0, 8, 8)
+        background.draw(Canvas(bitmap))
+        return bitmap.getPixel(4, 4)
+    }
+
+    private fun addTab(context: Context, tabLayout: TabLayout, label: String, badge: String) {
+        val tabView = TabStripSupport.inflateTabView(LayoutInflater.from(context), tabLayout)
+        tabView.findViewById<TextView>(R.id.tab_label).text = label
+        tabView.findViewById<TextView>(R.id.tab_badge).apply {
+            text = badge
+            visibility = View.VISIBLE
+        }
+        tabLayout.addTab(tabLayout.newTab().setCustomView(tabView))
+    }
+
+    private fun layoutProxyRoot(root: View) {
+        val width = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+        val height = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+        root.measure(width, height)
+        root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+    }
+
+    private fun assertFadeGradient(fade: View, card: Int, start: Boolean) {
+        val drawable = fade.background as? GradientDrawable
+        assertTrue("Fade overlay must use a GradientDrawable", drawable != null)
+        val colors = drawable!!.colors
+        assertTrue("Fade gradient must expose two colors", colors != null && colors.size >= 2)
+        assertEquals("Fade gradient must start from opaque colorCard", card, colors!![0])
+        assertEquals("Fade gradient must end fully transparent", 0, Color.alpha(colors[1]))
+        assertEquals(
+            if (start) GradientDrawable.Orientation.LEFT_RIGHT else GradientDrawable.Orientation.RIGHT_LEFT,
+            drawable.orientation,
+        )
+    }
+
+    private fun assertFadeHidden(fade: View, message: String) {
+        assertTrue(message, fade.visibility != View.VISIBLE || fade.alpha == 0f)
+    }
+
+    private fun assertFadeShown(fade: View, message: String) {
+        assertTrue(message, fade.visibility == View.VISIBLE && fade.alpha == 1f)
     }
 }

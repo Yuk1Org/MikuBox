@@ -88,6 +88,9 @@ class ProxyGroupsActivity : HelperBaseActivity() {
         profileId = intent.getStringExtra(EXTRA_PROFILE_ID)
         binding = ActivityProxyGroupsBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.appBar.stateListAnimator = null
+        binding.appBar.elevation = 0f
+        binding.appBar.setLiftOnScroll(false)
         setupToolbar(
             binding.toolbar,
             showHomeAsUp = true,

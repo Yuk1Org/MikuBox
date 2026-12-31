@@ -12,13 +12,13 @@ An Android universal proxy toolchain powered by **Mihomo**.
 
 [![Banner](https://raw.githubusercontent.com/HatsuneMikuUwU/MikuBoxForAndroid/main/image/uwu_banner.png)]()
 
-## v0.2.15 嵌入界面重构与后台更新检查修复
+## v0.2.16 全量界面打磨、滑条与横屏修复
 
-- **二维码导出与嵌入界面重构（P0/P1/P2）**：二维码导出改为与分享菜单一致的 `uwu_*` `BottomSheet`（`#FFFFFFFF` 静区卡片、`MARGIN=4`、自适应尺寸、横屏双栏）；升级自定义取色器（HEX 预览卡片、亮度条、限高与横屏双栏）；修复更多菜单分组圆角动态重算、程序化表单真 M3 OutlinedBox 与四语种多语言化、测速进度列表限高与对比度、滑块/粒子/雪花/模糊弹窗边距与滚动、字体/指示器弹层高度、扫码系统栏 insets、主题色块无障碍与 `ExitPickerPanel` `48dp` 点击区；清理死布局 `dialog_custom_color.xml` 与 `dialog_config_filter.xml`。
-- **修复后台误触发自动检查更新**：将 `MikuApp` 的可选自动检查更新从 `onCreate()` 移至 `onActivityResumed()`（仅主进程且真实用户页面触发、每冷启动最多一次、结果返回仍在前景才弹提示），杜绝 WorkManager、小组件、磁贴或系统后台唤醒时频繁检查更新与弹窗。
-- **CI 测试稳定性**：预加载 Robolectric SQLite 并等待 WorkManager 启动完成，同时在启动测试后恢复默认未捕获异常处理器，消除 `CrashHandler.System.exit(10)` 偶发杀掉 Gradle 测试进程的问题。
+- **代理组与双滑条彻底重修**：`TabStripSupport` + `TabPillMaskLayout` 改为按滑动胶囊边界双层裁剪绘制（胶囊内纯白 `6.50:1`、胶囊外深灰 `8.43:1`，徽章随弧线反色拆分），并移除 `requiresFadingEdge="horizontal"` 改为内层圆角裁剪之外的直边 `?attr/colorCard → 透明` 线性渐变，彻底消除滑条中途发灰与 `)` / `(` 黑弧残影；代理组 `AppBarLayout` 在竖/横屏展开及折叠态统一 `?attr/colorBg`、`elevation=0dp`、`liftOnScroll=false` 并禁用 `stateListAnimator`，消除滑槽背后的白色/泛白横条；修复 `fontScale 1.3–1.5` 裁剪、重复 listener、排序把失败排到最前、失败/测速中字色复用成功绿、`member_type` 空隙、空状态未居中、`48dp` 测速按钮与持久滚动条。
+- **首页模式条与横屏停靠**：`RoutingModeView` 改用同心 `22dp` 圆角、精确三等分宽度与双层胶囊裁剪文字；移除主页列表 `-32dp` 留白缺口；新增横屏 `layout-land/activity_main.xml`，将底栏停靠在 `view_pager` 下方并修复右侧 FAB 裁切出框；补充 `btn_add_sub` 无障碍描述并去掉 `ViewPager2` 误开的垂直滚动条。
+- **全量页面、多语言与细节清理**：修复 `TaskerActivity` 返回键压进状态栏并升级 M3 卡片开关；`RoutingSettingActivity` 迁至折叠顶栏与圆角卡片；`CheckUpdateActivity` 错误条移至底部不遮挡返回键；提升 `Logcat` 警告色浅色对比度至 `6.30:1`；补齐订阅列表底部与编辑页键盘 insets；清理中文 DNS/VPN 标题中 7 处泄漏的内部键名与印尼/俄语键名泄漏，将 `profile_editor_items` / `profile_editor_fields` 转为四语种 `<plurals>`；统一列表与搜索栏 `48dp` 触控区、约束订阅用量标签、清理死布局与 17 个分类头 `56dp` 空占位框，并新增 Welcome 横屏布局及天气/横幅弹性尺寸。
 
-详见 [v0.2.15 更新说明](docs/releases/v0.2.15.md) 与 [v0.2.14 更新说明](docs/releases/v0.2.14.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
+详见 [v0.2.16 更新说明](docs/releases/v0.2.16.md) 与 [v0.2.15 更新说明](docs/releases/v0.2.15.md)（历史发布记录见 [`docs/releases/`](docs/releases/)）。
 
 ## 配置与连接管理
 
